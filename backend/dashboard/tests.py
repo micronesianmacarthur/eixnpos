@@ -621,6 +621,85 @@ class SessionCurrentTests(DashboardBase):
                 pk=hidden.pk, status=Session.STATUS_OPEN,
             ).exists()
         )
+    def test_every_session_carries_can_close_boolean(self):
+        """Every serialized session (and the legacy single accessor) carries
+        ``can_close`` as a real boolean, not a truthy proxy."""
+        Session.objects.create(
+            cashier=self.cashier, register=self.register, business_day=self.today,
+        )
+        self.client.force_authenticate(self.manager)
+        data = self.client.get('/api/dashboard/sessions/current/').json()
+        self.assertIsInstance(data['sessions'][0]['can_close'], bool)
+        self.assertIs(data['sessions'][0]['can_close'], True)
+        self.assertIs(data['session']['can_close'], True)
+
+    def test_manager_sees_but_cannot_close_excluded_register(self):
+        """Manager visibility is unchanged: a shift on a register whose
+        ``cashiers`` list excludes the manager still appears in the list, but
+        it is marked not closable — ``can_close`` gates the close link only."""
+        excluded = Register.objects.create(name='Excluded')
+        excluded.cashiers.set([self.cashier])
+        shared = Register.objects.create(name='Shared')
+        excluded_session = Session.objects.create(
+            cashier=self.cashier, register=excluded, business_day=self.today,
+        )
+        shared_session = Session.objects.create(
+            cashier=self.cashier, register=shared, business_day=self.today,
+        )
+        self.client.force_authenticate(self.manager)
+        data = self.client.get('/api/dashboard/sessions/current/').json()
+        self.assertEqual(data['count'], 2)
+        by_id = {s['session_id']: s for s in data['sessions']}
+        self.assertIs(by_id[excluded_session.id]['can_close'], False)
+        self.assertIs(by_id[shared_session.id]['can_close'], True)
+
+    def test_listed_cashier_can_close_assigned_register_shift(self):
+        """Being one of several assigned cashiers grants close authority."""
+        self.register.cashiers.set([self.cashier, self.admin])
+        Session.objects.create(
+            cashier=self.manager, register=self.register, business_day=self.today,
+        )
+        data = services.current_session_payload(self.cashier)
+        self.assertEqual(data['count'], 1)
+        self.assertIs(data['sessions'][0]['can_close'], True)
+
+    def test_can_close_matches_close_authority_rule_for_every_role(self):
+        """``can_close`` equals the rule the close endpoint enforces
+        (``SessionViewSet._register_access``) for cashier, manager and admin.
+
+        Three registers: open to everyone, cashier-only, manager-only. The
+        manager/admin see all three shifts; a cashier sees only what they may
+        operate. Whatever each caller sees, ``can_close`` must agree with the
+        endpoint's register-access predicate.
+        """
+        from sessions.views import SessionViewSet
+
+        everyone = Register.objects.create(name='Everyone')
+        cashier_only = Register.objects.create(name='CashierOnly')
+        cashier_only.cashiers.set([self.cashier])
+        manager_only = Register.objects.create(name='ManagerOnly')
+        manager_only.cashiers.set([self.manager])
+        for register in (everyone, cashier_only, manager_only):
+            Session.objects.create(
+                cashier=self.cashier, register=register, business_day=self.today,
+            )
+
+        expected = {
+            self.cashier: {everyone.id, cashier_only.id},
+            self.manager: {everyone.id, manager_only.id},
+            self.admin: {everyone.id},
+        }
+        for user, closable_ids in expected.items():
+            with self.subTest(role=user.role):
+                payload = services.current_session_payload(user)
+                self.assertTrue(payload['sessions'])
+                for item in payload['sessions']:
+                    register = Register.objects.get(pk=item['register']['id'])
+                    self.assertEqual(
+                        item['can_close'],
+                        SessionViewSet._register_access(user, register),
+                    )
+                    self.assertEqual(item['can_close'], register.id in closable_ids)
 
 
 class LowStockTests(DashboardBase):

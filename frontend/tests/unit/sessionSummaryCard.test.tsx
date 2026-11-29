@@ -35,6 +35,7 @@ function openSession(overrides: Partial<DashboardOpenSession> = {}): DashboardOp
     cashier: openedBy,
     cashiers: ['jane'],
     starting_cash: '100.00',
+    can_close: true,
     ...overrides,
   }
 }
@@ -97,7 +98,7 @@ describe('SessionSummaryCard — manual close messaging', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByRole('link', { name: 'Close & reconcile' }),
-    ).toHaveAttribute('href', '/close')
+    ).toHaveAttribute('href', '/close?session=7')
     expect(screen.queryByText(/closes automatically|auto-close|countdown/i)).not.toBeInTheDocument()
   })
 

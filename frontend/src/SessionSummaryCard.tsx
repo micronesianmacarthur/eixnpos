@@ -23,6 +23,10 @@ import './DashboardPage.css';
  * on the business day it started, so the card also lists `previous_day_sessions`
  * with a "Close & reconcile" link into the close flow. Without that list the
  * card would claim "No open shift" while yesterday's drawer is still open.
+ *
+ * Today's rows only offer the close link when the server says `can_close`
+ * (the register-access rule the close endpoint enforces); a shift the caller
+ * may not operate is still listed, but read-only.
  */
 function singleSessionRow(session: DashboardOpenSession, businessTimezone?: string | null) {
   const openedLabel = formatDateTime(
@@ -48,9 +52,14 @@ function singleSessionRow(session: DashboardOpenSession, businessTimezone?: stri
             : ''}
         </p>
       </div>
-      <a className="mm-btn mm-btn--sm dashboard-session-close" href="/close">
-        Close &amp; reconcile
-      </a>
+      {session.can_close && (
+        <a
+          className="mm-btn mm-btn--sm dashboard-session-close"
+          href={`/close?session=${session.session_id}`}
+        >
+          Close &amp; reconcile
+        </a>
+      )}
     </div>
   );
 }

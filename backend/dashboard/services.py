@@ -377,13 +377,17 @@ def _session_cashier_names(session) -> List[str]:
     return ordered
 
 
-def _session_dict(session) -> Dict[str, Any]:
+def _session_dict(session, can_close: bool) -> Dict[str, Any]:
     """Serialize one open Session into its contract §4.5/§5.5 object shape.
 
     The object carries both the canonical fields (``opened_at_local``,
     ``opened_by``, ``cashiers``, ``register_name``) and legacy aliases
     (``started_at_local``, ``cashier``) so callers reading the pre-B2 single
     ``session`` shape keep working.
+
+    ``can_close`` reports whether the requesting caller may close THIS shift,
+    using the same register-access rule the close endpoint enforces; it gates
+    the close affordance only, never the shift's presence in the list.
     """
     cashier = session.cashier
     opened_by = {
@@ -408,6 +412,7 @@ def _session_dict(session) -> Dict[str, Any]:
         'cashier': opened_by,                              # legacy alias
         'cashiers': _session_cashier_names(session),
         'starting_cash': _money(session.starting_cash),
+        'can_close': can_close,
     }
 
 
@@ -481,12 +486,24 @@ def current_session_payload(user) -> Dict[str, Any]:
     # Two fixed queries (plus the role check) rather than one: today's list
     # follows the wide manager-visibility rule, while the previous-day list
     # follows the register-access rule the close API actually enforces.
+    # Close authority, from the exact rule the close endpoint enforces
+    # (SessionViewSet._register_access): a shift may be closed only on a
+    # register whose ``cashiers`` M2M is empty (accessible by everyone) or
+    # lists the caller. Same Q filter as _register_accessible_open_sessions,
+    # so the two cannot drift; a manager still SEES every shift — ``can_close``
+    # only gates the close link, never the shift's presence in either list.
+    # One extra query over the register ids, never a per-session lookup (S4).
+    closable_register_ids = set(
+        _register_accessible_open_sessions(user).values_list(
+            'register_id', flat=True,
+        )
+    )
     sessions = [
-        _session_dict(s)
+        _session_dict(s, can_close=s.register_id in closable_register_ids)
         for s in _scoped_open_sessions(user).filter(business_day=day).order_by(*order)
     ]
     previous_day_sessions = [
-        _session_dict(s)
+        _session_dict(s, can_close=s.register_id in closable_register_ids)
         for s in _register_accessible_open_sessions(user)
         .filter(business_day__lt=day)
         .order_by(*order)

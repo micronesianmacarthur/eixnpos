@@ -40,6 +40,10 @@ export interface SessionCashier {
  * One open shift (§4.5/§5.5 item). Carries the canonical B2 fields
  * (`register_name`, `opened_at_local`, `opened_by`, `cashiers`) plus legacy
  * aliases (`started_at_local`, `cashier`) kept for backward compatibility.
+ *
+ * ``can_close`` is the server's verdict on whether the CALLER may close this
+ * shift (the same register-access rule the close endpoint enforces). Shifts
+ * the caller may not close are still listed, but read-only.
  */
 export interface DashboardOpenSession {
   session_id: number;
@@ -54,6 +58,7 @@ export interface DashboardOpenSession {
   cashier: SessionCashier;  // legacy alias of opened_by
   cashiers: string[];       // register-assigned cashier usernames
   starting_cash: string;
+  can_close: boolean;
 }
 
 /**

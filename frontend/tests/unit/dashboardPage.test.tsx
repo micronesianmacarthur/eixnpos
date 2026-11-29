@@ -89,6 +89,7 @@ function overview(): DashboardOverview {
           cashier: { id: 3, username: 'jane', role: 'cashier' },
           cashiers: ['jane'],
           starting_cash: '100.00',
+          can_close: true,
         },
       ],
       session: {
@@ -104,6 +105,7 @@ function overview(): DashboardOverview {
         cashier: { id: 3, username: 'jane', role: 'cashier' },
         cashiers: ['jane'],
         starting_cash: '100.00',
+        can_close: true,
       },
     },
     inventory: {
@@ -266,6 +268,7 @@ describe('DashboardPage — empty / zero state', () => {
           cashier: { id: 3, username: 'jane', role: 'cashier' },
           cashiers: ['jane'],
           starting_cash: '100.00',
+          can_close: true,
         },
         {
           session_id: 8,
@@ -280,6 +283,7 @@ describe('DashboardPage — empty / zero state', () => {
           cashier: { id: 4, username: 'sam', role: 'cashier' },
           cashiers: ['sam'],
           starting_cash: '50.00',
+          can_close: true,
         },
       ],
     }
