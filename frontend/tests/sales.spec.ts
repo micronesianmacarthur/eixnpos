@@ -82,6 +82,9 @@ function toMoney(value: unknown): string {
   return Number(value ?? 0).toFixed(2);
 }
 
+/** R1: the client mints a per-tender `crypto.randomUUID()` idempotency key. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Build the payment record the backend would persist from a set_payment payload. */
 function paymentFromPayload(payload: Record<string, unknown>) {
   const tendered = toMoney(payload.tendered ?? payload.amount);
@@ -276,9 +279,13 @@ test('records over-tender cash payment at the tendered amount', async ({ page })
   await expect(page.locator('.recorded-payment')).toHaveCount(1);
 
   // The recorded amount must equal the amount tendered, not the cart total.
-  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toEqual([
-    { method: 'cash', amount: '25.00', tendered: '25' },
-  ]);
+  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toHaveLength(1);
+  expect(monitor.setPaymentBodies[0]).toMatchObject({
+    method: 'cash',
+    amount: '25.00',
+    tendered: '25',
+  });
+  expect(monitor.setPaymentBodies[0].idempotency_key).toMatch(UUID_RE);
   const recorded = page.locator('.recorded-payment').first();
   await expect(recorded).toContainText('Cash');
   await expect(recorded).toContainText('$25.00');
@@ -293,9 +300,13 @@ test('records exact-tender cash payment at the cart total', async ({ page }) => 
   await page.getByRole('button', { name: /^Cash$/i }).click();
   await expect(page.locator('.recorded-payment')).toHaveCount(1);
 
-  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toEqual([
-    { method: 'cash', amount: '10.00', tendered: '10' },
-  ]);
+  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toHaveLength(1);
+  expect(monitor.setPaymentBodies[0]).toMatchObject({
+    method: 'cash',
+    amount: '10.00',
+    tendered: '10',
+  });
+  expect(monitor.setPaymentBodies[0].idempotency_key).toMatch(UUID_RE);
   const recorded = page.locator('.recorded-payment').first();
   await expect(recorded).toContainText('Cash');
   await expect(recorded).toContainText('$10.00');
@@ -310,9 +321,13 @@ test('records under-tender cash payment as a partial payment', async ({ page }) 
   await page.getByRole('button', { name: /^Cash$/i }).click();
   await expect(page.locator('.recorded-payment')).toHaveCount(1);
 
-  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toEqual([
-    { method: 'cash', amount: '5.00', tendered: '5' },
-  ]);
+  expect(monitor.setPaymentBodies, `set_payment bodies: ${JSON.stringify(monitor.setPaymentBodies)}`).toHaveLength(1);
+  expect(monitor.setPaymentBodies[0]).toMatchObject({
+    method: 'cash',
+    amount: '5.00',
+    tendered: '5',
+  });
+  expect(monitor.setPaymentBodies[0].idempotency_key).toMatch(UUID_RE);
   const recorded = page.locator('.recorded-payment').first();
   await expect(recorded).toContainText('Cash');
   await expect(recorded).toContainText('$5.00');
