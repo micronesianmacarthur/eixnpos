@@ -42,6 +42,11 @@ const PRODUCT = {
 
 const CUSTOMER = { id: 1, name: 'Alice', balance: '0.00', credit_limit: '100.00' };
 
+// An open session for the guard's GET /api/sessions/ check, so the product-click
+// tests below reach the Sales screen deterministically through the open-session
+// route guard rather than depending on its fail-open path.
+const SESSION = { id: 1, starting_cash: '100.00', status: 'open' };
+
 const SALE = {
   id: 1,
   number: 1001,
@@ -154,6 +159,12 @@ async function installApiMocks(
     }
     if (path === '/api/customers/') {
       await route.fulfill(json([CUSTOMER]));
+      return;
+    }
+    // An open session for the guard's GET /api/sessions/ check, so product-click
+    // tests reach the Sales screen deterministically.
+    if (path === '/api/sessions/' && method === 'GET') {
+      await route.fulfill(json([SESSION]));
       return;
     }
     // RequireOpenSession checks for an open shift on mount; report no open
