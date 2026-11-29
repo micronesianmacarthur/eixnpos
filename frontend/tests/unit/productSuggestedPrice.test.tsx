@@ -8,7 +8,9 @@
  *    for the calculation (gross margin 15 on a cost of 100 => 117.65);
  *  - a changed saved margin is picked up by the next form load;
  *  - an unavailable or malformed setting falls back to 15%;
- *  - clearing the cost leaves the suggestion empty.
+ *  - clearing the cost leaves the suggestion empty;
+ *  - the suggestion is read-only helper text under the Retail price input,
+ *    never a separate form input.
  *
  * `apiFetch` and the auth context are mocked; no network is touched.
  */
@@ -74,10 +76,19 @@ function renderCreateForm() {
   )
 }
 
-const suggestedPriceField = () =>
-  screen.getByRole('textbox', { name: 'Suggested price' })
+/** The read-only helper text: it starts with "Suggested price:". */
+const suggestedHint = () => screen.getByText(/^Suggested price:/)
 
 const costField = () => screen.getByRole('spinbutton', { name: 'Cost' })
+const retailPriceField = () =>
+  screen.getByRole('spinbutton', { name: 'Retail price' })
+
+/** Type a unit cost and wait for the derived suggestion to settle. */
+async function enterCost(value: string, expected: RegExp) {
+  await userEvent.clear(costField())
+  if (value !== '') await userEvent.type(costField(), value)
+  await waitFor(() => expect(suggestedHint()).toHaveTextContent(expected))
+}
 
 describe('ProductPage suggested price', () => {
   beforeEach(() => {
@@ -88,18 +99,42 @@ describe('ProductPage suggested price', () => {
     cleanup()
   })
 
-  it('uses the configured margin: 15% on a cost of 100 gives 117.65', async () => {
+  it('shows the calculated price as helper text under Retail price', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     renderCreateForm()
 
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
 
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
+    await enterCost('100', /Suggested price: 117\.65/)
 
-    expect(suggestedPriceField()).toHaveValue('117.65')
+    const hint = suggestedHint()
+    expect(hint).toHaveTextContent('Suggested price: 117.65 (15% gross margin)')
+    // Directly beneath the Retail price input, and associated with it.
+    expect(retailPriceField().nextElementSibling).toBe(hint)
+    expect(retailPriceField()).toHaveAttribute(
+      'aria-describedby',
+      'retail-price-suggested',
+    )
+    expect(retailPriceField()).toHaveAccessibleDescription(/Suggested price: 117\.65/)
+  })
+
+  it('is not a form input: no separate Suggested price field exists', async () => {
+    routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
+    renderCreateForm()
+
+    await waitFor(() =>
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
+    )
+    await enterCost('100', /Suggested price: 117\.65/)
+
+    expect(
+      screen.queryByRole('textbox', { name: 'Suggested price' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Suggested price')).not.toBeInTheDocument()
+    // The hint carries no editable control of its own.
+    expect(suggestedHint().querySelector('input, textarea, select')).toBeNull()
   })
 
   it('applies a changed saved margin on the next form load', async () => {
@@ -110,21 +145,17 @@ describe('ProductPage suggested price', () => {
 
     const first = renderCreateForm()
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    expect(suggestedPriceField()).toHaveValue('117.65')
+    await enterCost('100', /Suggested price: 117\.65/)
     first.unmount()
 
     margin = 25
     renderCreateForm()
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 25% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('25% gross margin'),
     )
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    expect(suggestedPriceField()).toHaveValue('133.33')
+    await enterCost('100', /Suggested price: 133\.33/)
   })
 
   it('falls back to 15% when the settings request fails', async () => {
@@ -136,12 +167,9 @@ describe('ProductPage suggested price', () => {
     renderCreateForm()
 
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
-
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    expect(suggestedPriceField()).toHaveValue('117.65')
+    await enterCost('100', /Suggested price: 117\.65/)
   })
 
   it('falls back to 15% when the configured margin is invalid', async () => {
@@ -149,39 +177,35 @@ describe('ProductPage suggested price', () => {
     renderCreateForm()
 
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
-
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    expect(suggestedPriceField()).toHaveValue('117.65')
+    await enterCost('100', /Suggested price: 117\.65/)
   })
 
   it('falls back to 15% instead of showing Infinity for a saved 100% margin', async () => {
     // 100 is a storable Settings value, but a 100% gross margin divides by
-    // zero. The read-only field must show a price or nothing, never Infinity.
+    // zero. The helper text must show a price or nothing, never Infinity.
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 100 })))
     renderCreateForm()
 
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
-
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    expect(suggestedPriceField()).toHaveValue('117.65')
-    expect(suggestedPriceField()).not.toHaveValue('Infinity')
+    await enterCost('100', /Suggested price: 117\.65/)
+    expect(suggestedHint()).not.toHaveTextContent('Infinity')
   })
 
-  it('leaves the suggestion empty when the cost is cleared', async () => {
+  it('drops the price from the hint when the cost is cleared', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     renderCreateForm()
 
     await waitFor(() =>
-      expect(screen.getByText(/Price for a 15% gross margin/)).toBeInTheDocument(),
+      expect(suggestedHint()).toHaveTextContent('15% gross margin'),
     )
+    await enterCost('100', /Suggested price: 117\.65/)
+    await enterCost('', /none yet/)
 
-    await userEvent.clear(costField())
-    expect(suggestedPriceField()).toHaveValue('')
+    expect(suggestedHint()).toHaveTextContent('Suggested price: none yet')
+    expect(suggestedHint()).not.toHaveTextContent('117.65')
   })
 })

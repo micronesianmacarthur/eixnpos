@@ -2,8 +2,8 @@
 
 The **default target margin** is one store-wide percentage. A manager or admin
 sets it once in **Settings → Pricing**; the product form uses it to show a
-**Suggested price** next to a product's unit cost. The suggestion is advisory
-only: it never changes the **Retail price** you save.
+**Suggested price** hint under the product's **Retail price** input. The
+suggestion is advisory only: it never changes the **Retail price** you save.
 
 For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
@@ -67,11 +67,12 @@ there keeps the `15%` fallback and leaves the form usable.
 ## How is the suggested price calculated?
 
 Open a product (**Products → New product** or **Edit product**) and look in the
-**Pricing & stock** section. **Suggested price** is a read-only field beside
-**Cost**, with the hint "Price for a 15% gross margin" (or the current
-configured percentage). It is recalculated as you type, so changing the cost
-updates the suggestion immediately; reloading the form picks up a changed
-margin.
+**Pricing & stock** section. The **Suggested price** is read-only helper text
+directly beneath the **Retail price** input, formatted as
+"Suggested price: 117.65 (15% gross margin)" — or the current configured
+percentage. It is not a form field: you cannot edit it, and saving the product
+never submits it. It is recalculated as you type, so changing the cost updates
+the suggestion immediately; reloading the form picks up a changed margin.
 
 For a unit cost `C` and the configured margin `m` in percent:
 
@@ -87,8 +88,9 @@ minor unit), half away from zero, and always displayed with two decimals —
 `2.53 ÷ 0.88` (binary `2.8749999…`) rounding up to `2.88` rather than down to
 `2.87`.
 
-If the cost is blank, non-numeric, or negative, the suggestion is **empty**,
-not `0.00`. A cost of `0` is a real value and suggests `0.00`.
+If the cost is blank, non-numeric, or negative, the helper text says the price
+is not available yet — "Suggested price: none yet…" — rather than showing
+`0.00`. A cost of `0` is a real value and suggests `0.00`.
 
 The suggestion is a hint, not a stored price:
 
@@ -129,7 +131,7 @@ The suggestion is a hint, not a stored price:
 | Save shows an error instead of "Pricing settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
 | Suggested price still shows `117.65` after a margin change | The product form could not read the settings and fell back to 15%. | Reload the form and check `GET /api/settings/pricing/`. |
 | Suggested price shows the 15% value even though Settings holds `100` | A 100% gross margin divides by zero, so the form treats it as unusable and falls back to 15%. | Set a margin below 100 if you want the suggestion to use it. |
-| Suggested price is empty | Cost is blank, non-numeric, or negative. | Enter a non-negative cost. |
+| Suggested price says it is not available yet | Cost is blank, non-numeric, or negative. | Enter a non-negative cost. |
 | Suggested price differs from Retail price | The suggestion is a hint; Retail price is entered independently. | Set Retail price yourself. |
 
 ## Developer reference
@@ -171,4 +173,5 @@ it and falls back to `Decimal('15')` when the row is missing or corrupt;
   `15` fallback; a margin of `100` or more is unusable because it divides by
   zero).
 - `frontend/src/ProductPage.tsx` — loads the setting on mount and renders the
-  read-only **Suggested price** field.
+  read-only **Suggested price** helper text beneath the **Retail price** input,
+  linked to that input with `aria-describedby`.
