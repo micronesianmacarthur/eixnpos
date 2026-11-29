@@ -609,21 +609,33 @@ test('calculates the suggested price from the configured target margin', async (
   const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
 
   const cost = page.getByRole('spinbutton', { name: 'Cost', exact: true });
-  const suggested = page.getByRole('textbox', { name: 'Suggested price' });
+  // The suggestion is read-only helper text under Retail price, not an input.
+  const suggested = page.locator('#retail-price-suggested');
 
   // The create form starts at a cost of 0.00, so the suggestion is 0.00.
-  await expect(suggested).toHaveValue('0.00');
+  await expect(suggested).toHaveText(
+    'Suggested price: 0.00 (20% gross margin)',
+  );
 
   await cost.fill('100');
-  await expect(suggested).toHaveValue('125.00');
+  await expect(suggested).toHaveText(
+    'Suggested price: 125.00 (20% gross margin)',
+  );
 
   // Changing the cost recalculates immediately.
   await cost.fill('9.25');
-  await expect(suggested).toHaveValue('11.56');
+  await expect(suggested).toHaveText(
+    'Suggested price: 11.56 (20% gross margin)',
+  );
 
   // No cost means no suggestion.
   await cost.fill('');
-  await expect(suggested).toHaveValue('');
+  await expect(suggested).toHaveText(/^Suggested price: none yet/);
+
+  // There is no separate Suggested price form input.
+  await expect(
+    page.getByRole('textbox', { name: 'Suggested price' }),
+  ).toHaveCount(0);
 
   expectNoNetworkIssues(monitor);
 });
@@ -639,9 +651,9 @@ test('falls back to a 15% margin when pricing settings are unavailable', async (
     .getByRole('spinbutton', { name: 'Cost', exact: true })
     .fill('100');
 
-  await expect(
-    page.getByRole('textbox', { name: 'Suggested price' }),
-  ).toHaveValue('117.65');
+  await expect(page.locator('#retail-price-suggested')).toHaveText(
+    'Suggested price: 117.65 (15% gross margin)',
+  );
 
   expectNoNetworkIssues(monitor);
 });

@@ -592,21 +592,6 @@ export default function ProductPage() {
           </label>
 
           <label className="mm-field">
-            <span className="mm-label">Suggested price</span>
-            <input
-              type="text"
-              className="mm-input"
-              value={suggestedPrice}
-              readOnly
-              aria-label="Suggested price"
-              aria-describedby="suggested-price-hint"
-            />
-            <span className="mm-muted small" id="suggested-price-hint">
-              Price for a {targetMarginPercent}% gross margin
-            </span>
-          </label>
-
-          <label className="mm-field">
             <span className="mm-label">Markup margin (%)</span>
             <input
               type="number"
@@ -631,8 +616,14 @@ export default function ProductPage() {
               value={form.price}
               onChange={(e) => handleChange('price', e.target.value)}
               aria-label="Retail price"
+              aria-describedby="retail-price-suggested"
               required
             />
+            <span className="mm-hint" id="retail-price-suggested">
+              {suggestedPrice !== ''
+                ? `Suggested price: ${suggestedPrice} (${targetMarginPercent}% gross margin)`
+                : `Suggested price: none yet — enter a cost to see the ${targetMarginPercent}% gross-margin price`}
+            </span>
           </label>
 
           <label className="mm-field">

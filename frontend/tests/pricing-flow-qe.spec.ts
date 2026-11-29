@@ -103,8 +103,9 @@ async function installPricingStore(
 const marginInput = (page: Page) => page.getByLabel('Default target margin (%)');
 const costField = (page: Page) =>
   page.getByRole('spinbutton', { name: 'Cost', exact: true });
-const suggestedField = (page: Page) =>
-  page.getByRole('textbox', { name: 'Suggested price' });
+// The suggestion is read-only helper text under Retail price, not an input.
+const suggestedHint = (page: Page) =>
+  page.locator('#retail-price-suggested');
 
 async function openPricingTab(page: Page, store: PricingStore) {
   await page.goto(`${BASE_URL}/settings`);
@@ -124,7 +125,9 @@ test('a margin saved in Settings drives the product form suggestion', async ({ p
 
   await page.goto(`${BASE_URL}/inventory/new`);
   await costField(page).fill('100');
-  await expect(suggestedField(page)).toHaveValue('133.33');
+  await expect(suggestedHint(page)).toHaveText(
+    'Suggested price: 133.33 (25% gross margin)',
+  );
 });
 
 test('a saved margin of 0 is used, not mistaken for the fallback', async ({ page }) => {
@@ -138,7 +141,9 @@ test('a saved margin of 0 is used, not mistaken for the fallback', async ({ page
 
   await page.goto(`${BASE_URL}/inventory/new`);
   await costField(page).fill('100');
-  await expect(suggestedField(page)).toHaveValue('100.00');
+  await expect(suggestedHint(page)).toHaveText(
+    'Suggested price: 100.00 (0% gross margin)',
+  );
 });
 
 test('an unavailable settings endpoint falls back to 15% in the product form', async ({ page }) => {
@@ -146,21 +151,27 @@ test('an unavailable settings endpoint falls back to 15% in the product form', a
 
   await page.goto(`${BASE_URL}/inventory/new`);
   await costField(page).fill('100');
-  await expect(suggestedField(page)).toHaveValue('117.65');
+  await expect(suggestedHint(page)).toHaveText(
+    'Suggested price: 117.65 (15% gross margin)',
+  );
 });
 
-test('an empty unit cost leaves the suggestion empty', async ({ page }) => {
+test('a cleared unit cost drops the price from the suggestion', async ({ page }) => {
   const store = await installPricingStore(page, { margin: 25 });
 
   await page.goto(`${BASE_URL}/inventory/new`);
   // Cost is pre-filled with 0.00, so the suggestion starts at 0.00 too.
-  await expect(suggestedField(page)).toHaveValue('0.00');
-  // Clearing the cost is the empty-cost case: no suggestion at all.
+  await expect(suggestedHint(page)).toHaveText(
+    'Suggested price: 0.00 (25% gross margin)',
+  );
+  // Clearing the cost is the empty-cost case: no price is suggested.
   await costField(page).fill('');
-  await expect(suggestedField(page)).toHaveValue('');
+  await expect(suggestedHint(page)).toHaveText(/^Suggested price: none yet/);
   await costField(page).fill('40');
-  await expect(suggestedField(page)).toHaveValue('53.33');
+  await expect(suggestedHint(page)).toHaveText(
+    'Suggested price: 53.33 (25% gross margin)',
+  );
   await costField(page).fill('');
-  await expect(suggestedField(page)).toHaveValue('');
+  await expect(suggestedHint(page)).toHaveText(/^Suggested price: none yet/);
   expect(store.margin).toBe(25);
 });
