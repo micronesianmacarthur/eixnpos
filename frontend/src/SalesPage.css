@@ -498,8 +498,9 @@
     padding-bottom: 0;
     /* The sticky bar overlays the bottom of the scrollport, and browsers
        scroll a focused control to the scrollport edge without knowing about
-       it. Reserve the bar's height (it never wraps: one full-width button) so
-       scroll-into-view lands the focused control above the bar, not under it. */
+       it. Reserve the bar's height (one nowrap 36px button plus the bar's
+       padding, ~3.65rem) so scroll-into-view lands the focused control above
+       the bar, not under it. */
     scroll-padding-bottom: 5rem;
   }
 
