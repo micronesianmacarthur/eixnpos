@@ -29,6 +29,13 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Changed
 
+- **The sales screen is a compact, single-screen checkout.** On a two-column
+  layout (desktop, laptop, tablet in landscape) the Product Lookup panel is
+  capped to the Cart panel's height, both lists scroll internally, and the page
+  itself no longer scrolls, so the payment controls and **Complete sale** stay
+  in view. On narrow screens the panels stack and the product list scrolls
+  inside a capped area. Search, cart editing, and payment behaviour are
+  unchanged.
 - **Register sessions are manual-close only.** No automatic or scheduled close
   runs at day-end, midnight, or on a timer, and there is no feature flag to
   enable one. A shift opened before midnight stays open across days until a
