@@ -69,5 +69,8 @@ especially §7.
 - [Pricing settings and suggested price](docs/pricing-settings.md) — where to
   set the store's default target margin (15 by default), how it is saved, and
   how the product form derives the read-only Suggested price from unit cost.
+- [Register session lifecycle: manual close only](docs/register-session-lifecycle.md)
+  — no automatic close at midnight; open shifts carry over across days until
+  someone closes them, who can close, and what to do when a shift does not show.
 - [Changelog](CHANGELOG.md) — release notes, including the cashier invoicing
   permission change and the inventory repack feature.
