@@ -1,6 +1,8 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const BASE_URL = 'http://127.0.0.1:4173';
+/** The backend (Django) origin. `/admin/` is served there, not by the SPA. */
+const BACKEND_URL = 'http://127.0.0.1:8000';
 
 const SNAPSHOT = {
   animations: 'disabled' as const,
@@ -15,12 +17,6 @@ interface NetworkMonitor {
   requests: Array<{ method: string; path: string; body?: string }>;
 }
 
-const AUTH_ME = {
-  user: { id: 1, username: 'maya', role: 'admin' },
-  must_change_password: false,
-  business_info_complete: true,
-};
-
 const BUSINESS_INFO = {
   company_name: 'eixn Corner Store',
   phone: '555-0100',
@@ -34,7 +30,10 @@ function json(data: unknown, status = 200) {
   return { status, contentType: 'application/json', body: JSON.stringify(data) };
 }
 
-async function installApiMocks(page: Page): Promise<NetworkMonitor> {
+async function installApiMocks(
+  page: Page,
+  options: { meRole?: 'admin' | 'manager' | 'cashier' } = {},
+): Promise<NetworkMonitor> {
   const monitor: NetworkMonitor = { external: [], failed: [], requests: [] };
   const pricing = { margin: 15 };
 
@@ -53,6 +52,16 @@ async function installApiMocks(page: Page): Promise<NetworkMonitor> {
       await route.continue();
       return;
     }
+    if (url.origin === BACKEND_URL) {
+      // The admin shortcut leaves the SPA for the Django admin site, which is
+      // served from the backend origin. Stub it so the navigation completes.
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: '<!doctype html><html><head><title>Site administration</title></head><body><h1>Site administration</h1></body></html>',
+      });
+      return;
+    }
     if (url.origin !== BASE_URL) {
       monitor.external.push(url.href);
       await route.abort('blockedbyclient');
@@ -69,7 +78,13 @@ async function installApiMocks(page: Page): Promise<NetworkMonitor> {
     monitor.requests.push({ method, path, body: request.postData() ?? undefined });
 
     if (path === '/api/auth/me/') {
-      await route.fulfill(json(AUTH_ME));
+      await route.fulfill(
+        json({
+          user: { id: 1, username: 'maya', role: options.meRole ?? 'admin' },
+          must_change_password: false,
+          business_info_complete: true,
+        }),
+      );
       return;
     }
     if (path === '/api/business/') {
@@ -390,3 +405,69 @@ test('rejects an invalid website URL before it reaches the server', async ({ pag
 
 // User management (list, create/edit, delete) is covered on the canonical
 // /users page in users.spec.ts; the Settings Users tab was removed.
+
+// --- Admin portal shortcut (admin only) ---------------------------------------
+
+const ROLES = ['admin', 'manager', 'cashier'] as const;
+
+for (const role of ROLES) {
+  test(`shows the Admin portal shortcut only to admins (role=${role})`, async ({ page }) => {
+    const monitor = await installApiMocks(page, { meRole: role });
+    await page.goto(`${BASE_URL}/settings`);
+
+    const adminButton = page.getByRole('button', { name: 'Open Admin Portal' });
+    if (role === 'cashier') {
+      // Cashiers are gated out of Settings entirely (RequireRole sends them to
+      // the dashboard), so the shortcut can never render for them.
+      await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+    }
+
+    if (role === 'admin') {
+      await expect(adminButton).toBeVisible();
+      await expect(adminButton).toBeEnabled();
+    } else {
+      await expect(adminButton).toHaveCount(0);
+    }
+
+    expectNoNetworkIssues(monitor);
+  });
+}
+
+test('clicking the Admin portal shortcut navigates to the backend /admin/', async ({ page }) => {
+  const monitor = await installApiMocks(page, { meRole: 'admin' });
+  await page.goto(`${BASE_URL}/settings`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+
+  // A full-page navigation out of the SPA: assert the origin as well as the
+  // path, because a relative `/admin/` would land on the SPA origin instead.
+  const [navigation] = await Promise.all([
+    page.waitForNavigation({ waitUntil: 'load', timeout: 5000 }),
+    page.getByRole('button', { name: 'Open Admin Portal' }).click(),
+  ]);
+
+  const target = new URL(navigation?.url() ?? page.url());
+  expect(target.origin).toBe(BACKEND_URL);
+  expect(target.pathname).toBe('/admin/');
+  expect(page.url()).toBe(`${BACKEND_URL}/admin/`);
+  expectNoNetworkIssues(monitor);
+});
+
+test('produces no console errors while the Settings page renders', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(error.message));
+
+  for (const role of ['admin', 'manager'] as const) {
+    await installApiMocks(page, { meRole: role });
+    await page.goto(`${BASE_URL}/settings`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+    if (role === 'admin') {
+      await expect(page.getByRole('button', { name: 'Open Admin Portal' })).toBeVisible();
+    }
+    expect(consoleErrors, `console errors for role=${role}`).toEqual([]);
+  }
+});

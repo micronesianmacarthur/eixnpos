@@ -8,6 +8,8 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { apiFetch, ApiError } from './api';
+import { useAuth } from './authContext';
+import { Icon } from './Icon';
 import { useTheme } from './themeContext';
 import { useBlocker } from 'react-router-dom';
 import {
@@ -32,6 +34,11 @@ const TABS: Array<{ id: TabId; label: string }> = [
 
 const DEFAULT_MARGIN_TEXT = formatTargetMarginPercent(DEFAULT_TARGET_MARGIN_PERCENT);
 
+/** The Django admin site lives on the backend origin. In dev and e2e the SPA is
+ *  served from a different origin than the API (only `/api` is proxied), so a
+ *  relative `/admin/` would resolve against the SPA, not the backend. */
+const ADMIN_PORTAL_URL = 'http://127.0.0.1:8000/admin/';
+
 interface BusinessInfo {
   company_name: string;
   phone: string;
@@ -43,6 +50,8 @@ interface BusinessInfo {
 
 export default function SettingsPage() {
   const { theme, toggleTheme } = useTheme();
+  const { me } = useAuth();
+  const isAdmin = me?.user.role === 'admin';
 
   const [activeTab, setActiveTab] = useState<TabId>('store');
   const tabRefs = useRef<Map<TabId, HTMLButtonElement>>(new Map());
@@ -388,6 +397,13 @@ export default function SettingsPage() {
     setActiveTab(next.id);
     tabRefs.current.get(next.id)?.focus();
   };
+
+  // Admin portal navigation -----------------------------------------------
+  const openAdminPortal = useCallback(() => {
+    // The Django admin site is outside the SPA router and, in dev and e2e, on
+    // the backend origin: leave the app with a full-page navigation.
+    window.location.assign(ADMIN_PORTAL_URL);
+  }, []);
 
   const storeForm = () => (
     <form className="settings-form" onSubmit={handleStoreSubmit} noValidate>
@@ -749,6 +765,27 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+
+      {isAdmin && (
+        <div className="mm-card settings-admin-card">
+          <div className="mm-card-header">
+            <div>
+              <h2 className="mm-card-title">Admin portal</h2>
+              <p className="mm-card-subtitle">Open the backend admin interface.</p>
+            </div>
+          </div>
+          <div className="settings-row">
+            <button
+              type="button"
+              className="mm-btn mm-btn--primary"
+              onClick={openAdminPortal}
+            >
+              <Icon name="users" />
+              Open Admin Portal
+            </button>
+          </div>
+        </div>
+      )}
 
       {blocker.state === 'blocked' && (
         <div
