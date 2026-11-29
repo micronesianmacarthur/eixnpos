@@ -87,7 +87,7 @@ function helperElement(container: HTMLElement): HTMLElement {
   if (describedBy) {
     for (const id of describedBy.split(/\s+/).filter(Boolean)) {
       const el = container.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
-      if (el && el.textContent?.includes('.')) return el
+      if (el?.textContent?.startsWith('Suggested price:')) return el
     }
   }
   const byText = screen.queryByText(/117\.65|235\.29/)
@@ -115,8 +115,10 @@ describe('ProductPage suggested price helper text', () => {
   it('renders helper text directly beneath the Retail price input', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     await userEvent.clear(costField())
@@ -143,8 +145,10 @@ describe('ProductPage suggested price helper text', () => {
   it('displays the calculated suggested_price value', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     await userEvent.clear(costField())
@@ -157,8 +161,10 @@ describe('ProductPage suggested price helper text', () => {
   it('is read-only: the helper is not an editable form input', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     await userEvent.clear(costField())
@@ -170,8 +176,10 @@ describe('ProductPage suggested price helper text', () => {
   it('does not render a separate suggested_price form input', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     // No textbox/spinbutton is labelled as the suggested price.
@@ -189,8 +197,10 @@ describe('ProductPage suggested price helper text', () => {
   it('updates when the pricing inputs change', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     await userEvent.clear(costField())
@@ -210,8 +220,10 @@ describe('ProductPage suggested price helper text', () => {
   it('associates the helper text with the Retail price input for accessibility', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 15 })))
     const { container } = renderCreateForm()
+    // Initial gate: the helper span exists once the form has rendered
+    // (initial cost 0.00 => "Suggested price: 0.00 (15% gross margin)").
     await waitFor(() =>
-      expect(screen.getByText(/117\.65|Price for a/)).toBeInTheDocument(),
+      expect(screen.getByText(/^Suggested price:/)).toBeInTheDocument(),
     )
 
     await userEvent.clear(costField())
