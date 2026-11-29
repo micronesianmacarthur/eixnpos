@@ -49,6 +49,15 @@ interface SaleLine {
   line_total: string;
 }
 
+interface Payment {
+  id: number;
+  method: string;
+  amount: string;
+  tendered: string | null;
+  change_due: string;
+  manager_approved: boolean;
+}
+
 interface Sale {
   id: number;
   number: number;
@@ -60,7 +69,7 @@ interface Sale {
   discount_total: string;
   total: string;
   lines: SaleLine[];
-  payments: unknown[];
+  payments: Payment[];
   created_at: string;
 }
 
@@ -205,7 +214,28 @@ async function installSalesMocks(page: Page) {
       await route.fulfill(json(sale));
       return;
     }
-    if (path === '/api/sales/1/set_payment/' || path === '/api/sales/1/complete/') {
+    if (path === '/api/sales/1/set_payment/' && method === 'POST') {
+      const payload = JSON.parse(request.postData() ?? '{}') as {
+        method?: string;
+        amount?: string;
+        tendered?: string;
+      };
+      if (!sale) {
+        await route.fulfill(json({ detail: 'No open sale' }, 400));
+        return;
+      }
+      sale.payments.push({
+        id: sale.payments.length + 1,
+        method: payload.method ?? 'cash',
+        amount: payload.amount ?? '0.00',
+        tendered: payload.tendered ?? null,
+        change_due: '0.00',
+        manager_approved: false,
+      });
+      await route.fulfill(json(sale));
+      return;
+    }
+    if (path === '/api/sales/1/complete/') {
       await route.fulfill(json(sale));
       return;
     }
@@ -245,6 +275,7 @@ async function layoutMetrics(page: Page) {
         bottom: box.bottom,
         scrollHeight: element.scrollHeight,
         clientHeight: element.clientHeight,
+        scrollTop: element.scrollTop,
       };
     };
     const completeButton = Array.from(document.querySelectorAll('button')).find((button) =>
@@ -261,6 +292,9 @@ async function layoutMetrics(page: Page) {
       productGrid: rect('.product-grid'),
       cartPanel: rect('.cart-panel'),
       cartLines: rect('.cart-lines'),
+      completeButton: completeBox
+        ? { top: completeBox.top, bottom: completeBox.bottom }
+        : null,
       completeButtonVisible:
         completeBox !== null &&
         completeBox.top >= 0 &&
@@ -294,6 +328,34 @@ async function expectCompactCheckout(page: Page): Promise<void> {
   expect(metrics.cartLines!.scrollHeight).toBeGreaterThanOrEqual(
     metrics.cartLines!.clientHeight,
   );
+}
+
+/**
+ * The checkout action must be reachable without scrolling: fully inside the
+ * viewport and inside the cart panel's visible box. Recorded payments grow the
+ * payment section and short two-column viewports used to push the button below
+ * both, so this is asserted separately from the height-parity contract.
+ */
+async function expectCompleteSaleReachable(page: Page): Promise<void> {
+  const metrics = await layoutMetrics(page);
+  expect(metrics.completeButton).not.toBeNull();
+  expect(metrics.cartPanel).not.toBeNull();
+
+  expect(metrics.completeButton!.top).toBeGreaterThanOrEqual(0);
+  expect(metrics.completeButton!.bottom).toBeLessThanOrEqual(
+    metrics.viewportHeight,
+  );
+
+  expect(metrics.completeButton!.top).toBeGreaterThanOrEqual(
+    metrics.cartPanel!.top,
+  );
+  expect(metrics.completeButton!.bottom).toBeLessThanOrEqual(
+    metrics.cartPanel!.bottom,
+  );
+
+  // The action is in view without the operator touching the cart panel.
+  expect(metrics.cartPanel!.scrollTop).toBe(0);
+  expect(metrics.documentOverflow).toBeLessThanOrEqual(0);
 }
 
 test('product lookup never grows past the cart at common checkout sizes', async ({
@@ -335,3 +397,166 @@ test('search still filters and selection still fills the cart', async ({ page })
   await expect(page.locator('.product-card')).toHaveCount(0);
   await expect(page.getByText('No products found.')).toBeVisible();
 });
+
+/**
+ * Keyboard focus must never land underneath an overlay action bar. Browsers
+ * scroll a focused element to the scrollport edge, so a sticky bar drawn over
+ * that edge can cover the control (and its focus ring) entirely. For every
+ * focusable control inside the cart panel (the pinned action bar excluded),
+ * focus it and assert its clipping-aware visible rect is non-empty and clear
+ * of the .cart-actions rect.
+ */
+async function expectFocusedControlsUnobscured(page: Page): Promise<void> {
+  const result = await page.evaluate(async () => {
+    const settle = () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+    const panel = document.querySelector<HTMLElement>('.cart-panel');
+    if (!panel) throw new Error('missing .cart-panel');
+    const actions = panel.querySelector<HTMLElement>('.cart-actions');
+    if (!actions) throw new Error('missing .cart-actions');
+
+    const controls = Array.from(
+      panel.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href]'),
+    ).filter(
+      (element) =>
+        !actions.contains(element) &&
+        !(element as HTMLButtonElement).disabled &&
+        !(element as HTMLInputElement).hidden,
+    );
+
+    // Intersect the element box with every clipping ancestor and the viewport.
+    const visibleRect = (element: HTMLElement) => {
+      const box = element.getBoundingClientRect();
+      let { top, bottom, left, right } = box;
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        const clipsY = style.overflowY !== 'visible';
+        const clipsX = style.overflowX !== 'visible';
+        if (!clipsY && !clipsX) continue;
+        const ancestor = node.getBoundingClientRect();
+        if (clipsY) {
+          top = Math.max(top, ancestor.top);
+          bottom = Math.min(bottom, ancestor.bottom);
+        }
+        if (clipsX) {
+          left = Math.max(left, ancestor.left);
+          right = Math.min(right, ancestor.right);
+        }
+      }
+      top = Math.max(top, 0);
+      bottom = Math.min(bottom, window.innerHeight);
+      left = Math.max(left, 0);
+      right = Math.min(right, window.innerWidth);
+      return { top, bottom, left, right, height: bottom - top, width: right - left };
+    };
+
+    const bar = actions.getBoundingClientRect();
+    const failures: string[] = [];
+    for (const control of controls) {
+      control.focus();
+      await settle();
+      const visible = visibleRect(control);
+      const label = (
+        control.getAttribute('aria-label') ??
+        control.textContent ??
+        control.tagName
+      )
+        .trim()
+        .slice(0, 40);
+      if (visible.height <= 0 || visible.width <= 0) {
+        failures.push(
+          `${label}: no visible area (${visible.top.toFixed(1)}..${visible.bottom.toFixed(1)})`,
+        );
+        continue;
+      }
+      const overlapsBar =
+        visible.top < bar.bottom &&
+        visible.bottom > bar.top &&
+        visible.left < bar.right &&
+        visible.right > bar.left;
+      if (overlapsBar) {
+        failures.push(
+          `${label}: covered by .cart-actions (${visible.top.toFixed(1)}..${visible.bottom.toFixed(1)} vs bar ${bar.top.toFixed(1)}..${bar.bottom.toFixed(1)})`,
+        );
+      }
+    }
+    return { count: controls.length, failures };
+  });
+
+  expect(result.count).toBeGreaterThan(0);
+  expect(result.failures).toEqual([]);
+}
+
+test('recorded cash payments do not push Complete sale out of the cart', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await openSales(page);
+  await addCartLines(page, 12);
+
+  for (let index = 1; index <= 3; index += 1) {
+    await page.getByLabel('Tendered').fill('10.00');
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await expect(page.locator('.recorded-payment')).toHaveCount(index);
+  }
+
+  const metrics = await layoutMetrics(page);
+  // Guard against a vacuous pass: the payment rows must actually overflow the
+  // cart panel, which is exactly the state that used to hide the action.
+  expect(metrics.cartPanel!.scrollHeight).toBeGreaterThan(
+    metrics.cartPanel!.clientHeight,
+  );
+
+  await expectCompleteSaleReachable(page);
+  await expectCompactCheckout(page);
+});
+
+test('keyboard focus is never hidden by the cart action bar at short viewports', async ({
+  page,
+}) => {
+  for (const viewport of [
+    { width: 1280, height: 600 },
+    { width: 1100, height: 520 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await openSales(page);
+    await addCartLines(page, 12);
+
+    for (let index = 1; index <= 3; index += 1) {
+      await page.getByLabel('Tendered').fill('10.00');
+      await page.getByRole('button', { name: 'Cash', exact: true }).click();
+      await expect(page.locator('.recorded-payment')).toHaveCount(index);
+    }
+
+    // Resting scroll position, matching the reported repro.
+    await page.evaluate(() => {
+      document
+        .querySelectorAll<HTMLElement>('.cart-panel, .cart-scroll')
+        .forEach((element) => {
+          element.scrollTop = 0;
+        });
+    });
+
+    await expectFocusedControlsUnobscured(page);
+  }
+});
+
+test('short two-column viewports keep Complete sale in view without page scroll', async ({
+  page,
+}) => {
+  for (const viewport of [
+    { width: 1280, height: 600 },
+    { width: 901, height: 600 },
+    { width: 1100, height: 520 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await openSales(page);
+    await addCartLines(page, 12);
+
+    await expectCompleteSaleReachable(page);
+    await expectCompactCheckout(page);
+  }
+});
+

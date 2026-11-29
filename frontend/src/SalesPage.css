@@ -457,12 +457,16 @@
    The page is pinned to the viewport and both panels are stretched to the
    same single grid row, so Product Lookup can never grow past the Cart's
    height. Each panel owns its overflow, which keeps the document from
-   scrolling during checkout. */
+   scrolling during checkout.
+
+   On short viewports the panels simply get shorter: there is deliberately no
+   document-scroll fallback here (a min-height on .sales-page used to reintroduce
+   one below ~630px of viewport height and push the checkout action off screen). */
 @media (min-width: 901px) {
   .sales-page {
     height: calc(100vh - var(--mm-header-height) - 2 * var(--mm-page-padding));
     height: calc(100dvh - var(--mm-header-height) - 2 * var(--mm-page-padding));
-    min-height: 30rem;
+    min-height: 0;
   }
 
   .sales-layout {
@@ -489,6 +493,29 @@
 
   .cart-panel {
     overflow-y: auto;
+    /* The bottom inset lives on the pinned action bar below instead of the
+       panel, so the bar can sit flush against the panel's scrollport. */
+    padding-bottom: 0;
+    /* The sticky bar overlays the bottom of the scrollport, and browsers
+       scroll a focused control to the scrollport edge without knowing about
+       it. Reserve the bar's height (it never wraps: one full-width button) so
+       scroll-into-view lands the focused control above the bar, not under it. */
+    scroll-padding-bottom: 5rem;
+  }
+
+  /* Recording partial payments grows .payment-section until the cart panel
+     scrolls. Pin the checkout action to the bottom of the panel's visible box
+     so "Complete sale" never disappears below the fold. The negative margins
+     keep the bar full-bleed over the panel's horizontal padding, and the
+     bottom padding replaces the panel's own so the resting layout is
+     unchanged when nothing overflows. */
+  .cart-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    margin: 0 -1rem;
+    padding: 0.4rem 1rem 1rem;
+    background: var(--mm-surface);
   }
 
   .cart-lines {
