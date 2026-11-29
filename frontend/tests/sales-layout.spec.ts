@@ -256,6 +256,16 @@ async function openSales(page: Page): Promise<void> {
   });
 }
 
+/** Return the cart panel to its resting scroll position after interactions
+ * (clicking a payment button scrolls the panel to the tender controls). */
+async function resetCartScroll(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.querySelectorAll<HTMLElement>('.cart-panel').forEach((element) => {
+      element.scrollTop = 0;
+    });
+  });
+}
+
 async function addCartLines(page: Page, count: number): Promise<void> {
   for (let index = 0; index < count; index += 1) {
     await page.locator('.product-card').nth(index).click();
@@ -502,6 +512,10 @@ test('recorded cash payments do not push Complete sale out of the cart', async (
     await expect(page.locator('.recorded-payment')).toHaveCount(index);
   }
 
+  // Recording payments scrolls the panel to the tender controls; assert the
+  // pinned action is reachable from the resting position.
+  await resetCartScroll(page);
+
   const metrics = await layoutMetrics(page);
   // Guard against a vacuous pass: the payment rows must actually overflow the
   // cart panel, which is exactly the state that used to hide the action.
@@ -560,3 +574,43 @@ test('short two-column viewports keep Complete sale in view without page scroll'
   }
 });
 
+test('cart lines keep a usable height once payments accumulate', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await openSales(page);
+  await addCartLines(page, 12);
+
+  for (let index = 1; index <= 3; index += 1) {
+    await page.getByLabel('Tendered').fill('10.00');
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await expect(page.locator('.recorded-payment')).toHaveCount(index);
+  }
+
+  // Resting scroll position, matching the reported repro.
+  await resetCartScroll(page);
+
+  const metrics = await layoutMetrics(page);
+  // The line list must keep several rows usable instead of collapsing to its
+  // 3rem (~48px) floor while the payment section grows: 12rem keeps multiple
+  // of the fixture's wrapped cart rows in view.
+  expect(metrics.cartLines!.clientHeight).toBeGreaterThanOrEqual(192);
+  // The visible portion is not scrolled under the panel edge or action bar.
+  const visibleLineHeight = await page.evaluate(() => {
+    const panel = document.querySelector('.cart-panel')!.getBoundingClientRect();
+    const lines = document.querySelector('.cart-lines')!.getBoundingClientRect();
+    const bar = document.querySelector('.cart-actions')!.getBoundingClientRect();
+    return (
+      Math.min(lines.bottom, panel.bottom, bar.top) -
+      Math.max(lines.top, panel.top)
+    );
+  });
+  expect(visibleLineHeight).toBeGreaterThanOrEqual(192);
+  // It still scrolls its own lines rather than stretching the cart panel.
+  expect(metrics.cartLines!.scrollHeight).toBeGreaterThan(
+    metrics.cartLines!.clientHeight,
+  );
+
+  await expectCompleteSaleReachable(page);
+  await expectCompactCheckout(page);
+});

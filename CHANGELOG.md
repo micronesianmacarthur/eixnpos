@@ -36,9 +36,11 @@ Changes are listed under `Unreleased` until a release is cut.
   viewports. When partial payments grow the payment section, **Complete sale**
   stays pinned to the bottom of the Cart panel's visible box instead of
   scrolling out of reach, and keyboard focus is never hidden underneath that
-  bar — a focused control scrolls fully into view above it. On narrow screens
-  the panels stack and the product list scrolls inside a capped area. Search,
-  cart editing, and payment behaviour are unchanged.
+  bar — a focused control scrolls fully into view above it. Once partial
+  payments accumulate, the cart line list keeps several rows visible instead of
+  collapsing to a single row while the rest of the panel scrolls. On narrow
+  screens the panels stack and the product list scrolls inside a capped area.
+  Search, cart editing, and payment behaviour are unchanged.
 - **Register sessions are manual-close only.** No automatic or scheduled close
   runs at day-end, midnight, or on a timer, and there is no feature flag to
   enable one. A shift opened before midnight stays open across days until a

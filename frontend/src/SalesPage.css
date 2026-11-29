@@ -519,6 +519,16 @@
     background: var(--mm-surface);
   }
 
+  /* Recording partial payments grows the payment section, and flexbox used to
+     shrink the line list to its 3rem floor (~one row) before the panel started
+     scrolling. Hold a few rows of cart lines open instead; the panel scrolls
+     once the payment section needs the room, and the pinned action bar stays
+     above the fold. Only applies when there are lines to show, so an empty
+     cart keeps its compact height. */
+  .cart-lines:has(.cart-line) {
+    min-height: 12rem;
+  }
+
   .cart-lines {
     max-height: none;
   }
