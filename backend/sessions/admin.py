@@ -17,3 +17,8 @@ class SessionAdmin(RoleAwareModelAdmin):
     list_filter = ['status', 'business_day']
     search_fields = ['notes', 'register__name', 'cashier__username']
     ordering = ['-opened_at']
+    # Lifecycle fields are owned by the close endpoint: it flips status, stamps
+    # closed_at and records closed_by in the same transaction that files the
+    # immutable Z-report snapshot. Editing them from the admin change form would
+    # let a session be "closed" without a snapshot (or reopened) with no audit.
+    readonly_fields = ['status', 'closed_at', 'closed_by']

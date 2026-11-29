@@ -698,3 +698,28 @@ class ZReportSnapshotTests(TestCase):
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertTrue(response.content.startswith(b'%PDF'))
 
+
+
+class SessionAdminReadonlyTests(TestCase):
+    """The admin change form must not bypass the audited close flow."""
+
+    def test_lifecycle_fields_are_read_only(self):
+        from django.contrib import admin as django_admin
+        from django.test import RequestFactory
+        from sessions.admin import SessionAdmin
+
+        model_admin = SessionAdmin(Session, django_admin.site)
+        request = RequestFactory().get('/admin/sessions/session/1/change/')
+        request.user = User.objects.create_superuser(
+            username='admin', password='pw',
+        )
+
+        self.assertEqual(
+            set(model_admin.get_readonly_fields(request)),
+            {'status', 'closed_at', 'closed_by'},
+        )
+        # Read-only fields are excluded from the generated change form, so the
+        # admin cannot overwrite the close endpoint's audit fields.
+        form = model_admin.get_form(request)
+        for field in ('status', 'closed_at', 'closed_by'):
+            self.assertNotIn(field, form.base_fields)
