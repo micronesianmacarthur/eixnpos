@@ -496,6 +496,11 @@
     /* The bottom inset lives on the pinned action bar below instead of the
        panel, so the bar can sit flush against the panel's scrollport. */
     padding-bottom: 0;
+    /* The sticky bar overlays the bottom of the scrollport, and browsers
+       scroll a focused control to the scrollport edge without knowing about
+       it. Reserve the bar's height (it never wraps: one full-width button) so
+       scroll-into-view lands the focused control above the bar, not under it. */
+    scroll-padding-bottom: 5rem;
   }
 
   /* Recording partial payments grows .payment-section until the cart panel
