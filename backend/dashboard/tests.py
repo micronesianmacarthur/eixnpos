@@ -531,9 +531,16 @@ class SessionCurrentTests(DashboardBase):
         self.assertEqual(data['previous_day_sessions'], [])
         self.assertEqual(data['previous_day_count'], 0)
 
-    def test_previous_day_sessions_respect_cashier_register_scope(self):
-        """A cashier sees previous-day shifts only on registers they may
-        operate; a manager sees them on every register."""
+    def test_previous_day_sessions_only_list_registers_the_caller_may_close(self):
+        """Both cashiers and managers see previous-day shifts only on registers
+        they may operate.
+
+        Those rows link into the register-scoped close API, which refuses every
+        role — managers included — for a register whose ``cashiers`` M2M
+        excludes the caller. Today's list still follows the wider
+        manager-visibility rule (B2); only the actionable previous-day list is
+        narrowed to this rule.
+        """
         yesterday = self.today - timedelta(days=1)
         other = Register.objects.create(name='Other')
         other.cashiers.set([self.manager])
@@ -555,10 +562,64 @@ class SessionCurrentTests(DashboardBase):
         )
 
         manager_data = services.current_session_payload(self.manager)
-        self.assertEqual(manager_data['previous_day_count'], 2)
+        self.assertEqual(manager_data['previous_day_count'], 1)
         self.assertEqual(
-            {s['register']['id'] for s in manager_data['previous_day_sessions']},
-            {self.register.id, other.id},
+            manager_data['previous_day_sessions'][0]['register']['id'],
+            other.id,
+        )
+
+    def test_previous_day_close_links_only_point_at_closable_shifts(self):
+        """Regression (review t_9d57d67a follow-up): a manager never gets a
+        "Close & reconcile" link — ``/close?session=<id>`` — for a previous-day
+        shift the sessions API refuses to load or close.
+
+        The manager-wide dashboard visibility applies to *today's* shifts (B2);
+        the previous-day list follows ``SessionViewSet.get_queryset``'s
+        register-access rule so link visibility and API closability agree.
+        """
+        yesterday = self.today - timedelta(days=1)
+        # A register with an explicit cashier list that excludes the manager:
+        # both GET and POST /api/sessions/<id>/ 404 for them.
+        locked = Register.objects.create(name='Locked', identifier='LOCK')
+        locked.cashiers.set([self.cashier])
+        hidden = Session.objects.create(
+            cashier=self.cashier, register=locked, business_day=yesterday,
+        )
+        # Shared register (empty cashiers M2M): operable by everyone.
+        visible = Session.objects.create(
+            cashier=self.cashier, register=self.register, business_day=yesterday,
+        )
+
+        self.client.force_authenticate(self.manager)
+        data = self.client.get('/api/dashboard/sessions/current/').json()
+        self.assertEqual(
+            [s['session_id'] for s in data['previous_day_sessions']],
+            [visible.id],
+        )
+        self.assertEqual(data['previous_day_count'], 1)
+
+        # Every advertised shift resolves and closes for the same caller...
+        self.assertEqual(
+            self.client.get(f'/api/sessions/{visible.id}/').status_code, 200,
+        )
+        closed = self.client.post(
+            f'/api/sessions/{visible.id}/close/', {'counts': {}}, format='json',
+        )
+        self.assertEqual(closed.status_code, 200)
+
+        # ...while the shift the manager cannot operate is absent from the
+        # dashboard AND refused by the API, so no dead link can be rendered.
+        self.assertEqual(
+            self.client.get(f'/api/sessions/{hidden.id}/').status_code, 404,
+        )
+        refused = self.client.post(
+            f'/api/sessions/{hidden.id}/close/', {'counts': {}}, format='json',
+        )
+        self.assertEqual(refused.status_code, 404)
+        self.assertTrue(
+            Session.objects.filter(
+                pk=hidden.pk, status=Session.STATUS_OPEN,
+            ).exists()
         )
 
 

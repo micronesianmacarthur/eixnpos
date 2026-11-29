@@ -411,47 +411,63 @@ def _session_dict(session) -> Dict[str, Any]:
     }
 
 
-def _scoped_open_sessions(user):
-    """Open sessions the caller may see, before day filtering.
-
-    Manager-admin callers (per :func:`accounts.roles.has_manager_role`) see
-    every open session, across all registers, regardless of each register's
-    ``cashiers`` assignment — a manager must never be told "No open shift"
-    because the open shift sits on a register that does not list them as a
-    cashier. Non-manager callers keep the register-resolution rule shared with
-    the sessions API: only registers with an empty ``cashiers`` M2M
-    (accessible by everyone) or which list the caller are considered.
-
-    Shared by the today and previous-day lists in :func:`current_session_payload`
-    so both surfaces apply the identical visibility rule.
-    """
-    qs = Session.objects.filter(
+def _open_session_queryset():
+    """Open sessions with the relations every session payload reads."""
+    return Session.objects.filter(
         status=Session.STATUS_OPEN,
     ).select_related(
         'register', 'cashier',
     ).prefetch_related(
         'register__cashiers',
     )
-    if not has_manager_role(user):
-        # Register-access rule shared with sessions/views.py: a register is
-        # accessible when its cashiers M2M is empty (everyone) or lists the
-        # caller. One query — a plain filter, no per-register lookups (S4).
-        qs = qs.filter(
-            Q(register__cashiers__isnull=True) | Q(register__cashiers=user),
-        ).distinct()
-    return qs
+
+
+def _register_accessible_open_sessions(user):
+    """Open sessions on registers the caller may operate, before day filtering.
+
+    This is the exact rule ``SessionViewSet.get_queryset`` enforces for every
+    role, managers included: a register is accessible when its ``cashiers`` M2M
+    is empty (everyone) or lists the caller. The close endpoint resolves its
+    target through that queryset, so a shift outside this set can neither be
+    loaded nor closed by ``user``.
+    """
+    return _open_session_queryset().filter(
+        Q(register__cashiers__isnull=True) | Q(register__cashiers=user),
+    ).distinct()
+
+
+def _scoped_open_sessions(user):
+    """Open sessions whose existence the caller is told about, before day filter.
+
+    Manager-admin callers (per :func:`accounts.roles.has_manager_role`) see
+    every open session on the current business day, across all registers,
+    regardless of each register's ``cashiers`` assignment — a manager must never
+    be told "No open shift" because today's shift sits on a register that does
+    not list them as a cashier. Non-manager callers keep the register-resolution
+    rule shared with the sessions API (:func:`_register_accessible_open_sessions`).
+
+    The widening applies to *visibility only*. Previous-day rows are built from
+    :func:`_register_accessible_open_sessions` because each one carries a
+    "Close & reconcile" link into an API that stays register-scoped.
+    """
+    if has_manager_role(user):
+        return _open_session_queryset()
+    return _register_accessible_open_sessions(user)
 
 
 def current_session_payload(user) -> Dict[str, Any]:
     """All open shifts for the business day, scoped by the caller's tier.
 
-    ``sessions`` lists the open shifts whose ``business_day`` is today.
+    ``sessions`` lists the open shifts whose ``business_day`` is today; managers
+    see every register's shift (B2), cashiers only registers they may operate.
     ``previous_day_sessions`` lists open shifts opened on an EARLIER business
-    day. Nothing closes a session automatically, so a shift left open at
+    day, restricted to registers the caller may actually operate — exactly the
+    rule the sessions close endpoint enforces — because every row carries a
+    "Close & reconcile" link that must never target a shift the API would 404
+    on. Nothing closes a session automatically, so a shift left open at
     midnight stays open on the day it started; this second list is what lets
     staff see (and manually close) such a shift instead of the dashboard
-    falsely reporting "No open shift". Both lists use the same visibility rule
-    (:func:`_scoped_open_sessions`).
+    falsely reporting "No open shift".
 
     Response envelope: ``open`` (bool), ``count`` (int), ``business_day`` and
     a parallel ``sessions`` array (each a serialized open session). For
@@ -461,17 +477,19 @@ def current_session_payload(user) -> Dict[str, Any]:
     ``previous_day_count`` mirrors the length of ``previous_day_sessions``.
     """
     day = _business_day()
-    # One query for every visible open shift on or before today; split in
-    # Python so the dashboard stays at a fixed two-query cost (open shifts +
-    # the caller's role lookup) as the cross-day backlog grows.
-    rows = list(
-        _scoped_open_sessions(user).filter(business_day__lte=day).order_by(
-            'business_day', 'register__id', 'opened_at',
-        )
-    )
-    sessions = [_session_dict(s) for s in rows if s.business_day == day]
+    order = ('business_day', 'register__id', 'opened_at')
+    # Two fixed queries (plus the role check) rather than one: today's list
+    # follows the wide manager-visibility rule, while the previous-day list
+    # follows the register-access rule the close API actually enforces.
+    sessions = [
+        _session_dict(s)
+        for s in _scoped_open_sessions(user).filter(business_day=day).order_by(*order)
+    ]
     previous_day_sessions = [
-        _session_dict(s) for s in rows if s.business_day < day
+        _session_dict(s)
+        for s in _register_accessible_open_sessions(user)
+        .filter(business_day__lt=day)
+        .order_by(*order)
     ]
     return {
         'open': bool(sessions),
