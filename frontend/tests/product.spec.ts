@@ -48,50 +48,12 @@ const PRODUCT = {
   cost: '9.25',
   markup_margin: '10.00',
   min_stock: 10,
-  supplier: 2,
-  supplier_name: 'Highland Roasters',
   active: true,
   created_at: '2026-01-05T09:00:00Z',
   updated_at: '2026-01-06T09:00:00Z',
   quantity: 24,
   is_low_stock: false,
 };
-
-const SUPPLIERS = [
-  {
-    id: 1,
-    name: 'Harbor Dairy',
-    contact_name: 'Nadia Osman',
-    email: 'orders@harbor.test',
-    phone: '555-0110',
-    address: '4 Dockside Lane',
-    notes: '',
-    active: true,
-    created_at: '2025-11-01T08:00:00Z',
-  },
-  {
-    id: 2,
-    name: 'Highland Roasters',
-    contact_name: 'Tomas Reyes',
-    email: 'beans@highland.test',
-    phone: '555-0120',
-    address: '9 Roastery Row',
-    notes: '',
-    active: true,
-    created_at: '2025-11-02T08:00:00Z',
-  },
-  {
-    id: 3,
-    name: 'Old Mill Supply',
-    contact_name: 'Iris Chen',
-    email: 'sales@oldmill.test',
-    phone: '555-0130',
-    address: '88 Mill Road',
-    notes: '',
-    active: false,
-    created_at: '2025-11-03T08:00:00Z',
-  },
-];
 
 const MOVEMENTS = [
   {
@@ -197,11 +159,6 @@ async function installApiMocks(
       await route.fulfill(
         json({ default_target_margin_percent: options.pricingMargin ?? 15 }),
       );
-      return;
-    }
-
-    if (path === '/api/suppliers/') {
-      await route.fulfill(json(SUPPLIERS));
       return;
     }
 
@@ -321,22 +278,22 @@ test('renders the desktop create form with MaterialM primitives', async ({ page 
   );
 
   const supplierSelect = page.getByRole('combobox', { name: 'Supplier' });
-  await expect(supplierSelect).toHaveValue('');
-  await expect(supplierSelect.locator('option')).toHaveCount(3);
-  await expect(supplierSelect).toContainText('Harbor Dairy');
-  await expect(supplierSelect).toContainText('Highland Roasters');
-  // Inactive suppliers are filtered out, as before.
-  await expect(supplierSelect).not.toContainText('Old Mill Supply');
+  await expect(supplierSelect).toHaveCount(0);
+  // Supplier, unit cost and retail price belong to a receipt, not the catalog.
+  await expect(
+    page.getByRole('spinbutton', { name: 'Cost', exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText(/recorded when stock is received/)).toBeVisible();
 
   await expect(
     page.getByRole('checkbox', { name: 'Active (visible in sale screen)' }),
   ).toBeChecked();
-  await expect(
-    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
-  ).toHaveValue('0');
-  await expect(
-    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
-  ).toHaveCSS('border-radius', '8px');
 
   const primary = page.getByRole('button', { name: 'Create product' });
   await expect(primary).toHaveCSS('background-color', 'rgb(0, 114, 196)');
@@ -372,19 +329,18 @@ test('renders the desktop edit form side-by-side with movement badges', async ({
   await expect(
     page.getByRole('textbox', { name: 'Name', exact: true }),
   ).toHaveValue(PRODUCT.name);
-  await expect(page.getByRole('combobox', { name: 'Supplier' })).toHaveValue(
-    '2',
-  );
+  await expect(
+    page.getByRole('combobox', { name: 'Supplier' }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
-  ).toHaveValue('18.50');
+  ).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Cost', exact: true }),
-  ).toHaveValue('9.25');
+  ).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Min stock', exact: true }),
   ).toHaveValue('10');
-  // Initial stock only exists on create.
   await expect(
     page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
   ).toHaveCount(0);
@@ -535,7 +491,7 @@ test('renders movement errors with the shared alert primitive', async ({
   expectNoNetworkIssues(monitor);
 });
 
-test('creates a product and posts initial stock before returning to inventory', async ({
+test('creates a catalog product without supplier, cost or price', async ({
   page,
 }) => {
   const monitor = await openApp(page, '/inventory/new');
@@ -544,19 +500,9 @@ test('creates a product and posts initial stock before returning to inventory', 
     .getByRole('textbox', { name: 'Name', exact: true })
     .fill('House Blend');
   await page.getByRole('combobox', { name: 'Category' }).selectOption('1');
-  await page.getByRole('combobox', { name: 'Supplier' }).selectOption('1');
-  await page
-    .getByRole('spinbutton', { name: 'Retail price', exact: true })
-    .fill('12.00');
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('6.50');
   await page
     .getByRole('spinbutton', { name: 'Min stock', exact: true })
     .fill('8');
-  await page
-    .getByRole('spinbutton', { name: 'Initial stock', exact: true })
-    .fill('5');
   await page
     .getByRole('checkbox', { name: 'Active (visible in sale screen)' })
     .uncheck();
@@ -564,11 +510,6 @@ test('creates a product and posts initial stock before returning to inventory', 
   const createRequest = page.waitForRequest(
     (request) =>
       request.url() === `${BASE_URL}/api/products/` &&
-      request.method() === 'POST',
-  );
-  const receiveRequest = page.waitForRequest(
-    (request) =>
-      request.url().endsWith('/api/products/7/receive/') &&
       request.method() === 'POST',
   );
 
@@ -579,11 +520,8 @@ test('creates a product and posts initial stock before returning to inventory', 
     name: 'House Blend',
     category: 1,
     description: '',
-    price: '12.00',
-    cost: '6.50',
     min_stock: 8,
     markup_margin: '15',
-    supplier: 1,
     active: false,
     non_stock: false,
     // Pack mapping is optional; a standard product is submitted with explicit
@@ -592,100 +530,27 @@ test('creates a product and posts initial stock before returning to inventory', 
     units_per_pack: null,
   });
 
-  const received = await receiveRequest;
-  expect(received.postDataJSON()).toEqual({
-    quantity: 5,
-    unit_cost: '6.50',
-    note: 'Initial stock',
-  });
-
   await expect(page).toHaveURL(`${BASE_URL}/inventory`);
   expectNoNetworkIssues(monitor);
 });
 
-test('calculates the suggested price from the configured target margin', async ({
-  page,
-}) => {
-  const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
-
-  const cost = page.getByRole('spinbutton', { name: 'Cost', exact: true });
-  // The suggestion is read-only helper text under Retail price, not an input.
-  const suggested = page.locator('#retail-price-suggested');
-
-  // The create form starts at a cost of 0.00, so the suggestion is 0.00.
-  await expect(suggested).toHaveText(
-    'Suggested price: 0.00 (20% gross margin)',
-  );
-
-  await cost.fill('100');
-  await expect(suggested).toHaveText(
-    'Suggested price: 125.00 (20% gross margin)',
-  );
-
-  // Changing the cost recalculates immediately.
-  await cost.fill('9.25');
-  await expect(suggested).toHaveText(
-    'Suggested price: 11.56 (20% gross margin)',
-  );
-
-  // No cost means no suggestion.
-  await cost.fill('');
-  await expect(suggested).toHaveText(/^Suggested price: none yet/);
-
-  // There is no separate Suggested price form input.
-  await expect(
-    page.getByRole('textbox', { name: 'Suggested price' }),
-  ).toHaveCount(0);
-
-  expectNoNetworkIssues(monitor);
-});
-
-test('prefills the margin from Settings and suggests from the live form values', async ({
+test('prefills the margin from Settings on the catalog form', async ({
   page,
 }) => {
   const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
 
   const margin = page.getByRole('spinbutton', { name: 'Markup margin (%)' });
-  // The create form starts at the margin configured in Settings, so the input
-  // and the hint agree from the first render.
   await expect(margin).toHaveValue('20');
 
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('100');
-  const suggested = page.locator('#retail-price-suggested');
-  await expect(suggested).toHaveText(
-    'Suggested price: 125.00 (20% gross margin)',
-  );
-
-  // Overriding the margin on the form recalculates immediately.
-  await margin.fill('25');
-  await expect(suggested).toHaveText(
-    'Suggested price: 133.33 (25% gross margin)',
-  );
-
-  // The hint still never writes the retail price.
+  // Pricing is derived at receive time; the catalog form offers no cost,
+  // retail price or suggested-price control.
+  await expect(
+    page.getByRole('spinbutton', { name: 'Cost', exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
-  ).toHaveValue('0.00');
-
-  expectNoNetworkIssues(monitor);
-});
-
-test('falls back to a 15% margin when pricing settings are unavailable', async ({
-  page,
-}) => {
-  const monitor = await openApp(page, '/inventory/new', {
-    pricingMargin: null,
-  });
-
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('100');
-
-  await expect(page.locator('#retail-price-suggested')).toHaveText(
-    'Suggested price: 117.65 (15% gross margin)',
-  );
+  ).toHaveCount(0);
+  await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
 
   expectNoNetworkIssues(monitor);
 });

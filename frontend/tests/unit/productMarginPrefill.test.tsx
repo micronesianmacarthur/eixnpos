@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 /**
- * Behavioural tests for the product form's default-margin prefill and the
- * live binding between the Margin input and the Suggested price hint.
+ * Behavioural tests for the product form's default-margin prefill.
  *
  * Requirement (T12):
  *  - the **Margin** input starts at the default margin configured in Settings
  *    (Settings → Pricing, `default_target_margin_percent`);
- *  - the hint is driven only by the live form values — the cost input and the
- *    margin input — so editing either recalculates immediately;
  *  - a late settings response never overwrites what the user typed;
  *  - an unusable default (request failure, corrupt value, 100%) falls back to
- *    the documented 15% rather than blocking the form.
+ *    the documented 15% rather than blocking the form;
+ *  - a saved product's own margin is authoritative in edit mode.
+ *
+ * Pricing itself is derived at receive time; the catalog form deliberately has
+ * no cost or retail-price inputs (see `backend/products/pricing.py`).
  *
  * `apiFetch` and the auth context are mocked; no network is touched.
  */
@@ -55,8 +56,6 @@ const PRODUCT = {
   cost: '9.25',
   markup_margin: '10.00',
   min_stock: 10,
-  supplier: 2,
-  supplier_name: 'Highland Roasters',
   active: true,
   non_stock: false,
   unit_product: null,
@@ -84,7 +83,6 @@ function routeApi(handlers: Record<string, Handler>) {
 function baseHandlers(pricing: Handler): Record<string, Handler> {
   return {
     '/api/settings/pricing/': pricing,
-    '/api/suppliers/': () => [],
     '/api/categories/': () => [],
     '/api/products/7/': () => PRODUCT,
     '/api/products/': () => [],
@@ -108,8 +106,6 @@ const renderCreateForm = () => renderProductRoute('/inventory/new')
 
 const marginField = () =>
   screen.getByRole('spinbutton', { name: 'Markup margin (%)' })
-const costField = () => screen.getByRole('spinbutton', { name: 'Cost' })
-const suggestedHint = () => screen.getByText(/^Suggested price:/)
 
 /** A promise whose settlement the test controls. */
 function deferred<T>() {
@@ -134,11 +130,6 @@ describe('product form default margin prefill', () => {
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(22.5))
-    // The hint is computed from that same live value, never from a second
-    // copy of the setting.
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 0.00 (22.5% gross margin)',
-    )
   })
 
   it('falls back to 15 when the settings request fails', async () => {
@@ -150,15 +141,13 @@ describe('product form default margin prefill', () => {
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(15))
-    expect(suggestedHint()).toHaveTextContent('15% gross margin')
   })
 
   it('falls back to 15 when the configured margin is unusable', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 100 })))
+    routeApi(baseHandlers(() => ({ default_target_margin_percent: 'abc' })))
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(15))
-    expect(suggestedHint()).not.toHaveTextContent('Infinity')
   })
 
   it('does not overwrite a margin the user typed before settings loaded', async () => {
@@ -175,7 +164,6 @@ describe('product form default margin prefill', () => {
     })
 
     expect(marginField()).toHaveValue(30)
-    expect(suggestedHint()).toHaveTextContent('30% gross margin')
   })
 
   it('keeps a user override after the prefill', async () => {
@@ -187,48 +175,6 @@ describe('product form default margin prefill', () => {
     await userEvent.type(marginField(), '35')
 
     expect(marginField()).toHaveValue(35)
-    expect(suggestedHint()).toHaveTextContent('35% gross margin')
-  })
-
-  it('recalculates the suggestion from the live cost and margin', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
-    renderCreateForm()
-
-    await waitFor(() => expect(marginField()).toHaveValue(20))
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    // 100 / (1 - 20/100) = 125.00
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 125.00 (20% gross margin)',
-    )
-
-    await userEvent.clear(marginField())
-    await userEvent.type(marginField(), '25')
-    // 100 / (1 - 25/100) = 133.33
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 133.33 (25% gross margin)',
-    )
-  })
-
-  it('drops the suggestion for an unusable live margin instead of dividing by zero', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
-    renderCreateForm()
-
-    await waitFor(() => expect(marginField()).toHaveValue(20))
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-
-    await userEvent.clear(marginField())
-    await userEvent.type(marginField(), '100')
-    expect(suggestedHint()).not.toHaveTextContent('Infinity')
-    expect(suggestedHint()).toHaveTextContent('none yet')
-
-    await userEvent.clear(marginField())
-    await userEvent.type(marginField(), '50')
-    // 100 / (1 - 50/100) = 200.00
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 200.00 (50% gross margin)',
-    )
   })
 
   it('falls back to 15 when the settings response omits the value', async () => {
@@ -236,12 +182,6 @@ describe('product form default margin prefill', () => {
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(15))
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '100')
-    // 100 / (1 - 15/100) = 117.647... -> 117.65
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 117.65 (15% gross margin)',
-    )
   })
 
   it('falls back to 15 when the configured margin is negative', async () => {
@@ -249,7 +189,6 @@ describe('product form default margin prefill', () => {
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(15))
-    expect(suggestedHint()).not.toHaveTextContent('-')
   })
 
   it('accepts a string-valued margin from the settings API', async () => {
@@ -259,41 +198,9 @@ describe('product form default margin prefill', () => {
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(22.5))
-    expect(suggestedHint()).toHaveTextContent('22.5% gross margin')
   })
 
-  it('rounds the live suggestion to the currency minor unit', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 12 })))
-    renderCreateForm()
-
-    await waitFor(() => expect(marginField()).toHaveValue(12))
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '2.53')
-    expect(suggestedHint()).toHaveTextContent('Suggested price: 2.88 (12%')
-
-    // A plain non-terminating result still shows exactly two decimals.
-    await userEvent.clear(costField())
-    await userEvent.type(costField(), '9.25')
-    await userEvent.clear(marginField())
-    await userEvent.type(marginField(), '15')
-    // 9.25 / 0.85 = 10.8823... -> 10.88
-    expect(suggestedHint()).toHaveTextContent('Suggested price: 10.88 (15%')
-  })
-
-  it('asks for a cost when the cost field is empty instead of showing a price', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
-    renderCreateForm()
-
-    await waitFor(() => expect(marginField()).toHaveValue(20))
-    await userEvent.clear(costField())
-    await userEvent.clear(marginField())
-    await userEvent.type(marginField(), '25')
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: none yet — enter a cost to see the 25% gross-margin price',
-    )
-  })
-
-  it('keeps the product margin on the edit form and suggests from it', async () => {
+  it('keeps the product margin on the edit form', async () => {
     routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
     renderProductRoute('/inventory/product/7')
 
@@ -301,9 +208,16 @@ describe('product form default margin prefill', () => {
     // The product's saved margin is authoritative in edit mode; the settings
     // default must not replace it.
     await waitFor(() => expect(marginField()).toHaveValue(10))
-    // 9.25 / (1 - 10/100) = 10.28
-    expect(suggestedHint()).toHaveTextContent(
-      'Suggested price: 10.28 (10% gross margin)',
-    )
+  })
+
+  it('has no cost or retail-price inputs on the catalog form', async () => {
+    routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
+    renderCreateForm()
+
+    await waitFor(() => expect(marginField()).toHaveValue(20))
+    expect(screen.queryByRole('spinbutton', { name: 'Cost' })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: 'Retail price' })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: 'Initial stock' })).toBeNull()
+    expect(screen.queryByText(/^Suggested price:/)).toBeNull()
   })
 })

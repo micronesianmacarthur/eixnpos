@@ -6,17 +6,28 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
-- **Default target margin and suggested price.** Managers and admins can set a
-  store-wide **Default target margin (%)** in the new **Pricing** tab of
-  Settings; fresh installs start at 15 and valid values are 0–100 with up to 2
-  decimal places. The product form reads that setting and shows a read-only
-  **Suggested price** hint directly beneath the **Retail price** input, of
-  `unit_cost / (1 - margin / 100)` — a gross margin on
-  the selling price, not a markup on cost — rounded to cents, falling back to
-  15 when the setting is unavailable or would divide by zero (a saved margin of
-  100). The suggestion is
-  advisory and does not change the retail price. Applying the update adds
-  migration `business.0004`. See [the guide](docs/pricing-settings.md).
+- **Decoupled stock receiving.** Stock is now received as a transaction
+  separate from the product catalog: each receipt records the **supplier**,
+  **unit cost**, **quantity**, **received date**, **reference/document
+  number**, and an optional **lot/batch number**, and creates one receiving lot
+  (a `CostLayer` linked to its `ReceiptLine`) while increasing on-hand. The
+  catalog no longer stores supplier, cost, or price: `Product.supplier` is
+  removed, `cost`/`price` are read-only derived values, and the product form
+  no longer asks for them. The **Receive stock** dialog collects the full
+  receipt, and `GET /api/products/{id}/lots/` lists a product's lots in FIFO
+  order with remaining quantities. Applying the update adds migrations
+  `products.0008` and `inventory.0009` (the latter backfills every existing
+  cost layer to `remaining = quantity` and links it to its receipt line where
+  unambiguous). See [the pricing guide](docs/pricing-settings.md).
+- **Default target margin.** Managers and admins can set a store-wide
+  **Default target margin (%)** in the new **Pricing** tab of Settings; fresh
+  installs start at 15 and valid values are 0–100 with up to 2 decimal places.
+  The product form pre-fills **Markup margin (%)** from it. The retail price is
+  derived at receive time from the received unit cost and that margin
+  (`unit_cost / (1 - margin / 100)`, a gross margin on the selling price, not a
+  markup on cost), rounded to cents; a margin of 100 or more falls back to no
+  markup. Applying the update adds migration `business.0004`. See
+  [the guide](docs/pricing-settings.md).
 - **Inventory repack.** Cashiers, managers, and admins can convert stock
   between a pack product and its unit product from the **Inventory** screen —
   split packs into units or merge whole units back into packs. Each conversion
@@ -29,14 +40,14 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Changed
 
-- **The product margin is pre-filled from Settings and drives the suggested
-  price.** On **New product** the **Markup margin (%)** field now starts at the
-  store-wide default from **Settings → Pricing**, and the read-only **Suggested
-  price** hint under **Retail price** is calculated from the live form values —
-  the cost and that margin field — so editing either recalculates it
-  immediately and the field and hint can never disagree. A margin typed before
-  the setting loads is kept, the edit form keeps the product's saved margin, and
-  an unavailable or unusable default falls back to 15%. See
+- **The product form asks for catalog facts only.** **Supplier**, **Cost**,
+  **Retail price**, the **Suggested price** hint, and **Initial stock** are
+  gone from **New product** / **Edit product**. Supplier and unit cost are
+  entered when stock is received; the retail price is derived from them and the
+  product's margin, so the catalog can no longer drift from what was actually
+  bought. The **Markup margin (%)** field still starts at the store-wide default
+  from **Settings → Pricing**; a margin typed before the setting loads is kept,
+  and the edit form keeps the product's saved margin. See
   [the guide](docs/pricing-settings.md).
 - **The sales screen is a compact, single-screen checkout.** On a two-column
   layout (desktop, laptop, tablet in landscape) the Product Lookup panel is
