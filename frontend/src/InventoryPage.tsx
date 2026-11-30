@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react';
@@ -11,6 +12,7 @@ import { useAuth } from './authContext';
 import { formatDateTime } from './datetime';
 import { Icon } from './Icon';
 import RepackDialog from './RepackDialog';
+import { deriveRetailPrice, formatRetailPrice, parseUnitCost } from './retailPrice';
 import './InventoryPage.css';
 
 interface Product {
@@ -20,6 +22,8 @@ interface Product {
   description: string;
   price: string;
   cost: string;
+  /** Markup margin percent used to derive `price` from the last received cost. */
+  markup_margin: string;
   min_stock: number;
   active: boolean;
   created_at: string;
@@ -93,6 +97,137 @@ function normalizeList<T>(data: T[] | { results: T[] }): T[] {
   return Array.isArray(data) ? data : data.results;
 }
 
+/**
+ * Lightweight create-only supplier modal used inside the receive dialog.
+ * Only the name is collected: contact details stay on the Suppliers page, and
+ * the name is the only field the backend requires.
+ */
+function NewSupplierModal({
+  existingNames,
+  saving,
+  serverError,
+  onCancel,
+  onSubmit,
+}: {
+  existingNames: string[];
+  saving: boolean;
+  serverError: string;
+  onCancel: () => void;
+  onSubmit: (name: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [formError, setFormError] = useState('');
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) return;
+
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setFormError('Supplier name is required.');
+      return;
+    }
+    const duplicate = existingNames.some(
+      (existing) => existing.trim().toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (duplicate) {
+      setFormError('A supplier with this name already exists.');
+      return;
+    }
+    setFormError('');
+    onSubmit(trimmed);
+  };
+
+  const error = formError || serverError;
+
+  return (
+    <div
+      className="mm-modal-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <div
+        className="mm-modal new-supplier-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-supplier-title"
+      >
+        <header className="mm-modal-header">
+          <h2 id="new-supplier-title" className="mm-modal-title">
+            New supplier
+          </h2>
+          <button
+            type="button"
+            className="mm-modal-close"
+            onClick={onCancel}
+            disabled={saving}
+            aria-label="Close"
+          >
+            <Icon name="x" size={20} />
+          </button>
+        </header>
+
+        <form className="new-supplier-form" onSubmit={handleSubmit} noValidate>
+          <div className="mm-modal-body receive-body">
+            {error && (
+              <div className="mm-alert mm-alert--danger" role="alert">
+                {error}
+              </div>
+            )}
+
+            <label className="mm-field">
+              <span className="mm-label">
+                Supplier name <span className="required" aria-hidden="true">*</span>
+              </span>
+              <input
+                className="mm-input"
+                type="text"
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setFormError('');
+                }}
+                maxLength={200}
+                required
+              />
+            </label>
+
+            <p className="mm-muted small">
+              Only the name is required. Contact details can be added later on
+              the Suppliers page.
+            </p>
+          </div>
+
+          <footer className="mm-modal-footer">
+            <button
+              type="button"
+              className="mm-btn mm-btn--ghost"
+              onClick={onCancel}
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="mm-btn mm-btn--primary"
+              disabled={saving}
+            >
+              {saving ? (
+                <>
+                  <span className="mm-spinner" aria-hidden="true" /> Creating...
+                </>
+              ) : (
+                'Create supplier'
+              )}
+            </button>
+          </footer>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export default function InventoryPage() {
   const navigate = useNavigate();
   const { me } = useAuth();
@@ -106,11 +241,19 @@ export default function InventoryPage() {
   const [error, setError] = useState('');
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [suppliersLoading, setSuppliersLoading] = useState(false);
+  const [suppliersError, setSuppliersError] = useState('');
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [receiveProduct, setReceiveProduct] = useState<Product | null>(null);
   const [receiveForm, setReceiveForm] = useState<ReceiveForm>(EMPTY_RECEIVE);
   const [receiveError, setReceiveError] = useState('');
   const [receiveSaving, setReceiveSaving] = useState(false);
+
+  const [supplierModalOpen, setSupplierModalOpen] = useState(false);
+  const [supplierSaving, setSupplierSaving] = useState(false);
+  const [supplierServerError, setSupplierServerError] = useState('');
+  const returnFocusToSupplierRef = useRef(false);
+  const supplierSelectRef = useRef<HTMLSelectElement>(null);
 
   const [repackOpen, setRepackOpen] = useState(false);
   const [repackProduct, setRepackProduct] = useState<Product | null>(null);
@@ -158,37 +301,61 @@ export default function InventoryPage() {
     loadProducts();
   }, [loadProducts]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadSuppliers = async () => {
-      try {
-        const data = await apiFetch<Supplier[] | { results: Supplier[] }>('/api/suppliers/');
-        if (!cancelled) {
-          setSuppliers(normalizeList(data).filter((s) => s.active !== false));
-        }
-      } catch {
-        // A receipt still requires a supplier; if the list cannot load the
-        // dialog shows an empty select and the API rejects the receipt.
-      }
-    };
-    void loadSuppliers();
-    return () => {
-      cancelled = true;
-    };
+  const loadSuppliers = useCallback(async () => {
+    setSuppliersLoading(true);
+    setSuppliersError('');
+    try {
+      const data = await apiFetch<Supplier[] | { results: Supplier[] }>('/api/suppliers/');
+      setSuppliers(normalizeList(data).filter((supplier) => supplier.active !== false));
+    } catch (err) {
+      setSuppliers([]);
+      setSuppliersError(
+        err instanceof ApiError ? err.message : 'Failed to load suppliers',
+      );
+    } finally {
+      setSuppliersLoading(false);
+    }
   }, []);
 
+  // The supplier list is only needed by the receive dialog; it is reloaded
+  // from `openReceive` each time the dialog opens so a supplier created
+  // elsewhere is available.
+
+  const closeSupplierModal = useCallback(() => {
+    if (supplierSaving) return;
+    returnFocusToSupplierRef.current = true;
+    setSupplierModalOpen(false);
+    setSupplierServerError('');
+  }, [supplierSaving]);
+
+  // ESC closes the top-most dialog only: the inline supplier modal when it is
+  // open, otherwise the receive dialog.
   useEffect(() => {
-    if (receiveOpen || receiveProduct) {
-      const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-          setReceiveOpen(false);
-          setReceiveProduct(null);
-        }
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
+    if (!receiveOpen && !receiveProduct) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (supplierModalOpen) {
+        closeSupplierModal();
+        return;
+      }
+      setReceiveOpen(false);
+      setReceiveProduct(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [receiveOpen, receiveProduct, supplierModalOpen, closeSupplierModal]);
+
+  // After the supplier modal closes, return focus to the supplier select and
+  // reveal the newly created option.
+  useEffect(() => {
+    if (supplierModalOpen || !returnFocusToSupplierRef.current) return;
+    returnFocusToSupplierRef.current = false;
+    const select = supplierSelectRef.current;
+    if (select) {
+      select.focus();
+      select.selectedOptions[0]?.scrollIntoView({ block: 'nearest' });
     }
-  }, [receiveOpen, receiveProduct]);
+  }, [supplierModalOpen]);
 
   const categories = useMemo(() => {
     const cats = new Set(products.map((p) => p.category_name || 'Uncategorized').filter(Boolean));
@@ -219,11 +386,34 @@ export default function InventoryPage() {
     [products]
   );
 
+  // Read-only retail-price preview: the server derives and stores the real
+  // value on receive; this only mirrors the same formula for the dialog.
+  const receiveRetailPrice = useMemo(() => {
+    if (!receiveProduct) return '';
+    const unitCost = receiveForm.unit_cost.trim();
+    if (unitCost === '') {
+      return formatRetailPrice(receiveProduct.price || '0');
+    }
+    if (!parseUnitCost(unitCost).ok) {
+      return '—';
+    }
+    return formatRetailPrice(
+      deriveRetailPrice(unitCost, receiveProduct.markup_margin || '0'),
+    );
+  }, [receiveProduct, receiveForm.unit_cost]);
+
+  const receiveMarkupMargin = receiveProduct
+    ? Number(receiveProduct.markup_margin) || 0
+    : 0;
+
   const openReceive = (product: Product) => {
     setReceiveProduct(product);
     setReceiveForm(EMPTY_RECEIVE);
     setReceiveError('');
+    setSupplierModalOpen(false);
+    setSupplierServerError('');
     setReceiveOpen(true);
+    void loadSuppliers();
   };
 
   const openRepack = (product: Product) => {
@@ -246,30 +436,70 @@ export default function InventoryPage() {
     if (receiveSaving) return;
     setReceiveOpen(false);
     setReceiveProduct(null);
+    setSupplierModalOpen(false);
+    setSupplierServerError('');
+  };
+
+  const openSupplierModal = () => {
+    if (suppliersLoading || suppliersError) return;
+    setSupplierServerError('');
+    setSupplierModalOpen(true);
+  };
+
+  /** POST the trimmed name, then close the modal and auto-select the supplier. */
+  const handleSupplierCreate = async (name: string) => {
+    setSupplierSaving(true);
+    setSupplierServerError('');
+    try {
+      const created = await apiFetch<Supplier>('/api/suppliers/', {
+        method: 'POST',
+        body: JSON.stringify({ name, active: true }),
+      });
+      setSuppliers((list) => [...list, created]);
+      setReceiveForm((current) => ({ ...current, supplier: String(created.id) }));
+      returnFocusToSupplierRef.current = true;
+      setSupplierModalOpen(false);
+    } catch (err) {
+      setSupplierServerError(
+        err instanceof ApiError ? err.message : 'Failed to create supplier',
+      );
+    } finally {
+      setSupplierSaving(false);
+    }
   };
 
   const handleReceiveSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!receiveProduct) return;
 
+    if (suppliersLoading) {
+      setReceiveError('The supplier list is still loading. Try again in a moment.');
+      return;
+    }
+    if (suppliersError) {
+      setReceiveError('The supplier list could not be loaded. Use Try again before receiving stock.');
+      return;
+    }
     if (!receiveForm.supplier) {
       setReceiveError('Select the supplier who delivered this stock.');
       return;
     }
 
-    const qty = parseInt(receiveForm.quantity, 10);
-    if (!Number.isFinite(qty) || qty < 1) {
-      setReceiveError('Enter a quantity greater than zero.');
+    const quantityText = receiveForm.quantity.trim();
+    const qty = Number(quantityText);
+    if (
+      !/^\d+$/.test(quantityText) ||
+      !Number.isSafeInteger(qty) ||
+      qty < 1 ||
+      qty > 1_000_000
+    ) {
+      setReceiveError('Enter a whole number of units between 1 and 1,000,000.');
       return;
     }
 
-    if (receiveForm.unit_cost.trim() === '') {
-      setReceiveError('Enter the unit cost of the received stock.');
-      return;
-    }
-    const unitCost = Number(receiveForm.unit_cost);
-    if (!Number.isFinite(unitCost) || unitCost < 0) {
-      setReceiveError('Enter a unit cost (0 or greater).');
+    const unitCost = parseUnitCost(receiveForm.unit_cost);
+    if (!unitCost.ok) {
+      setReceiveError(unitCost.error);
       return;
     }
 
@@ -594,7 +824,7 @@ export default function InventoryPage() {
                 <Icon name="x" size={20} />
               </button>
             </header>
-            <form className="receive-form" onSubmit={handleReceiveSubmit}>
+            <form className="receive-form" onSubmit={handleReceiveSubmit} noValidate>
               <div className="mm-modal-body receive-body">
                 <p className="mm-muted">
                   Receive stock for <strong>{receiveProduct.name}</strong>. Current
@@ -608,26 +838,60 @@ export default function InventoryPage() {
                   </div>
                 )}
 
-                <label className="mm-field">
-                  <span className="mm-label">
+                <div className="mm-field">
+                  <label className="mm-label" htmlFor="receive-supplier">
                     Supplier <span className="required" aria-hidden="true">*</span>
-                  </span>
-                  <select
-                    className="mm-select"
-                    value={receiveForm.supplier}
-                    onChange={(e) =>
-                      setReceiveForm((c) => ({ ...c, supplier: e.target.value }))
-                    }
-                    autoFocus
-                  >
-                    <option value="">— Select supplier —</option>
-                    {suppliers.map((supplier) => (
-                      <option key={supplier.id} value={String(supplier.id)}>
-                        {supplier.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  </label>
+                  <div className="receive-supplier-row">
+                    <select
+                      id="receive-supplier"
+                      ref={supplierSelectRef}
+                      className="mm-select"
+                      value={receiveForm.supplier}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, supplier: e.target.value }))
+                      }
+                      aria-busy={suppliersLoading || undefined}
+                      autoFocus
+                    >
+                      <option value="">— Select supplier —</option>
+                      {suppliers.map((supplier) => (
+                        <option key={supplier.id} value={String(supplier.id)}>
+                          {supplier.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="mm-btn mm-btn--outline"
+                      onClick={openSupplierModal}
+                      disabled={suppliersLoading || suppliersError !== ''}
+                      title="New supplier"
+                    >
+                      + New
+                    </button>
+                  </div>
+
+                  {suppliersLoading && (
+                    <span className="mm-loading receive-supplier-status" role="status">
+                      <span className="mm-spinner" aria-hidden="true" />
+                      Loading suppliers...
+                    </span>
+                  )}
+
+                  {suppliersError && (
+                    <div className="mm-alert mm-alert--danger receive-supplier-error" role="alert">
+                      <span>{suppliersError}</span>
+                      <button
+                        type="button"
+                        className="mm-btn mm-btn--ghost mm-btn--sm"
+                        onClick={() => void loadSuppliers()}
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <div className="field-row">
                   <label className="mm-field">
@@ -636,6 +900,7 @@ export default function InventoryPage() {
                       className="mm-input"
                       type="number"
                       min="1"
+                      max={1_000_000}
                       step="1"
                       value={receiveForm.quantity}
                       onChange={(e) =>
@@ -649,9 +914,8 @@ export default function InventoryPage() {
                     <span className="mm-label">Unit cost</span>
                     <input
                       className="mm-input"
-                      type="number"
-                      min="0"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       value={receiveForm.unit_cost}
                       onChange={(e) =>
                         setReceiveForm((c) => ({ ...c, unit_cost: e.target.value }))
@@ -660,6 +924,24 @@ export default function InventoryPage() {
                       required
                     />
                   </label>
+
+                  <div className="mm-field">
+                    <span className="mm-label" id="receive-retail-price-label">
+                      Retail price (derived)
+                    </span>
+                    <output
+                      className="receive-price-value"
+                      aria-labelledby="receive-retail-price-label"
+                      data-testid="receive-retail-price"
+                    >
+                      {receiveRetailPrice}
+                    </output>
+                    <span className="receive-price-hint">
+                      {receiveForm.unit_cost.trim() === ''
+                        ? 'Current price. Updates from the unit cost and the product markup margin.'
+                        : `Unit cost + ${receiveMarkupMargin}% markup. Saved with the receipt.`}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="field-row">
@@ -733,12 +1015,22 @@ export default function InventoryPage() {
                 <button
                   type="submit"
                   className="mm-btn mm-btn--primary"
-                  disabled={receiveSaving}
+                  disabled={receiveSaving || suppliersLoading || suppliersError !== ''}
                 >
                   {receiveSaving ? 'Receiving...' : 'Confirm receive'}
                 </button>
               </footer>
             </form>
+
+            {supplierModalOpen && (
+              <NewSupplierModal
+                existingNames={suppliers.map((supplier) => supplier.name)}
+                saving={supplierSaving}
+                serverError={supplierServerError}
+                onCancel={closeSupplierModal}
+                onSubmit={(name) => void handleSupplierCreate(name)}
+              />
+            )}
           </div>
         </div>
       )}

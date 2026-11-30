@@ -16,6 +16,7 @@ interface ProductFixture {
   description: string;
   price: string;
   cost: string;
+  markup_margin: string;
   min_stock: number;
   active: boolean;
   created_at: string;
@@ -36,6 +37,7 @@ function product(
     description: '',
     price: '1.00',
     cost: '0.50',
+    markup_margin: '15',
     min_stock: 0,
     active: true,
     created_at: TIMESTAMP,
@@ -102,6 +104,8 @@ type Role = 'cashier' | 'manager' | 'admin';
 interface MockOptions {
   role?: Role;
   receiveError?: string;
+  /** Number of initial GET /api/suppliers/ calls that fail with a 500. */
+  supplierFailures?: number;
 }
 
 interface ReceiveRequest {
@@ -114,12 +118,27 @@ interface ReceiveRequest {
   note: string;
 }
 
+interface SupplierFixture {
+  id: number;
+  name: string;
+  active: boolean;
+}
+
+interface SupplierCreateRequest {
+  name: string;
+  active: boolean;
+}
+
 interface MockState {
   external: string[];
   failed: string[];
   products: ProductFixture[];
   productsRequests: number;
   receiveRequests: ReceiveRequest[];
+  receiveBodies: Record<string, unknown>[];
+  suppliers: SupplierFixture[];
+  supplierRequests: SupplierCreateRequest[];
+  supplierFailures: number;
 }
 
 function json(data: unknown, status = 200) {
@@ -140,6 +159,13 @@ async function installApiMocks(
     products: BASE_PRODUCTS.map((item) => ({ ...item })),
     productsRequests: 0,
     receiveRequests: [],
+    receiveBodies: [],
+    suppliers: [
+      { id: 1, name: 'North Roasters', active: true },
+      { id: 2, name: 'Paper & Co', active: true },
+    ],
+    supplierRequests: [],
+    supplierFailures: options.supplierFailures ?? 0,
   };
 
   const authMe = {
@@ -214,12 +240,56 @@ async function installApiMocks(
       return;
     }
 
-    if (path === '/api/suppliers/') {
+    if (path === '/api/suppliers/' && method === 'GET') {
+      if (state.supplierFailures > 0) {
+        state.supplierFailures -= 1;
+        await route.fulfill(json({ detail: 'Supplier service unavailable' }, 500));
+        return;
+      }
+      await route.fulfill(json(state.suppliers));
+      return;
+    }
+
+    if (path === '/api/suppliers/' && method === 'POST') {
+      const body = (request.postDataJSON() ?? {}) as {
+        name?: string;
+        active?: boolean;
+      };
+      const name = String(body.name ?? '').trim();
+      if (!name) {
+        await route.fulfill(json({ name: 'This field is required.' }, 400));
+        return;
+      }
+      if (
+        state.suppliers.some(
+          (supplier) => supplier.name.trim().toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        await route.fulfill(
+          json({ name: 'A supplier with this name already exists.' }, 400),
+        );
+        return;
+      }
+      const created: SupplierFixture = {
+        id: state.suppliers.reduce((max, supplier) => Math.max(max, supplier.id), 0) + 1,
+        name,
+        active: body.active !== false,
+      };
+      state.suppliers.push(created);
+      state.supplierRequests.push({ name, active: created.active });
       await route.fulfill(
-        json([
-          { id: 1, name: 'North Roasters', active: true },
-          { id: 2, name: 'Paper & Co', active: true },
-        ]),
+        json(
+          {
+            ...created,
+            contact_name: '',
+            email: '',
+            phone: '',
+            address: '',
+            notes: '',
+            created_at: TIMESTAMP,
+          },
+          201,
+        ),
       );
       return;
     }
@@ -247,6 +317,7 @@ async function installApiMocks(
         entry.received_at = String(body.received_at);
       }
       state.receiveRequests.push(entry);
+      state.receiveBodies.push(body as Record<string, unknown>);
 
       if (options.receiveError) {
         await route.fulfill(json({ detail: options.receiveError }, 400));
@@ -524,6 +595,184 @@ test('hides manager-only inventory actions from cashiers', async ({ page }) => {
   await expect(
     page.getByRole('button', { name: /Receive stock for/i }),
   ).toHaveCount(0);
+
+  expectNoNetworkIssues(state);
+});
+
+test('creates a supplier inline, auto-selects it, and preserves the receipt form', async ({
+  page,
+}) => {
+  const state = await openInventory(page);
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Supplier').locator('option')).toHaveCount(3);
+
+  // Fill part of the receipt first: the inline create must not lose it.
+  await dialog.getByLabel('Quantity to receive').fill('4');
+  await dialog.getByLabel('Unit cost').fill('2.50');
+
+  await dialog.getByRole('button', { name: '+ New' }).click();
+  const supplierDialog = page.getByRole('dialog', { name: 'New supplier' });
+  await expect(supplierDialog).toBeVisible();
+
+  // Only the supplier name is collected.
+  await expect(supplierDialog.getByRole('textbox')).toHaveCount(1);
+
+  // Whitespace-only name is rejected client-side.
+  await supplierDialog.getByRole('textbox').fill('   ');
+  await supplierDialog.getByRole('button', { name: 'Create supplier' }).click();
+  await expect(supplierDialog.getByRole('alert')).toHaveText(
+    'Supplier name is required.',
+  );
+  expect(state.supplierRequests).toHaveLength(0);
+
+  // Case-insensitive duplicate check runs before the network call.
+  await supplierDialog.getByRole('textbox').fill(' north roasters ');
+  await supplierDialog.getByRole('button', { name: 'Create supplier' }).click();
+  await expect(supplierDialog.getByRole('alert')).toHaveText(
+    'A supplier with this name already exists.',
+  );
+  expect(state.supplierRequests).toHaveLength(0);
+
+  await supplierDialog.getByRole('textbox').fill('Zeta Goods');
+  await supplierDialog.getByRole('button', { name: 'Create supplier' }).click();
+
+  await expect(supplierDialog).toBeHidden();
+  expect(state.supplierRequests).toEqual([
+    { name: 'Zeta Goods', active: true },
+  ]);
+
+  // The new supplier is appended, selected, revealed and focused.
+  const supplierSelect = dialog.getByLabel('Supplier');
+  await expect(supplierSelect).toHaveValue('3');
+  await expect(supplierSelect.locator('option[value="3"]')).toHaveText(
+    'Zeta Goods',
+  );
+  await expect(supplierSelect).toBeFocused();
+
+  // Receipt fields were preserved while the modal was open.
+  await expect(dialog.getByLabel('Quantity to receive')).toHaveValue('4');
+  await expect(dialog.getByLabel('Unit cost')).toHaveValue('2.50');
+
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.receiveRequests).toHaveLength(1);
+  expect(state.receiveRequests[0].supplier).toBe(3);
+
+  expectNoNetworkIssues(state);
+});
+
+test('shows the derived retail price read-only and never submits a price', async ({
+  page,
+}) => {
+  const state = await openInventory(page);
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+
+  const dialog = page.getByRole('dialog');
+  const price = dialog.getByTestId('receive-retail-price');
+
+  // Before a unit cost is entered the current product price is shown.
+  await expect(price).toHaveText('$12.50');
+
+  await dialog.getByLabel('Supplier').selectOption('1');
+
+  // 100.00 at the product's 15% markup -> 117.65 (backend worked example).
+  await dialog.getByLabel('Unit cost').fill('100');
+  await expect(price).toHaveText('$117.65');
+
+  // There is no manual retail-price control to submit.
+  await expect(dialog.getByLabel('Retail price (derived)')).toHaveCount(1);
+  await expect(
+    dialog.locator('input[aria-label*="Retail price"], input[name="price"]'),
+  ).toHaveCount(0);
+
+  // Exponents and >2 decimal places are rejected before the request.
+  await dialog.getByLabel('Unit cost').fill('1.005');
+  await expect(price).toHaveText('—');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Enter a unit cost with at most 2 decimal places.',
+  );
+  expect(state.receiveRequests).toHaveLength(0);
+
+  // A free receipt is allowed and derives 0.00.
+  await dialog.getByLabel('Unit cost').fill('0');
+  await expect(price).toHaveText('$0.00');
+  await dialog.getByLabel('Quantity to receive').fill('2');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+
+  await expect(dialog).toBeHidden();
+  expect(state.receiveRequests[0].unit_cost).toBe('0');
+  expect(state.receiveBodies[0]).not.toHaveProperty('price');
+  expect(state.receiveBodies[0]).not.toHaveProperty('retail_price');
+
+  expectNoNetworkIssues(state);
+});
+
+test('enforces the quantity bounds before submitting', async ({ page }) => {
+  const state = await openInventory(page);
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Supplier').selectOption('1');
+  await dialog.getByLabel('Unit cost').fill('1.00');
+  await dialog.getByLabel('Quantity to receive').fill('1000001');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Enter a whole number of units between 1 and 1,000,000.',
+  );
+  expect(state.receiveRequests).toHaveLength(0);
+
+  expectNoNetworkIssues(state);
+});
+
+test('supplier list failure blocks receiving until retry succeeds', async ({
+  page,
+}) => {
+  const state = await openInventory(page, { supplierFailures: 1 });
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Supplier service unavailable',
+  );
+  await expect(
+    dialog.getByRole('button', { name: 'Confirm receive' }),
+  ).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: '+ New' })).toBeDisabled();
+
+  await dialog.getByRole('button', { name: 'Try again' }).click();
+
+  await expect(dialog.getByLabel('Supplier').locator('option')).toHaveCount(3);
+  await expect(
+    dialog.getByRole('button', { name: 'Confirm receive' }),
+  ).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: '+ New' })).toBeEnabled();
+
+  expectNoNetworkIssues(state);
+});
+
+test('inline supplier create is unavailable to cashiers', async ({ page }) => {
+  const state = await openInventory(page, { role: 'cashier' });
+
+  await expect(
+    page.getByRole('button', { name: /Receive stock for/i }),
+  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '+ New' })).toHaveCount(0);
 
   expectNoNetworkIssues(state);
 });
