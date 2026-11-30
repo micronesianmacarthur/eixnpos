@@ -33,6 +33,19 @@ Run against a clean backend (`GET /api/sessions/` empty unless noted).
 ## 6. Legacy alert removed
 - [ ] With no open session, there is no path that shows the old browser alert (product click / "start new shift"); the transaction screens are simply unreachable.
 
+## 7. Multi-day carryover (resume, no modal)
+
+These are manual checks. Automated coverage for the carried-over case is not
+yet in `session-guard.spec.ts`; do not treat section 1 as covering it.
+
+- [ ] With a shift still open from an earlier business day, `GET /api/sessions/current/` (no `day`) returns `open: true`, `carriedOver: true`, and the day the shift started.
+- [ ] Opening Sales / Sales Manager / Close resumes that shift directly: no **Start session** modal and no POST to `/api/sessions/`.
+- [ ] A sale made on the later day is linked to the carried shift (check the sale's `session`), not left as `session=NULL`.
+- [ ] `POST /api/sessions/` while the carried shift is open returns `409` naming the earlier business day; no second session is created.
+- [ ] After the carried shift is closed, a new session starts normally with the current business day.
+- [ ] With an explicit `?day=<today>` while only an earlier-day shift is open, `current/` returns `open: false` (strict day lookup, no carryover).
+- [ ] The dashboard's **Unclosed shift from an earlier day** notice is read-only: viewing it leaves `status`, `closed_at`, and `closed_by` unchanged.
+
 ## Notes
 - Backend remains authoritative: even if the guard fails open (API error), mutating endpoints must still reject sales without an open session.
 - If `GET /api/sessions/` errors, the guard fails open (modal not forced) — verify sales still work and note it.

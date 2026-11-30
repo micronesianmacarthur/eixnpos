@@ -50,32 +50,38 @@ session opens and never rewritten. A shift opened at 23:50 on Monday stays a
 Monday session after midnight; it does not become Tuesday's session and it is
 not closed by the day change.
 
-The rule is one open session per **register and business day**, not per
-register. That means an open Monday session does not stop you from opening a
-fresh session on the same register on Tuesday. Both can be open at once, each
-with its own sales and its own close.
+An open Monday session is not replaced by a fresh Tuesday session. The same
+`Session` row stays active across midnight and keeps owning the register's
+drawer: Tuesday's and Wednesday's sales are linked to it, and its `business_day`,
+starting cash, and opener stay as they were on Monday. Nothing closes it or
+forces a restart. This is **multi-day carryover**, and it continues for as long
+as the shift stays unclosed and unreconciled.
 
-One important consequence: the app's "current session" lookup and the
-dashboard's **Open shifts** card default to **today's** business day. A session
-left open from an earlier day is still open in the database, but it will not be
-returned as current for today. You do not need the API to find it: the dashboard
-lists any still-open older shift under **Unclosed shift from an earlier day**
-with its business day and age, plus a **Close & reconcile** link that takes you
+Because the shift is still open, the app's "current session" lookup returns it
+on Tuesday with `carriedOver: true`, so the Sales / Sales Manager / Close screens
+resume it and **no "Start a New Session" modal appears**. The dashboard also
+lists still-open older shifts under **Unclosed shift from an earlier day** with
+their business day and age, plus a **Close & reconcile** link that takes you
 straight to `/close?session=<id>` to count and close that shift. The Close screen
 states that closing is always manual — nothing closes a shift automatically.
 
-If you call the API directly, ask for the earlier day explicitly, then close the
-returned session by ID:
+You cannot start a second shift on that register while the carried shift is
+open: `POST /api/sessions/` returns `409` naming the earlier business day. Close
+and reconcile the carried shift first. On the API, ask for the current shift with
+no `day` parameter, then close it by ID:
 
 ```text
-GET /api/sessions/current/?register=<register-id>&day=YYYY-MM-DD
+GET /api/sessions/current/?register=<register-id>
 POST /api/sessions/{id}/close/
 ```
 
+Passing `?day=YYYY-MM-DD` is a strict lookup of that one day: it does **not**
+fall back to a carried shift from an earlier day. API callers inspecting a
+specific day should use it; callers resuming work should not.
+
 If the Close screen says **No session to close** while you know a shift is still
-open, you are most likely looking at today's day scope; use the dashboard's
-**Close & reconcile** link (or the `day` parameter above for API callers). Do not
-assume the system closed it for you.
+open, use the dashboard's **Close & reconcile** link. Do not assume the system
+closed it for you.
 
 ## Who can close a session
 
@@ -101,9 +107,11 @@ assume the system closed it for you.
   Changing it changes day assignment for new sessions; it never closes an
   existing session or rewrites one's day.
 - **Cross-day shifts:** a session left open across a day boundary keeps
-  accumulating its own figures and can be closed at any later time. Its
-  Z-report becomes available only at close. The next day's sales belong to the
-  next day's session, not to the still-open older one.
+  accumulating its own figures and can be closed at any later time. Sales made
+  on later days link to that same carried shift, so its Z-report spans all the
+  days it covered against the original starting float. Its `business_day` is
+  not rewritten. Daily dashboard KPIs still bucket by the day each sale was
+  made; there is no per-day split inside the carried shift's Z-report.
 - **Backups:** a configured backup path causes a backup at session close. A
   failure to write the PDF or run the backup is logged and does not block the
   close.
@@ -112,7 +120,8 @@ assume the system closed it for you.
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| **No session to close** on the Close screen | No open session in today's day scope, or the shift belongs to an earlier day | On the dashboard, open **Unclosed shift from an earlier day** and use its **Close & reconcile** link; API callers can query `/api/sessions/current/?register=<id>&day=YYYY-MM-DD` with the shift's business day and close that session by ID |
+| **No session to close** on the Close screen | No open session on that register, or an explicit `day` was supplied that has none | On the dashboard, check **Unclosed shift from an earlier day** and use its **Close & reconcile** link; API callers can query `/api/sessions/current/?register=<id>` with no `day` to resume a carried shift and close it by ID |
+| `409 ... A shift opened on an earlier business day is still open on this register (business day YYYY-MM-DD)` | A start was attempted on a register whose previous shift was carried over and is still open | Close and reconcile that shift from its **Close & reconcile** link, then start a new session |
 | `409 A session is already open on this register for this business day` | A start was attempted on a register/day that already has an open session | Close that session first, or start on a different register |
 | `403 You do not have access to this register` | Your account is not in the register's `cashiers` list | Ask an admin to add you to that register |
 | `400 already closed` | Another user closed the session at the same time | Reload; do not retry the close |
@@ -122,4 +131,8 @@ assume the system closed it for you.
 
 - [Session API reference](api/sessions-api.md) — request/response details and
   error semantics.
+- [Runbook: register sessions, manual close, and multi-day carryover](runbooks/session-lifecycle-runbook.md)
+  — step-by-step operations, troubleshooting, and rollback notes.
+- [Requirements summary: manual session lifecycle & multi-day carryover](requirements-summary-session-auto-close-carryover.md)
+  — what the requirement is and where each point is satisfied.
 - [Changelog](../CHANGELOG.md) — release notes for this behavior.
