@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
 } from 'react';
@@ -11,6 +12,7 @@ import { resolveMappingPayload } from './productMappingPayload';
 import {
   DEFAULT_TARGET_MARGIN_PERCENT,
   computeSuggestedPrice,
+  parseMarginPercent,
   resolveTargetMarginPercent,
 } from './suggestedPrice';
 import './ProductPage.css';
@@ -87,7 +89,11 @@ const EMPTY_FORM: ProductForm = {
   description: '',
   price: '0.00',
   cost: '0.00',
-  markup_margin: '10',
+  // A new product has no margin of its own yet: the field is filled from the
+  // store-wide default in Settings once that request resolves (see
+  // `defaultMarginPercent` below), so the suggestion and the input start from
+  // the same value.
+  markup_margin: '',
   min_stock: '0',
   supplier: '',
   active: true,
@@ -159,25 +165,32 @@ export default function ProductPage() {
   const [error, setError] = useState('');
 
   const [form, setForm] = useState<ProductForm>(EMPTY_FORM);
-  /** Configured default target margin, in percent; falls back to 15. */
-  const [targetMarginPercent, setTargetMarginPercent] = useState(
-    DEFAULT_TARGET_MARGIN_PERCENT,
-  );
+  /**
+   * Store-wide default margin from Settings → Pricing, or `null` until the
+   * request resolves. It seeds the create form's margin input; the suggestion
+   * itself is always computed from the live form value, never from this.
+   */
+  const [defaultMarginPercent, setDefaultMarginPercent] = useState<
+    number | null
+  >(null);
+  const [marginLoading, setMarginLoading] = useState(true);
+  /** Set as soon as the user edits the margin, so a late load cannot clobber it. */
+  const marginTouchedRef = useRef(false);
 
   const loadPricingSettings = useCallback(async () => {
+    let resolved = DEFAULT_TARGET_MARGIN_PERCENT;
     try {
       const data = await apiFetch<{ default_target_margin_percent?: unknown }>(
         '/api/settings/pricing/',
       );
-      setTargetMarginPercent(
-        resolveTargetMarginPercent(data?.default_target_margin_percent),
-      );
+      resolved = resolveTargetMarginPercent(data?.default_target_margin_percent);
     } catch {
       // Pricing settings are advisory. If the request fails (or the backend
-      // predates the endpoint) keep the documented 15% fallback rather than
+      // predates the endpoint) use the documented fallback rather than
       // blocking the product form.
-      setTargetMarginPercent(DEFAULT_TARGET_MARGIN_PERCENT);
     }
+    setDefaultMarginPercent(resolved);
+    setMarginLoading(false);
   }, []);
 
   const loadSuppliers = useCallback(async () => {
@@ -274,6 +287,20 @@ export default function ProductPage() {
     }
   }, [isEdit]);
 
+  // Seed a new product's margin from the configured default once it arrives.
+  // Never runs in edit mode (the saved product margin wins) and never touches
+  // a value the user has already typed.
+  useEffect(() => {
+    if (defaultMarginPercent === null || isEdit || marginTouchedRef.current) {
+      return;
+    }
+    setForm((prev) =>
+      prev.markup_margin.trim() === ''
+        ? { ...prev, markup_margin: String(defaultMarginPercent) }
+        : prev,
+    );
+  }, [defaultMarginPercent, isEdit]);
+
   useEffect(() => {
     if (isEdit && productId) {
       loadMovements();
@@ -281,6 +308,11 @@ export default function ProductPage() {
   }, [isEdit, productId, loadMovements]);
 
   const handleChange = (field: keyof ProductForm, value: string | boolean) => {
+    if (field === 'markup_margin') {
+      // Once the user has touched the margin, the settings default must never
+      // replace it, even if the response lands later.
+      marginTouchedRef.current = true;
+    }
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -410,7 +442,9 @@ export default function ProductPage() {
       description: form.description.trim(),
       price: form.price.trim() || '0',
       cost: form.cost.trim() || '0',
-      markup_margin: form.markup_margin.trim() || '10',
+      markup_margin:
+        form.markup_margin.trim() ||
+        String(defaultMarginPercent ?? DEFAULT_TARGET_MARGIN_PERCENT),
       min_stock: parseInt(form.min_stock, 10) || 0,
       supplier: form.supplier ? parseInt(form.supplier, 10) : null,
       active: form.active,
@@ -489,10 +523,26 @@ export default function ProductPage() {
     );
   }
 
-  // Derived on every render so editing the cost input — or a settings load
-  // that changes the margin — updates the suggestion immediately. An empty
-  // cost yields an empty suggestion instead of "0.00".
-  const suggestedPrice = computeSuggestedPrice(form.cost, targetMarginPercent);
+  // Derived on every render from the live form values: the cost input and the
+  // product's own margin input. Nothing else feeds the suggestion, so editing
+  // either recalculates it immediately and the input and hint can never
+  // disagree. An unusable margin (blank, or 100% and above) means there is no
+  // price to suggest — never Infinity. An empty cost yields an empty
+  // suggestion instead of "0.00".
+  const activeMarginPercent = parseMarginPercent(form.markup_margin);
+  const suggestedPrice =
+    activeMarginPercent === null
+      ? ''
+      : computeSuggestedPrice(form.cost, activeMarginPercent);
+  const suggestedPriceHint = (() => {
+    if (activeMarginPercent === null) {
+      return 'Suggested price: none yet — enter a margin below 100% to calculate it';
+    }
+    if (suggestedPrice === '') {
+      return `Suggested price: none yet — enter a cost to see the ${activeMarginPercent}% gross-margin price`;
+    }
+    return `Suggested price: ${suggestedPrice} (${activeMarginPercent}% gross margin)`;
+  })();
 
   const formFields = (
     <>
@@ -601,6 +651,7 @@ export default function ProductPage() {
               value={form.markup_margin}
               onChange={(e) => handleChange('markup_margin', e.target.value)}
               aria-label="Markup margin (%)"
+              placeholder={marginLoading ? 'Loading default…' : undefined}
             />
           </label>
 
@@ -620,9 +671,7 @@ export default function ProductPage() {
               required
             />
             <span className="mm-hint" id="retail-price-suggested">
-              {suggestedPrice !== ''
-                ? `Suggested price: ${suggestedPrice} (${targetMarginPercent}% gross margin)`
-                : `Suggested price: none yet — enter a cost to see the ${targetMarginPercent}% gross-margin price`}
+              {suggestedPriceHint}
             </span>
           </label>
 

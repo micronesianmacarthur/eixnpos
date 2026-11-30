@@ -22,29 +22,37 @@ export const DEFAULT_TARGET_MARGIN_PERCENT = 15;
 const ROUNDING_EPSILON = 1e-9;
 
 /**
- * Coerce the `default_target_margin_percent` value returned by the settings
- * API into a usable margin percentage.
+ * Parse a gross-margin percentage, returning `null` when it is unusable.
  *
- * Accepts a JSON number or a numeric string (defensive: older or proxied
- * responses may stringify it). Anything else — missing, blank, non-numeric,
- * NaN/Infinity, negative, or 100 and above — falls back to the default margin.
- * A gross margin of 100% would divide by zero, so it is not usable here even
+ * Accepts a JSON number or a numeric string (form inputs and older or proxied
+ * settings responses may both hand us strings). Anything else — missing,
+ * blank, non-numeric, NaN/Infinity, negative, or 100 and above — is unusable.
+ * A gross margin of 100% would divide by zero, so it is rejected here even
  * though the settings API accepts it as a storable percentage.
  */
-export function resolveTargetMarginPercent(raw: unknown): number {
+export function parseMarginPercent(raw: unknown): number | null {
   let parsed: number;
   if (typeof raw === 'number') {
     parsed = raw;
   } else if (typeof raw === 'string' && raw.trim() !== '') {
     parsed = Number(raw);
   } else {
-    return DEFAULT_TARGET_MARGIN_PERCENT;
+    return null;
   }
 
   if (!Number.isFinite(parsed) || parsed < 0 || parsed >= 100) {
-    return DEFAULT_TARGET_MARGIN_PERCENT;
+    return null;
   }
   return parsed;
+}
+
+/**
+ * Coerce the `default_target_margin_percent` value returned by the settings
+ * API into a usable margin percentage, falling back to
+ * {@link DEFAULT_TARGET_MARGIN_PERCENT} when it is unusable.
+ */
+export function resolveTargetMarginPercent(raw: unknown): number {
+  return parseMarginPercent(raw) ?? DEFAULT_TARGET_MARGIN_PERCENT;
 }
 
 /**
