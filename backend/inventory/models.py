@@ -141,6 +141,51 @@ class CostLayer(models.Model):
         return f"{self.product} x{self.quantity} @ {self.unit_cost}"
 
 
+class CostConsumption(models.Model):
+    """One cost lot's contribution to a stock issue (FIFO lineage).
+
+    When stock is consumed FIFO, each lot that funded part of the issue gets
+    one row here recording how many units came from it and at which unit cost.
+    ``sale_line`` links the consumption to the sale line whose ``unit_cost``
+    snapshot the allocation produced; ``movement`` links it to the stock-ledger
+    row that deducted the stock. Either link may be null (a lot can be consumed
+    by a path that has no sale line, e.g. a repack), but ``layer`` is protected:
+    the audit record of what a lot funded must never disappear with the lot.
+    """
+
+    layer = models.ForeignKey(
+        CostLayer, on_delete=models.PROTECT, related_name='consumptions'
+    )
+    sale_line = models.ForeignKey(
+        'sales.SaleLine', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='cost_consumptions',
+    )
+    movement = models.ForeignKey(
+        StockMovement, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='cost_consumptions',
+    )
+    quantity = models.PositiveIntegerField()
+    unit_cost = models.DecimalField(max_digits=12, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name='costconsumption_quantity_positive',
+            ),
+        ]
+
+    @property
+    def value(self):
+        """Value of the units this lot contributed (quantity x unit_cost)."""
+        return self.unit_cost * self.quantity
+
+    def __str__(self):
+        return f'{self.layer} -{self.quantity}'
+
+
 class Receipt(models.Model):
     """An inventory receiving audit record.
 

@@ -542,21 +542,31 @@ class RepackLedgerTests(RepackQEBase):
         self.assertEqual(out.new_on_hand, 4)
         self.assertEqual(into.old_on_hand, 14)
         self.assertEqual(into.new_on_hand, 50)
+        # No source lots exist here, so the out movement falls back to the
+        # pack's last known cost; the in movement carries the derived per-unit
+        # cost of the units produced (3 x 2.50 = 7.50 over 36 units -> 0.21).
         self.assertEqual(out.cost, parent.cost)
-        self.assertEqual(into.cost, child.cost)
+        self.assertEqual(into.cost, Decimal('0.21'))
         # linked via the Repack row's movement FKs (OneToOne, PROTECT)
         from inventory.models import Repack
         repack = Repack.objects.get(reference=reference)
         self.assertEqual(repack.source_movement, out)
         self.assertEqual(repack.target_movement, into)
 
-    def test_ac27_cost_and_cost_layers_untouched(self):
+    def test_ac27_cost_layers_follow_fifo_cost(self):
+        # AC-27 originally pinned "repack leaves cost layers untouched". FIFO
+        # supersedes that: a split opens one target lot valued at the converted
+        # packs' cost (3 x 2.50 = 7.50 over 36 units -> 0.21 each), while the
+        # product.cost columns stay untouched.
         parent, child, _ = self.do_split()
         parent.refresh_from_db()
         child.refresh_from_db()
         self.assertEqual(parent.cost, Decimal('2.50'))
         self.assertEqual(child.cost, Decimal('2.50'))
-        self.assertEqual(CostLayer.objects.count(), 0)
+        target_lot = CostLayer.objects.get(product=child)
+        self.assertEqual(target_lot.quantity, 36)
+        self.assertEqual(target_lot.remaining, 36)
+        self.assertEqual(target_lot.unit_cost, Decimal('0.21'))
 
     def test_ac28_forced_failure_rolls_back(self):
         from inventory.models import Repack

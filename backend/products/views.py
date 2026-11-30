@@ -373,6 +373,9 @@ class ProductViewSet(viewsets.ModelViewSet):
                     'quantity': layer.quantity,
                     'remaining': layer.remaining,
                     'unit_cost': str(layer.unit_cost),
+                    'remaining_value': str(
+                        (layer.unit_cost * layer.remaining).quantize(Decimal('0.01'))
+                    ),
                     'received_at': layer.received_at,
                     'reference': layer.source_reference,
                     'receipt_id': receipt.id if receipt is not None else None,

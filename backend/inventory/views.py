@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsManagerOrAdmin
 from products.models import Product
+from .fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
 from .models import Repack, StockMovement
 from .permissions import CanPerformRepack, RepackSessionAuthentication
 from .services import (
@@ -167,16 +168,46 @@ class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
                         f'Adjustment would make on-hand negative (current '
                         f'on-hand: {old_on_hand}).'
                     )
+                # A stock decrease (damage or a negative count correction) is
+                # issued FIFO from the oldest lots; an increase opens a new lot
+                # valued at the product's last known unit cost. Legacy stock
+                # with no lot coverage is valued at that same last known cost.
+                allocation = None
+                if delta < 0:
+                    try:
+                        allocation = allocate_fifo(
+                            product, -delta, fallback_cost=product.cost,
+                        )
+                    except FIFOError as exc:
+                        raise serializers.ValidationError(str(exc))
                 movement = StockMovement.objects.create(
                     product=product,
                     movement_type=movement_type,
                     quantity=delta,
+                    cost=(
+                        allocation.unit_cost if allocation is not None
+                        else product.cost
+                    ),
                     reference=data.get('reference', ''),
                     note=data['note'],
                     adjusted_by=request.user,
                     old_on_hand=old_on_hand,
                     new_on_hand=new_on_hand,
                 )
+                if allocation is not None:
+                    apply_fifo(allocation, movement=movement)
+                elif delta > 0:
+                    add_lot(
+                        product, delta, product.cost,
+                        reference=data.get('reference', ''),
+                    )
+        except FIFOError as exc:
+            # A lot changed under us after the allocation: the atomic block
+            # rolled every partial decrement back, so report a retryable 409.
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_409_CONFLICT,
+            )
         except IntegrityError:
             return Response(
                 {'detail': 'Stock changed concurrently; please retry.'},

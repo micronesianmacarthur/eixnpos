@@ -6,6 +6,21 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
+- **FIFO inventory consumption and valuation.** Sells, damages, negative count
+  corrections and repacks now consume the oldest remaining receiving lot first
+  (ordered by received date, then lot id), splitting an issue across lots when
+  needed. The FIFO-weighted unit cost is snapshotted on the sale line, so COGS
+  and profit follow the actual batches sold, and the stock movement records the
+  same cost. Each lot's contribution is persisted as a `CostConsumption` row
+  (layer, quantity, unit cost, sale line, movement) for audit. A partial lot
+  consumption leaves the remainder intact, no lot can go negative, and a sale
+  larger than on-hand is still rejected before any lot is touched. Positive
+  count adjustments, repack outputs and refund/void restocks open a new lot at
+  the appropriate cost instead of reordering history; legacy stock with no lot
+  coverage is valued at its cost snapshot rather than blocking the issue. The
+  lots endpoint also reports each lot's `remaining_value`. Applying the update
+  adds migration `inventory.0010`. See
+  [the receiving/FIFO design](docs/designs/catalog-receiving-fifo-design.md).
 - **Decoupled stock receiving.** Stock is now received as a transaction
   separate from the product catalog: each receipt records the **supplier**,
   **unit cost**, **quantity**, **received date**, **reference/document
