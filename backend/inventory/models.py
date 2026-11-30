@@ -219,12 +219,21 @@ class ReceiptLine(models.Model):
     overridable so one document can describe deliveries received on different
     days). ``lot_number`` is the optional supplier/manual batch identity; when
     blank the batch is identified by its receipt line id.
+
+    ``retail_price`` is the selling price the manager typed while receiving the
+    batch, stored exactly as submitted for audit. It is nullable: when the
+    receipt did not carry a price the line has none and the product's price
+    stays derived from ``unit_cost`` + ``markup_margin``.
     """
 
     receipt = models.ForeignKey(Receipt, on_delete=models.CASCADE, related_name='lines')
     product = models.ForeignKey('products.Product', on_delete=models.PROTECT, related_name='receipt_lines')
     quantity = models.IntegerField()
     unit_cost = models.DecimalField(max_digits=12, decimal_places=2)
+    retail_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text='Selling price typed on the receipt; null when derived from cost + margin.',
+    )
     received_at = models.DateTimeField(default=timezone.now)
     lot_number = models.CharField(max_length=64, blank=True)
 

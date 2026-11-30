@@ -322,25 +322,84 @@ class InventoryTests(TestCase):
         self.product.refresh_from_db()
         self.assertEqual(self.product.price, Decimal('117.65'))
 
-    def test_receive_ignores_a_client_supplied_retail_price(self):
-        # Retail price is derived from unit cost + margin, not writable: an
-        # extra price field in the payload must not leak into the product.
+    def test_receive_persists_a_typed_retail_price_unchanged(self):
+        # A manager-typed selling price is stored verbatim on the receipt line
+        # and becomes the product's price; nothing derives or clamps it.
+        res = self.client.post(
+            f'/api/products/{self.product.id}/receive/',
+            {
+                'quantity': 2,
+                'unit_cost': '8.00',
+                'supplier': self.supplier.id,
+                'price': '12.34',
+            },
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 201, res.data)
+        line = ReceiptLine.objects.get(product=self.product)
+        self.assertEqual(line.retail_price, Decimal('12.34'))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price, Decimal('12.34'))
+        self.assertEqual(res.data['price'], '12.34')
+
+    def test_receive_accepts_a_typed_price_of_zero_and_below_cost(self):
+        # 0 and prices below the unit cost are valid: no min tied to the cost.
+        for typed, expected in (('0', Decimal('0.00')), ('0.01', Decimal('0.01'))):
+            with self.subTest(price=typed):
+                res = self.client.post(
+                    f'/api/products/{self.product.id}/receive/',
+                    {
+                        'quantity': 1,
+                        'unit_cost': '10.00',
+                        'supplier': self.supplier.id,
+                        'price': typed,
+                    },
+                    format='json',
+                )
+                self.assertEqual(res.status_code, 201, res.data)
+                line = ReceiptLine.objects.filter(product=self.product).latest('id')
+                self.assertEqual(line.retail_price, expected)
+                self.product.refresh_from_db()
+                self.assertEqual(self.product.price, expected)
+
+    def test_receive_with_a_null_price_keeps_the_derived_price(self):
         res = self.client.post(
             f'/api/products/{self.product.id}/receive/',
             {
                 'quantity': 1,
                 'unit_cost': '10.00',
                 'supplier': self.supplier.id,
-                'price': '999.99',
-                'retail_price': '999.99',
+                'price': None,
             },
             format='json',
         )
 
-        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.status_code, 201, res.data)
+        line = ReceiptLine.objects.get(product=self.product)
+        self.assertIsNone(line.retail_price)
         self.product.refresh_from_db()
         self.assertEqual(self.product.price, Decimal('11.11'))  # 10% default margin
         self.assertEqual(res.data['price'], '11.11')
+
+    def test_receive_rejects_a_negative_retail_price(self):
+        res = self.client.post(
+            f'/api/products/{self.product.id}/receive/',
+            {
+                'quantity': 1,
+                'unit_cost': '10.00',
+                'supplier': self.supplier.id,
+                'price': '-1.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('price', res.data)
+        self.assertEqual(Receipt.objects.count(), 0)
+        self.assertEqual(ReceiptLine.objects.count(), 0)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price, Decimal('10.00'))
 
     def test_receive_rejects_unit_cost_with_more_than_two_decimals(self):
         res = self.client.post(
