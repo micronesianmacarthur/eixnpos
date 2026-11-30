@@ -69,6 +69,10 @@ Each receipt is one transaction: receipt header, receipt line, stock movement,
 cost lot and the derived product values are all written together or none are.
 A receipt never changes past sales or past lots.
 
+For the inline **+ New** supplier flow and the read-only **Retail price
+(derived)** control in this dialog, see
+[New suppliers and the derived retail price when receiving stock](receive-supplier-and-price.md).
+
 ## View a product's lots
 
 `GET /api/products/{id}/lots/` lists the product's receiving lots in FIFO
