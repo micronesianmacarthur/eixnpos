@@ -106,6 +106,11 @@ interface MockOptions {
   receiveError?: string;
   /** Number of initial GET /api/suppliers/ calls that fail with a 500. */
   supplierFailures?: number;
+  /**
+   * Number of POST /api/suppliers/ calls that fail with a 400 name error,
+   * simulating a concurrent duplicate the client-side list check missed.
+   */
+  supplierCreateFailures?: number;
 }
 
 interface ReceiveRequest {
@@ -139,6 +144,7 @@ interface MockState {
   suppliers: SupplierFixture[];
   supplierRequests: SupplierCreateRequest[];
   supplierFailures: number;
+  supplierCreateFailures: number;
 }
 
 function json(data: unknown, status = 200) {
@@ -166,6 +172,7 @@ async function installApiMocks(
     ],
     supplierRequests: [],
     supplierFailures: options.supplierFailures ?? 0,
+    supplierCreateFailures: options.supplierCreateFailures ?? 0,
   };
 
   const authMe = {
@@ -258,6 +265,13 @@ async function installApiMocks(
       const name = String(body.name ?? '').trim();
       if (!name) {
         await route.fulfill(json({ name: 'This field is required.' }, 400));
+        return;
+      }
+      if (state.supplierCreateFailures > 0) {
+        state.supplierCreateFailures -= 1;
+        await route.fulfill(
+          json({ name: 'A supplier with this name already exists.' }, 400),
+        );
         return;
       }
       if (
@@ -662,6 +676,78 @@ test('creates a supplier inline, auto-selects it, and preserves the receipt form
   await expect(dialog).toBeHidden();
   expect(state.receiveRequests).toHaveLength(1);
   expect(state.receiveRequests[0].supplier).toBe(3);
+
+  expectNoNetworkIssues(state);
+});
+
+test('inline supplier create surfaces a server-side name error and allows a retry', async ({
+  page,
+}) => {
+  // A concurrent create (e.g. another register added the same supplier)
+  // sails past the client-side duplicate check and is rejected by the API.
+  const state = await openInventory(page, { supplierCreateFailures: 1 });
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Quantity to receive').fill('6');
+  await dialog.getByRole('button', { name: '+ New' }).click();
+
+  const supplierDialog = page.getByRole('dialog', { name: 'New supplier' });
+  // A name that is fresh client-side, so only the server can reject it.
+  await supplierDialog.getByRole('textbox').fill('Gamma Trading');
+  await supplierDialog.getByRole('button', { name: 'Create supplier' }).click();
+
+  // The server's message is shown verbatim and the modal stays open.
+  await expect(supplierDialog.getByRole('alert')).toHaveText(
+    'A supplier with this name already exists.',
+  );
+  await expect(supplierDialog.getByRole('textbox')).toHaveValue(
+    'Gamma Trading',
+  );
+  expect(state.supplierRequests).toHaveLength(0);
+
+  // The receipt form survived the failed attempt.
+  await expect(dialog.getByLabel('Quantity to receive')).toHaveValue('6');
+
+  // A retry with a fresh name succeeds.
+  await supplierDialog.getByRole('textbox').fill('Beta Goods');
+  await supplierDialog.getByRole('button', { name: 'Create supplier' }).click();
+
+  await expect(supplierDialog).toBeHidden();
+  expect(state.supplierRequests).toEqual([{ name: 'Beta Goods', active: true }]);
+  await expect(dialog.getByLabel('Supplier')).toHaveValue('3');
+
+  expectNoNetworkIssues(state);
+});
+
+test('rejects a unit cost in exponent or signed format before submitting', async ({
+  page,
+}) => {
+  const state = await openInventory(page);
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Supplier').selectOption('1');
+  await dialog.getByLabel('Quantity to receive').fill('1');
+
+  await dialog.getByLabel('Unit cost').fill('1e3');
+  await expect(dialog.getByTestId('receive-retail-price')).toHaveText('—');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Enter a unit cost (0 or greater).',
+  );
+  expect(state.receiveRequests).toHaveLength(0);
+
+  await dialog.getByLabel('Unit cost').fill('-5');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Enter a unit cost (0 or greater).',
+  );
+  expect(state.receiveRequests).toHaveLength(0);
 
   expectNoNetworkIssues(state);
 });
