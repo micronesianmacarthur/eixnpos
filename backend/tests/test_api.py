@@ -52,21 +52,25 @@ class ProductApiTests(TestCase):
         create = self.client.post(
             '/api/products/',
             {'name': 'Blue Mug', 'category': self.category.id,
-             'price': '12.34', 'cost': '5.00', 'min_stock': 2},
+             'markup_margin': '20', 'min_stock': 2},
             format='json',
         )
 
         self.assertEqual(create.status_code, 201)
         product_id = create.data['id']
+        # Cost and price are derived by receiving; a catalog create leaves them
+        # at their defaults.
+        self.assertEqual(create.data['cost'], '0.00')
+        self.assertEqual(create.data['price'], '0.00')
 
         update = self.client.patch(
             f'/api/products/{product_id}/',
-            {'price': '13.00'},
+            {'name': 'Blue Mug XL'},
             format='json',
         )
 
         self.assertEqual(update.status_code, 200)
-        self.assertEqual(update.data['price'], '13.00')
+        self.assertEqual(update.data['name'], 'Blue Mug XL')
 
         delete = self.client.delete(f'/api/products/{product_id}/')
 

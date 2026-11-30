@@ -39,6 +39,14 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = '__all__'
+        # Catalog-only create/edit. Supplier, cost and price are receiving and
+        # derived facts, not catalog definition (see
+        # docs/designs/catalog-receiving-fifo-design.md): they stay readable so
+        # existing records keep working, but a create/update that submits them
+        # is ignored rather than storing a stale catalog value. The receiving
+        # flow writes the unit cost on the ReceiptLine and maintains the
+        # last-known cost/price.
+        read_only_fields = ('supplier', 'cost', 'price')
 
     def get_pack_parents(self, obj):
         # ``obj.pack_products`` is the set of pack parents (products whose
