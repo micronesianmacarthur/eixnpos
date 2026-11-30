@@ -321,22 +321,25 @@ test('renders the desktop create form with MaterialM primitives', async ({ page 
   );
 
   const supplierSelect = page.getByRole('combobox', { name: 'Supplier' });
-  await expect(supplierSelect).toHaveValue('');
-  await expect(supplierSelect.locator('option')).toHaveCount(3);
-  await expect(supplierSelect).toContainText('Harbor Dairy');
-  await expect(supplierSelect).toContainText('Highland Roasters');
-  // Inactive suppliers are filtered out, as before.
-  await expect(supplierSelect).not.toContainText('Old Mill Supply');
+  // Catalog-only form: supplier, cost, retail price and initial stock are
+  // gone; mark-up margin and min stock remain.
+  await expect(supplierSelect).toHaveCount(0);
+  for (const name of ['Cost', 'Retail price', 'Initial stock']) {
+    await expect(
+      page.getByRole('spinbutton', { name, exact: true }),
+    ).toHaveCount(0);
+  }
+  await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
+  await expect(
+    page.getByRole('spinbutton', { name: 'Markup margin (%)' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('spinbutton', { name: 'Min stock', exact: true }),
+  ).toBeVisible();
 
   await expect(
     page.getByRole('checkbox', { name: 'Active (visible in sale screen)' }),
   ).toBeChecked();
-  await expect(
-    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
-  ).toHaveValue('0');
-  await expect(
-    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
-  ).toHaveCSS('border-radius', '8px');
 
   const primary = page.getByRole('button', { name: 'Create product' });
   await expect(primary).toHaveCSS('background-color', 'rgb(0, 114, 196)');
@@ -372,22 +375,19 @@ test('renders the desktop edit form side-by-side with movement badges', async ({
   await expect(
     page.getByRole('textbox', { name: 'Name', exact: true }),
   ).toHaveValue(PRODUCT.name);
-  await expect(page.getByRole('combobox', { name: 'Supplier' })).toHaveValue(
-    '2',
-  );
   await expect(
-    page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
-  ).toHaveValue('18.50');
-  await expect(
-    page.getByRole('spinbutton', { name: 'Cost', exact: true }),
-  ).toHaveValue('9.25');
+    page.getByRole('checkbox', { name: 'Active (visible in sale screen)' }),
+  ).toBeChecked();
+  // Removed catalog fields are absent in edit mode too.
+  await expect(page.getByRole('combobox', { name: 'Supplier' })).toHaveCount(0);
+  for (const name of ['Cost', 'Retail price', 'Initial stock']) {
+    await expect(
+      page.getByRole('spinbutton', { name, exact: true }),
+    ).toHaveCount(0);
+  }
   await expect(
     page.getByRole('spinbutton', { name: 'Min stock', exact: true }),
   ).toHaveValue('10');
-  // Initial stock only exists on create.
-  await expect(
-    page.getByRole('spinbutton', { name: 'Initial stock', exact: true }),
-  ).toHaveCount(0);
 
   const formBox = await page.locator('.product-form').boundingBox();
   const movementsBox = await page.locator('.movements-section').boundingBox();
@@ -535,55 +535,45 @@ test('renders movement errors with the shared alert primitive', async ({
   expectNoNetworkIssues(monitor);
 });
 
-test('creates a product and posts initial stock before returning to inventory', async ({
+test('creates a catalog-only product without pricing or initial stock', async ({
   page,
 }) => {
   const monitor = await openApp(page, '/inventory/new');
+
+  const created: Array<{ url: string; body: unknown }> = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/products/') && request.method() === 'POST') {
+      created.push({ url: url.pathname, body: request.postDataJSON() });
+    }
+  });
 
   await page
     .getByRole('textbox', { name: 'Name', exact: true })
     .fill('House Blend');
   await page.getByRole('combobox', { name: 'Category' }).selectOption('1');
-  await page.getByRole('combobox', { name: 'Supplier' }).selectOption('1');
   await page
-    .getByRole('spinbutton', { name: 'Retail price', exact: true })
-    .fill('12.00');
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('6.50');
+    .getByRole('spinbutton', { name: 'Markup margin (%)' })
+    .fill('20');
   await page
     .getByRole('spinbutton', { name: 'Min stock', exact: true })
     .fill('8');
   await page
-    .getByRole('spinbutton', { name: 'Initial stock', exact: true })
-    .fill('5');
-  await page
     .getByRole('checkbox', { name: 'Active (visible in sale screen)' })
     .uncheck();
 
-  const createRequest = page.waitForRequest(
-    (request) =>
-      request.url() === `${BASE_URL}/api/products/` &&
-      request.method() === 'POST',
-  );
-  const receiveRequest = page.waitForRequest(
-    (request) =>
-      request.url().endsWith('/api/products/7/receive/') &&
-      request.method() === 'POST',
-  );
-
   await page.getByRole('button', { name: 'Create product' }).click();
+  await expect(page).toHaveURL(`${BASE_URL}/inventory`);
 
-  const created = await createRequest;
-  expect(created.postDataJSON()).toEqual({
+  // Exactly one call: the catalog create. No receive/initial-stock request.
+  expect(created).toHaveLength(1);
+  expect(created[0].url).toBe('/api/products/');
+  expect(created[0].body).toEqual({
     name: 'House Blend',
     category: 1,
     description: '',
-    price: '12.00',
-    cost: '6.50',
+    markup_margin: '20',
     min_stock: 8,
-    markup_margin: '15',
-    supplier: 1,
     active: false,
     non_stock: false,
     // Pack mapping is optional; a standard product is submitted with explicit
@@ -592,82 +582,24 @@ test('creates a product and posts initial stock before returning to inventory', 
     units_per_pack: null,
   });
 
-  const received = await receiveRequest;
-  expect(received.postDataJSON()).toEqual({
-    quantity: 5,
-    unit_cost: '6.50',
-    note: 'Initial stock',
-  });
-
-  await expect(page).toHaveURL(`${BASE_URL}/inventory`);
   expectNoNetworkIssues(monitor);
 });
 
-test('calculates the suggested price from the configured target margin', async ({
-  page,
-}) => {
-  const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
-
-  const cost = page.getByRole('spinbutton', { name: 'Cost', exact: true });
-  // The suggestion is read-only helper text under Retail price, not an input.
-  const suggested = page.locator('#retail-price-suggested');
-
-  // The create form starts at a cost of 0.00, so the suggestion is 0.00.
-  await expect(suggested).toHaveText(
-    'Suggested price: 0.00 (20% gross margin)',
-  );
-
-  await cost.fill('100');
-  await expect(suggested).toHaveText(
-    'Suggested price: 125.00 (20% gross margin)',
-  );
-
-  // Changing the cost recalculates immediately.
-  await cost.fill('9.25');
-  await expect(suggested).toHaveText(
-    'Suggested price: 11.56 (20% gross margin)',
-  );
-
-  // No cost means no suggestion.
-  await cost.fill('');
-  await expect(suggested).toHaveText(/^Suggested price: none yet/);
-
-  // There is no separate Suggested price form input.
-  await expect(
-    page.getByRole('textbox', { name: 'Suggested price' }),
-  ).toHaveCount(0);
-
-  expectNoNetworkIssues(monitor);
-});
-
-test('prefills the margin from Settings and suggests from the live form values', async ({
+test('keeps the margin prefill from Settings without a price suggestion', async ({
   page,
 }) => {
   const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
 
   const margin = page.getByRole('spinbutton', { name: 'Markup margin (%)' });
-  // The create form starts at the margin configured in Settings, so the input
-  // and the hint agree from the first render.
+  // The create form starts at the margin configured in Settings.
   await expect(margin).toHaveValue('20');
 
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('100');
-  const suggested = page.locator('#retail-price-suggested');
-  await expect(suggested).toHaveText(
-    'Suggested price: 125.00 (20% gross margin)',
-  );
-
-  // Overriding the margin on the form recalculates immediately.
-  await margin.fill('25');
-  await expect(suggested).toHaveText(
-    'Suggested price: 133.33 (25% gross margin)',
-  );
-
-  // The hint still never writes the retail price.
+  // No pricing/suggestion UI remains: the retail price is derived by the
+  // receiving flow now.
+  await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
-  ).toHaveValue('0.00');
+  ).toHaveCount(0);
 
   expectNoNetworkIssues(monitor);
 });
@@ -679,13 +611,9 @@ test('falls back to a 15% margin when pricing settings are unavailable', async (
     pricingMargin: null,
   });
 
-  await page
-    .getByRole('spinbutton', { name: 'Cost', exact: true })
-    .fill('100');
-
-  await expect(page.locator('#retail-price-suggested')).toHaveText(
-    'Suggested price: 117.65 (15% gross margin)',
-  );
+  await expect(
+    page.getByRole('spinbutton', { name: 'Markup margin (%)' }),
+  ).toHaveValue('15');
 
   expectNoNetworkIssues(monitor);
 });
