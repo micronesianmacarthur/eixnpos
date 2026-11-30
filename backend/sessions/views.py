@@ -104,6 +104,24 @@ class SessionViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Multi-day carryover: an earlier shift that was never closed stays
+        # active on the register and keeps owning the drawer. Starting a second
+        # shift now would split one physical float across two open sessions, so
+        # the operator must explicitly close and reconcile the carried-over
+        # shift first (the UI resumes the existing shift instead of prompting).
+        carryover = Session.objects.filter(
+            register=register, status=Session.STATUS_OPEN, business_day__lt=day,
+        ).order_by('business_day').first()
+        if carryover is not None:
+            return Response(
+                {'detail': 'A shift opened on an earlier business day is still '
+                           f'open on this register (business day '
+                           f'{carryover.business_day}). Close and reconcile it '
+                           'before starting a new session; sales continue on '
+                           'the open shift until then.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         # ``cashier`` (audit — who opened) and the register/day scope are set
@@ -131,6 +149,14 @@ class SessionViewSet(viewsets.ModelViewSet):
                       accessible register when omitted).
           day       — ``YYYY-MM-DD`` (optional; defaults to the business-local
                       date of the request instant).
+
+        Without an explicit ``day`` the endpoint also performs the multi-day
+        carryover lookup: if the register has no open shift for today, the most
+        recent open shift from an earlier business day is returned with
+        ``carriedOver: true``. That is what lets the frontend guard resume the
+        existing shift instead of showing the "start your shift" modal while a
+        drawer is still open. An explicit ``day`` stays a strict per-day lookup
+        (used to inspect a specific shift).
         """
         register, err = self._resolve_register(
             request.user, request.query_params.get('register') or None
@@ -140,8 +166,10 @@ class SessionViewSet(viewsets.ModelViewSet):
         if register is None:
             return Response({'open': False})
 
+        today = local_date_of(timezone.now())
         day = request.query_params.get('day')
-        if day:
+        explicit_day = bool(day)
+        if explicit_day:
             from datetime import date as _date
             try:
                 business_day = _date.fromisoformat(day)
@@ -151,11 +179,18 @@ class SessionViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
         else:
-            business_day = local_date_of(timezone.now())
+            business_day = today
 
-        session = Session.objects.filter(
-            register=register, business_day=business_day, status=Session.STATUS_OPEN
-        ).order_by('-opened_at').first()
+        open_sessions = Session.objects.filter(
+            register=register, status=Session.STATUS_OPEN,
+        )
+        session = open_sessions.filter(business_day=business_day).order_by(
+            '-opened_at'
+        ).first()
+        if session is None and not explicit_day:
+            session = open_sessions.filter(business_day__lt=today).order_by(
+                '-business_day', '-opened_at'
+            ).first()
         if session is None:
             return Response({'open': False})
         return Response({
@@ -165,6 +200,10 @@ class SessionViewSet(viewsets.ModelViewSet):
             'startingCash': str(session.starting_cash),
             'register': session.register_id,
             'day': str(session.business_day),
+            # True when the open shift was started on an earlier business day
+            # and is being carried forward (never auto-closed, never forced to
+            # restart). The UI resumes this shift unchanged.
+            'carriedOver': session.business_day < today,
         })
 
     @action(detail=False, methods=['get'])

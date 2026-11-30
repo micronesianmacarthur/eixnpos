@@ -433,35 +433,56 @@ class SessionApiTests(TestCase):
             ).count(), 1,
         )
 
-    def test_open_session_from_a_previous_day_does_not_block_today(self):
-        """A session left open yesterday must not 409 today's open: scope is
-        register AND business day, not register alone."""
+    def test_open_session_from_a_previous_day_blocks_today_until_reconciled(self):
+        """A shift left open yesterday carries over and keeps owning the drawer:
+        opening a second shift today is refused until it is closed and
+        reconciled, so one physical float never splits across two sessions.
+        """
         yesterday = self.today - timedelta(days=1)
-        self.make_session(starting_cash=Decimal('50.00'), business_day=yesterday)
+        carried = self.make_session(starting_cash=Decimal('50.00'), business_day=yesterday)
 
         response = self.client.post(
             '/api/sessions/', {'register': self.register.id, 'starting_cash': '100.00'},
             format='json',
         )
 
-        self.assertEqual(response.status_code, 201)
-        created = Session.objects.get(pk=response.data['id'])
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('earlier business day', response.data['detail'])
+        self.assertEqual(
+            Session.objects.filter(
+                register=self.register, status=Session.STATUS_OPEN
+            ).count(), 1,
+        )
+        carried.refresh_from_db()
+        self.assertEqual(carried.status, Session.STATUS_OPEN)
+
+        # Only an explicit close/reconcile frees the register for a new shift.
+        close = self.client.post(
+            f'/api/sessions/{carried.id}/close/', {'counts': {'fifties': 1}},
+            format='json',
+        )
+        self.assertEqual(close.status_code, 200)
+        reopen = self.client.post(
+            '/api/sessions/', {'register': self.register.id, 'starting_cash': '100.00'},
+            format='json',
+        )
+        self.assertEqual(reopen.status_code, 201)
+        created = Session.objects.get(pk=reopen.data['id'])
         self.assertEqual(created.business_day, self.today)
 
-        # And `current` on yesterday's explicit day still reports that session.
-        old = self.client.get(
-            f'/api/sessions/current/?register={self.register.id}&day={yesterday.isoformat()}'
-        )
-        self.assertTrue(old.data['open'])
-
-    def test_open_session_on_a_different_day_does_not_surface_as_current(self):
-        """The default (no params) `current` view resolves today's scope only."""
+    def test_open_session_from_a_previous_day_surfaces_as_current_carryover(self):
+        """The default (no params) `current` view returns the carried-over shift
+        (with the day it started on) so the UI resumes it instead of prompting
+        for a new one."""
         yesterday = self.today - timedelta(days=1)
-        self.make_session(starting_cash=Decimal('50.00'), business_day=yesterday)
+        carried = self.make_session(starting_cash=Decimal('50.00'), business_day=yesterday)
 
         response = self.client.get('/api/sessions/current/')
 
-        self.assertEqual(response.data, {'open': False})
+        self.assertIs(response.data['open'], True)
+        self.assertEqual(response.data['sessionId'], str(carried.id))
+        self.assertEqual(response.data['day'], yesterday.isoformat())
+        self.assertIs(response.data['carriedOver'], True)
 
     def test_registers_endpoint_lists_accessible_registers(self):
         """The register picker helper lists only registers the caller may use."""

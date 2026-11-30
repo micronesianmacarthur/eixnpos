@@ -1,3 +1,5 @@
+from datetime import datetime, time as dtime, timedelta
+
 from django.contrib.auth import get_user_model
 from django.db import models
 from django.db.models import Q, UniqueConstraint
@@ -41,21 +43,46 @@ def local_date_of(dt):
     return timezone.localtime(dt, business_tzinfo()).date()
 
 
+def business_day_end(day):
+    """The first instant of the NEXT business-local day.
+
+    Used to keep a shift's legacy ``session IS NULL`` sweep inside the shift's
+    own business day: a sale created at/after this instant belongs to a later
+    day and must not be absorbed into this shift's reconciliation, even when
+    the shift is still open and the sale falls inside its open-ended time
+    window. (The lower boundary is the session's ``opened_at``, which can never
+    precede the day it was opened on.)
+    """
+    return datetime.combine(day + timedelta(days=1), dtime.min, tzinfo=business_tzinfo())
+
+
 def resolve_open_session(cashier, at=None):
     """The open Session a sale by ``cashier`` should be attributed to.
 
     Resolves the cashier's *default* register (their first accessible register,
     ordered by pk — the same rule the session ``create`` and ``current`` views
     use when no register is given) and the business-local date of ``at``
-    (defaults to now), then returns the open session for that register/day.
+    (defaults to now).
 
-    Returns ``None`` when there is no open session on the cashier's default
-    register/day. We deliberately do NOT fall back to some other accessible
-    register that happens to have an open session: the sale HTTP path carries
-    no register, so silently attaching to a sibling-register session would
-    misattribute revenue. In that case the sale stays ``session=NULL`` and the
-    legacy close/summary time-window rule reports it, matching the absence of
-    server-side session enforcement on this line.
+    Precedence:
+
+    1. the open session for that register *on that business day* (normal case);
+    2. otherwise the most recent open session on the register opened on an
+       EARLIER business day — **multi-day carryover**. A shift that was never
+       closed stays active across midnight and keeps owning the drawer, so the
+       sale is linked to it and its totals/balances/ownership carry forward
+       until a human closes and reconciles it.
+
+    Returning the carried-over shift (rather than ``None``) is what stops a
+    next-day sale from being orphaned as ``session=NULL`` and then swept into
+    the previous day by the legacy time-window fallback.
+
+    We deliberately do NOT fall back to some other accessible register that
+    happens to have an open session: the sale HTTP path carries no register,
+    so silently attaching to a sibling-register session would misattribute
+    revenue. With no open session at all on the default register, the sale
+    stays ``session=NULL`` and the legacy close/summary time-window rule
+    reports it, matching the absence of server-side session enforcement.
     """
     from django.utils import timezone as dj_timezone
     at = at or dj_timezone.now()
@@ -70,9 +97,15 @@ def resolve_open_session(cashier, at=None):
     if default is None:
         return None
 
-    return Session.objects.filter(
-        register=default, business_day=day, status=Session.STATUS_OPEN,
-    ).order_by('-opened_at').first()
+    open_sessions = Session.objects.filter(
+        register=default, status=Session.STATUS_OPEN,
+    )
+    current = open_sessions.filter(business_day=day).order_by('-opened_at').first()
+    if current is not None:
+        return current
+    return open_sessions.filter(business_day__lt=day).order_by(
+        '-business_day', '-opened_at',
+    ).first()
 
 
 class Register(models.Model):

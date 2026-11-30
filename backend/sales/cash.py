@@ -130,9 +130,23 @@ def compute_cash_sales(shift: Shift) -> Dict[str, Any]:
 
     start, end, is_session, session_id = _window_and_scope(shift)
 
-    scope = Q(session_id=session_id) | Q(
-        session__isnull=True, created_at__gte=start, created_at__lt=end,
-    ) if is_session else Q(created_at__gte=start, created_at__lt=end)
+    if is_session:
+        # Legacy fallback (pre-migration sales with no ``session`` link): only
+        # sales created inside the shift's own business day. The open-ended
+        # upper bound (``closed_at`` / now) would otherwise absorb a next-day
+        # sale into a shift that was left open past midnight — the multi-day
+        # carryover hazard. Live sales are linked to the carried-over shift by
+        # ``Sale.session`` and are counted by the first Q term regardless of
+        # the day they were created on.
+        from sessions.models import business_day_end
+        legacy_end = min(end, business_day_end(shift.business_day))
+        scope = Q(session_id=session_id) | Q(
+            session__isnull=True,
+            created_at__gte=start,
+            created_at__lt=legacy_end,
+        )
+    else:
+        scope = Q(created_at__gte=start, created_at__lt=end)
 
     settled = (
         Sale.objects

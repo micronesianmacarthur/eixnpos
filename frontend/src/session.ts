@@ -15,6 +15,9 @@ export interface CurrentSession {
   startingCash?: string;
   register?: number;
   day?: string;
+  /** True when the open shift started on an earlier business day and is being
+   * carried forward (never auto-closed, never forced to restart). */
+  carriedOver?: boolean;
 }
 
 /**
