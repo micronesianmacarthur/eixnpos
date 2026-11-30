@@ -11,12 +11,15 @@ stock conflict surfaces as ``IntegrityError`` and the view translates it to HTTP
 """
 
 import secrets
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import IntegrityError, transaction
 from django.db.models import F
+from django.utils import timezone
 from rest_framework import serializers
 
 from products.models import Product
+from .fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
 from .models import REPACK_LOCATION, Repack, StockMovement
 
 
@@ -165,10 +168,13 @@ def perform_repack(*, source_product, target_product, source_quantity, note, use
                 code='insufficient_stock',
             )
 
-        reference = _insert_with_reference_retry(
-            source, target, direction, source_quantity, target_quantity, ratio,
-            note, user,
-        )
+        try:
+            reference = _insert_with_reference_retry(
+                source, target, direction, source_quantity, target_quantity, ratio,
+                note, user,
+            )
+        except FIFOError as exc:
+            raise RepackError(str(exc), code='stock_changed')
         repack = Repack.objects.get(reference=reference)
 
         # Report accurate resulting on-hand after the F() updates.
@@ -244,27 +250,41 @@ def _write_rows(
     repack_out_delta = -source_quantity
     repack_in_delta = target_quantity
 
+    # A repack consumes the source FIFO (oldest batch first) and opens one new
+    # target lot worth exactly what the converted units cost. Legacy stock with
+    # no lot coverage falls back to the product's last known unit cost, so a
+    # repack still values the output rather than failing after an upgrade.
+    allocation = allocate_fifo(source, source_quantity, fallback_cost=source.cost)
+    target_unit_cost = (
+        allocation.total_value / Decimal(target_quantity)
+    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
     src_move = StockMovement.objects.create(
         product=source,
         movement_type='repack_out',
         quantity=repack_out_delta,
-        cost=source.cost,
+        cost=allocation.unit_cost,
         reference=reference,
         note=f'Repack {source.sku} x{source_quantity} to {target.sku} x{target_quantity} ({ratio}/pack)',
         adjusted_by=user,
         old_on_hand=source_old,
         new_on_hand=source_old + repack_out_delta,
     )
+    apply_fifo(allocation, movement=src_move)
     tgt_move = StockMovement.objects.create(
         product=target,
         movement_type='repack_in',
         quantity=repack_in_delta,
-        cost=target.cost,
+        cost=target_unit_cost,
         reference=reference,
         note=f'Repack {target.sku} x{target_quantity} from {source.sku} x{source_quantity} ({ratio}/pack)',
         adjusted_by=user,
         old_on_hand=target_old,
         new_on_hand=target_old + repack_in_delta,
+    )
+    add_lot(
+        target, target_quantity, target_unit_cost,
+        reference=reference, received_at=timezone.now(),
     )
 
     Repack.objects.create(

@@ -57,7 +57,6 @@ class StaleInterleaveTestBase(TestCase):
             name='Widget',
             price=Decimal('10.00'),
             cost=Decimal('4.00'),
-            supplier=supplier,
             quantity=100,
         )
 

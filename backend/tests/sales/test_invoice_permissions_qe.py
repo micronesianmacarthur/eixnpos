@@ -94,7 +94,7 @@ class InvoicePermissionApiTests(TestCase):
         supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier, min_stock=5,
+            min_stock=5,
         )
         self.customer = Customer.objects.create(
             name='Account Customer',

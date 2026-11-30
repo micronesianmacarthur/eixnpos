@@ -28,7 +28,6 @@ class ZReportLineTests(TestCase):
         self.supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=self.supplier,
         )
         self.session = Session.objects.create(
             cashier=self.cashier,
@@ -124,7 +123,6 @@ class ZReportApiTests(TestCase):
         self.supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=self.supplier,
         )
         from sessions.models import Register
         self.register = Register.objects.order_by('id').first() or Register.objects.create(name='Test Register')

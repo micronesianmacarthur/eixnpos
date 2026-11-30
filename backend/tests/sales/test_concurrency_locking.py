@@ -93,13 +93,10 @@ class SaleConcurrencyTestBase(TransactionTestCase):
         self.cashier = User.objects.create_user(
             username='race-cashier', password='pw', role='cashier'
         )
-        supplier = Product._meta.get_field('supplier').related_model
-        supplier_obj = supplier.objects.create(name='Race Supplier')
         self.product = Product.objects.create(
             name='Race Product',
             price=Decimal('5.00'),
             cost=Decimal('2.50'),
-            supplier=supplier_obj,
             min_stock=100,
         )
 

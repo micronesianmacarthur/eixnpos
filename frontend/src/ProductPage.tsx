@@ -12,10 +12,8 @@ import { formatDateTime } from './datetime';
 import { resolveMappingPayload } from './productMappingPayload';
 import {
   DEFAULT_TARGET_MARGIN_PERCENT,
-  computeSuggestedPrice,
-  parseMarginPercent,
-  resolveTargetMarginPercent,
-} from './suggestedPrice';
+  targetMarginFromSettings,
+} from './pricingSettings';
 import './ProductPage.css';
 
 interface Product {
@@ -25,12 +23,8 @@ interface Product {
   category: number | null;
   category_name: string | null;
   description: string;
-  price: string;
-  cost: string;
   markup_margin: string;
   min_stock: number;
-  supplier: number | null;
-  supplier_name: string | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -41,18 +35,6 @@ interface Product {
   units_per_pack: number | null;
   unit_product_sku: string | null;
   unit_product_name: string | null;
-}
-
-interface Supplier {
-  id: number;
-  name: string;
-  contact_name: string;
-  email: string;
-  phone: string;
-  address: string;
-  notes: string;
-  active: boolean;
-  created_at: string;
 }
 
 interface StockMovement {
@@ -71,14 +53,10 @@ interface ProductForm {
   sku: string;
   category: string;
   description: string;
-  price: string;
-  cost: string;
   markup_margin: string;
   min_stock: string;
-  supplier: string;
   active: boolean;
   non_stock: boolean;
-  initial_stock: string;
   unit_product: string;
   units_per_pack: string;
 }
@@ -88,18 +66,13 @@ const EMPTY_FORM: ProductForm = {
   sku: '',
   category: '',
   description: '',
-  price: '0.00',
-  cost: '0.00',
   // A new product has no margin of its own yet: the field is filled from the
   // store-wide default in Settings once that request resolves (see
-  // `defaultMarginPercent` below), so the suggestion and the input start from
-  // the same value.
+  // `defaultMarginPercent` below).
   markup_margin: '',
   min_stock: '0',
-  supplier: '',
   active: true,
   non_stock: false,
-  initial_stock: '0',
   unit_product: '',
   units_per_pack: '',
 };
@@ -140,7 +113,6 @@ export default function ProductPage() {
   const isEdit = id !== undefined;
   const productId = isEdit ? parseInt(id, 10) : null;
 
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [categories, setCategories] = useState<{ id: number; name: string; active?: boolean }[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
 
@@ -149,10 +121,6 @@ export default function ProductPage() {
   const [categorySaving, setCategorySaving] = useState(false);
   const [categoryError, setCategoryError] = useState('');
 
-  const [supplierModalOpen, setSupplierModalOpen] = useState(false);
-  const [supplierName, setSupplierName] = useState('');
-  const [supplierSaving, setSupplierSaving] = useState(false);
-  const [supplierError, setSupplierError] = useState('');
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -163,8 +131,8 @@ export default function ProductPage() {
   const [form, setForm] = useState<ProductForm>(EMPTY_FORM);
   /**
    * Store-wide default margin from Settings → Pricing, or `null` until the
-   * request resolves. It seeds the create form's margin input; the suggestion
-   * itself is always computed from the live form value, never from this.
+   * request resolves. It seeds the create form's margin input; the input is
+   * always the value the product is saved with.
    */
   const [defaultMarginPercent, setDefaultMarginPercent] = useState<
     number | null
@@ -179,7 +147,7 @@ export default function ProductPage() {
       const data = await apiFetch<{ default_target_margin_percent?: unknown }>(
         '/api/settings/pricing/',
       );
-      resolved = resolveTargetMarginPercent(data?.default_target_margin_percent);
+      resolved = targetMarginFromSettings(data);
     } catch {
       // Pricing settings are advisory. If the request fails (or the backend
       // predates the endpoint) use the documented fallback rather than
@@ -187,16 +155,6 @@ export default function ProductPage() {
     }
     setDefaultMarginPercent(resolved);
     setMarginLoading(false);
-  }, []);
-
-  const loadSuppliers = useCallback(async () => {
-    try {
-      const data = await apiFetch<Supplier[] | { results: Supplier[] }>('/api/suppliers/');
-      const list = Array.isArray(data) ? data : data.results;
-      setSuppliers(list.filter((s) => s.active !== false));
-    } catch {
-      // non-fatal
-    }
   }, []);
 
   const loadCategories = useCallback(async () => {
@@ -228,14 +186,10 @@ export default function ProductPage() {
         sku: product.sku || '',
         category: product.category ? String(product.category) : '',
         description: product.description,
-        price: product.price,
-        cost: product.cost,
         markup_margin: product.markup_margin || '10',
         min_stock: String(product.min_stock),
-        supplier: product.supplier ? String(product.supplier) : '',
         active: product.active,
         non_stock: product.non_stock,
-        initial_stock: '0',
         unit_product: product.unit_product ? String(product.unit_product) : '',
         units_per_pack: product.units_per_pack ? String(product.units_per_pack) : '',
       });
@@ -264,12 +218,11 @@ export default function ProductPage() {
 
   useEffect(() => {
     Promise.all([
-      loadSuppliers(),
       loadCategories(),
       loadProduct(),
       loadPricingSettings(),
     ]);
-  }, [loadSuppliers, loadCategories, loadProduct, loadPricingSettings]);
+  }, [loadCategories, loadProduct, loadPricingSettings]);
 
   useEffect(() => {
     if (isManagerOrAdmin) {
@@ -354,53 +307,9 @@ export default function ProductPage() {
     }
   };
 
-  const openSupplierModal = () => {
-    setSupplierName('');
-    setSupplierError('');
-    setSupplierModalOpen(true);
-  };
-
-  const closeSupplierModal = () => {
-    if (supplierSaving) return;
-    setSupplierModalOpen(false);
-  };
-
-  const handleSupplierCreate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = supplierName.trim();
-    if (!name) {
-      setSupplierError('Name is required.');
-      return;
-    }
-    setSupplierSaving(true);
-    setSupplierError('');
-    try {
-      const created = await apiFetch<Supplier>('/api/suppliers/', {
-        method: 'POST',
-        body: JSON.stringify({ name }),
-      });
-      setSuppliers((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
-      handleChange('supplier', String(created.id));
-      setSupplierModalOpen(false);
-    } catch (err) {
-      if (err instanceof ApiError && err.data && typeof err.data === 'object') {
-        const data = err.data as Record<string, unknown>;
-        const first = Object.values(data).flat().find((v) => typeof v === 'string');
-        setSupplierError(typeof first === 'string' ? first : err.message);
-      } else {
-        setSupplierError(err instanceof ApiError ? err.message : 'Failed to create supplier');
-      }
-    } finally {
-      setSupplierSaving(false);
-    }
-  };
-
   const validateForm = (): string | null => {
     if (!form.name.trim()) return 'Name is required.';
-    if (toNumber(form.price) < 0) return 'Price cannot be negative.';
-    if (toNumber(form.cost) < 0) return 'Cost cannot be negative.';
     if (toNumber(form.min_stock) < 0) return 'Min stock cannot be negative.';
-    if (!isEdit && toNumber(form.initial_stock) < 0) return 'Initial stock cannot be negative.';
     // Pack mapping is optional: both fields empty means a standard product.
     // Only the manager/admin form renders the mapping fields, so only those
     // users are held to the both-or-neither rule when they do set one.
@@ -436,13 +345,10 @@ export default function ProductPage() {
       name: form.name.trim(),
       category: form.category ? parseInt(form.category, 10) : null,
       description: form.description.trim(),
-      price: form.price.trim() || '0',
-      cost: form.cost.trim() || '0',
       markup_margin:
         form.markup_margin.trim() ||
         String(defaultMarginPercent ?? DEFAULT_TARGET_MARGIN_PERCENT),
       min_stock: parseInt(form.min_stock, 10) || 0,
-      supplier: form.supplier ? parseInt(form.supplier, 10) : null,
       active: form.active,
       non_stock: form.non_stock,
     };
@@ -461,21 +367,10 @@ export default function ProductPage() {
         });
         navigate('/inventory', { replace: true });
       } else {
-        const saved = await apiFetch<Product>('/api/products/', {
+        await apiFetch<Product>('/api/products/', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        const initialQty = parseInt(form.initial_stock, 10) || 0;
-        if (initialQty > 0) {
-          await apiFetch(`/api/products/${saved.id}/receive/`, {
-            method: 'POST',
-            body: JSON.stringify({
-              quantity: initialQty,
-              unit_cost: payload.cost,
-              note: 'Initial stock',
-            }),
-          });
-        }
         navigate('/inventory', { replace: true });
       }
     } catch (err) {
@@ -518,27 +413,6 @@ export default function ProductPage() {
       </div>
     );
   }
-
-  // Derived on every render from the live form values: the cost input and the
-  // product's own margin input. Nothing else feeds the suggestion, so editing
-  // either recalculates it immediately and the input and hint can never
-  // disagree. An unusable margin (blank, or 100% and above) means there is no
-  // price to suggest — never Infinity. An empty cost yields an empty
-  // suggestion instead of "0.00".
-  const activeMarginPercent = parseMarginPercent(form.markup_margin);
-  const suggestedPrice =
-    activeMarginPercent === null
-      ? ''
-      : computeSuggestedPrice(form.cost, activeMarginPercent);
-  const suggestedPriceHint = (() => {
-    if (activeMarginPercent === null) {
-      return 'Suggested price: none yet — enter a margin below 100% to calculate it';
-    }
-    if (suggestedPrice === '') {
-      return `Suggested price: none yet — enter a cost to see the ${activeMarginPercent}% gross-margin price`;
-    }
-    return `Suggested price: ${suggestedPrice} (${activeMarginPercent}% gross margin)`;
-  })();
 
   const formFields = (
     <>
@@ -594,49 +468,16 @@ export default function ProductPage() {
         )}
 
 
-        <div className="mm-field">
-          <span className="mm-label">Supplier</span>
-          <div className="field-row" style={{ gridTemplateColumns: '1fr auto', gap: '0.5rem' }}>
-            <select
-              className="mm-select"
-              value={form.supplier}
-              onChange={(e) => handleChange('supplier', e.target.value)}
-              aria-label="Supplier"
-            >
-              <option value="">— No supplier —</option>
-              {suppliers.map((supplier) => (
-                <option key={supplier.id} value={String(supplier.id)}>
-                  {supplier.name}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="mm-btn mm-btn--ghost" onClick={openSupplierModal} aria-label="Create supplier">
-              +
-            </button>
-          </div>
-        </div>
+        <p className="mm-muted small">
+          Supplier, unit cost and retail price are recorded when stock is
+          received, not on the catalog record.
+        </p>
       </section>
 
       <section className="form-section">
-        <h2 className="mm-card-title">Pricing &amp; stock</h2>
+        <h2 className="mm-card-title">Margin &amp; stock</h2>
 
         <div className="field-row">
-          <label className="mm-field">
-            <span className="mm-label">
-              Cost <span className="required" aria-hidden="true">*</span>
-            </span>
-            <input
-              type="number"
-              className="mm-input"
-              step="0.01"
-              min="0"
-              value={form.cost}
-              onChange={(e) => handleChange('cost', e.target.value)}
-              aria-label="Cost"
-              required
-            />
-          </label>
-
           <label className="mm-field">
             <span className="mm-label">Markup margin (%)</span>
             <input
@@ -649,26 +490,6 @@ export default function ProductPage() {
               aria-label="Markup margin (%)"
               placeholder={marginLoading ? 'Loading default…' : undefined}
             />
-          </label>
-
-          <label className="mm-field">
-            <span className="mm-label">
-              Retail price <span className="required" aria-hidden="true">*</span>
-            </span>
-            <input
-              type="number"
-              className="mm-input"
-              step="0.01"
-              min="0"
-              value={form.price}
-              onChange={(e) => handleChange('price', e.target.value)}
-              aria-label="Retail price"
-              aria-describedby="retail-price-suggested"
-              required
-            />
-            <span className="mm-hint" id="retail-price-suggested">
-              {suggestedPriceHint}
-            </span>
           </label>
 
           <label className="mm-field">
@@ -686,22 +507,6 @@ export default function ProductPage() {
               required
             />
           </label>
-
-          {!isEdit && (
-            <label className="mm-field">
-              <span className="mm-label">Initial stock</span>
-              <input
-                type="number"
-                className="mm-input"
-                step="1"
-                min="0"
-                value={form.initial_stock}
-                onChange={(e) => handleChange('initial_stock', e.target.value)}
-                aria-label="Initial stock"
-                placeholder="Optional, e.g. 50"
-              />
-            </label>
-          )}
         </div>
       </section>
 
@@ -927,28 +732,6 @@ export default function ProductPage() {
               <footer className="mm-modal-footer">
                 <button type="button" className="mm-btn mm-btn--ghost" onClick={closeCategoryModal} disabled={categorySaving}>Cancel</button>
                 <button type="submit" className="mm-btn mm-btn--primary" disabled={categorySaving}>{categorySaving ? 'Creating...' : 'Create category'}</button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {supplierModalOpen && (
-        <div className="mm-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) closeSupplierModal(); }}>
-          <div className="mm-modal" role="dialog" aria-modal="true">
-            <header className="mm-modal-header">
-              <h2>Create supplier</h2>
-              <button type="button" className="mm-modal-close" onClick={closeSupplierModal} aria-label="Close">×</button>
-            </header>
-            <form className="mm-modal-body" onSubmit={handleSupplierCreate}>
-              {supplierError && <p className="mm-alert mm-alert--danger" role="alert">{supplierError}</p>}
-              <label className="mm-field">
-                <span className="mm-label">Name <span className="required" aria-hidden="true">*</span></span>
-                <input className="mm-input" type="text" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} required autoFocus />
-              </label>
-              <footer className="mm-modal-footer">
-                <button type="button" className="mm-btn mm-btn--ghost" onClick={closeSupplierModal} disabled={supplierSaving}>Cancel</button>
-                <button type="submit" className="mm-btn mm-btn--primary" disabled={supplierSaving}>{supplierSaving ? 'Creating...' : 'Create supplier'}</button>
               </footer>
             </form>
           </div>

@@ -1,9 +1,11 @@
-# Pricing settings and suggested price
+# Pricing settings and derived retail price
 
 The **default target margin** is one store-wide percentage. A manager or admin
-sets it once in **Settings → Pricing**; the product form uses it to show a
-**Suggested price** hint under the product's **Retail price** input. The
-suggestion is advisory only: it never changes the **Retail price** you save.
+sets it once in **Settings → Pricing**; the new-product form pre-fills each
+product's **Markup margin (%)** from it. The retail price itself is no longer
+entered on the product: it is **derived when stock is received** from the
+received unit cost and the product's margin. Supplier and cost likewise belong
+to the receiving transaction, not to the catalog record.
 
 For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
@@ -11,7 +13,7 @@ For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
 - [Where do I set the default margin?](#where-do-i-set-the-default-margin)
 - [How is the value saved?](#how-is-the-value-saved)
-- [How is the suggested price calculated?](#how-is-the-suggested-price-calculated)
+- [How is the retail price calculated?](#how-is-the-retail-price-calculated)
 - [Worked examples](#worked-examples)
 - [Troubleshooting](#troubleshooting)
 - [Developer reference](#developer-reference)
@@ -27,15 +29,15 @@ For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 The input accepts a number from **0** to **100** inclusive, with at most **two
 decimal places**. `15`, `18.5`, `0`, and `100` are valid. `15.500` is accepted
 as `15.5` because trailing zeros are not extra precision. A saved `100` is
-valid, but the product form cannot derive a price from a 100% gross margin — it
-would divide by zero — so the suggestion falls back to 15% instead (see
-[How is the suggested price calculated?](#how-is-the-suggested-price-calculated)).
-**Cancel** discards
-an edit and restores the last saved value. An unsaved margin edit raises the
-same leave-page warning as the Store and Backup tabs.
+valid; a product with that margin simply gets no markup — see
+[How is the retail price calculated?](#how-is-the-retail-price-calculated).
+**Cancel** discards an edit and restores the last saved value. An unsaved
+margin edit raises the same leave-page warning as the Store and Backup tabs.
 
 Only managers and admins can open Settings and save the margin. Cashiers do not
-see the tab, but they do see the suggested price on the product form.
+see the tab. Cashiers also do not see the margin field on the products page
+(manager/admin only for pack mapping), but they see the derived retail price on
+the inventory table.
 
 ## How is the value saved?
 
@@ -61,66 +63,49 @@ database), reads fall back to `15` rather than failing.
 If the initial read fails, the tab hides the form and shows the error plus a
 **Try again** button instead of an editable input. This is deliberate: an
 unknown saved margin must not be silently overwritten by a save. The product
-form behaves differently because its suggestion is advisory — a failed read
+form behaves differently because the margin is only a default — a failed read
 there keeps the `15%` fallback and leaves the form usable.
 
-## How is the suggested price calculated?
+## How is the retail price calculated?
 
-Open a product (**Products → New product** or **Edit product**) and look in the
-**Pricing & stock** section. The **Suggested price** is read-only helper text
-directly beneath the **Retail price** input, formatted as
-"Suggested price: 117.65 (15% gross margin)" — or the percentage currently in
-the form's **Markup margin (%)** field. It is not a form field: you cannot edit
-it, and saving the product never submits it. It is recalculated as you type, so
-changing either the **Cost** or the **Markup margin (%)** input updates the
-suggestion immediately.
+The catalog record carries **no supplier, cost, or price input**. Those facts
+arrive with the stock:
 
-The **Markup margin (%)** input itself is pre-filled from Settings: a new
-product starts at the store-wide default margin once that setting loads, so the
-input and the hint agree from the start. The value is the product's own from
-then on — editing it never changes the store-wide default, and a save stores
-whatever the form shows. The edit form keeps the product's saved margin instead
-of the default. If the settings request fails, or returns an unusable value
-(missing, non-numeric, negative, or 100 and above), the field starts at
-**15%** and the form stays usable.
+1. Open **Inventory**, choose **Receive stock** for a product, and record the
+   **Supplier**, **Unit cost**, **Quantity**, **Received date**, **Reference /
+   document no.**, and optional **Lot / batch number**.
+2. The receipt stores the batch and its unit cost, increases on-hand, and sets
+   the product's derived values:
+   - `Product.cost` = the received unit cost;
+   - `Product.price` = `unit_cost / (1 - markup_margin / 100)`.
+3. The retail price shown on the Inventory table and used to default sale
+   prices is that derived value. It is read-only through the product API.
 
-For a unit cost `C` and the form's margin `m` in percent:
+Changing a product's **Markup margin (%)** later re-derives the price from the
+last received cost immediately.
+
+For a unit cost `C` and the product's margin `m` in percent:
 
 ```text
-suggested_price = C / (1 - m / 100)
+price = C / (1 - m / 100)
 ```
 
 The margin is a **gross margin on the selling price**, not a markup on cost:
-at 15%, a cost of `100.00` suggests `117.65`, because 15% of `117.65` is the
+at 15%, a cost of `100.00` yields `117.65`, because 15% of `117.65` is the
 `17.65` gross profit. The result is rounded to two decimal places (the currency
-minor unit), half away from zero, and always displayed with two decimals —
-`100.00`, not `100`. A small float tolerance keeps a value such as
-`2.53 ÷ 0.88` (binary `2.8749999…`) rounding up to `2.88` rather than down to
-`2.87`.
+minor unit), half away from zero.
 
-If the cost is blank, non-numeric, or negative, the helper text says the price
-is not available yet — "Suggested price: none yet…" — rather than showing
-`0.00`. A cost of `0` is a real value and suggests `0.00`.
+A margin of **100 or more** would divide by zero, so the price falls back to the
+unit cost itself (zero markup) instead of failing the receipt. Negative margins
+are treated the same way.
 
-The suggestion is a hint, not a stored price:
-
-- There is no `suggested_price` field; nothing is saved from this calculation.
-- It does not overwrite **Retail price**, which you still enter yourself.
-- The product's **Markup margin (%)** field is saved with the product and
-  drives the suggestion. On a new product it starts at the store-wide default
-  from Settings → Pricing; after that it is the product's own value, and the
-  hint follows whatever the field shows.
-- If the settings request fails or returns an unusable default — missing,
-  non-numeric, negative, or 100 and above — the margin field starts at the
-  **15%** fallback and the suggestion uses it. A margin of `100` is storable in
-  Settings (the API allows 0–100), but a 100% gross margin would divide by zero,
-  so the form treats it as unusable rather than showing `Infinity`. Typing
-  `100` (or more) into the form's margin field, or clearing it, means no price
-  is suggested until the margin is below 100 again.
+Receiving `0.00` as a unit cost is allowed and derives a `0.00` price; a
+product that has never been received has a `0.00` price until its first
+receipt.
 
 ## Worked examples
 
-| Unit cost | Margin | Calculation | Suggested price |
+| Unit cost | Margin | Calculation | Derived price |
 |---|---|---|---|
 | 100.00 | 15% (default) | 100 ÷ 0.85 = 117.647… | `117.65` |
 | 100.00 | 10% | 100 ÷ 0.90 = 111.111… | `111.11` |
@@ -129,10 +114,8 @@ The suggestion is a hint, not a stored price:
 | 8.00 | 18.5% (configured) | 8 ÷ 0.815 = 9.816… | `9.82` |
 | 9.25 | 15% | 9.25 ÷ 0.85 = 10.882… | `10.88` |
 | 12.34 | 15% | 12.34 ÷ 0.85 = 14.518… | `14.52` |
-| 1.10 | 15% | 1.1 ÷ 0.85 = 1.2941… | `1.29` |
-| 0.05 | 15% | 0.05 ÷ 0.85 = 0.0588… | `0.06` |
-| 0.00 | 15% | 0 ÷ 0.85 = 0 | `0.00` |
-| *(blank)* | 15% | no cost to calculate | *(empty)* |
+| 0.00 | any usable margin | 0 ÷ (1 − m/100) = 0 | `0.00` |
+| 12.00 | 100% (no markup) | 100% is unusable → cost | `12.00` |
 
 ## Troubleshooting
 
@@ -142,11 +125,11 @@ The suggestion is a hint, not a stored price:
 | "Enter a percentage with at most 2 decimal places." | More than two fraction digits; trailing zeros do not count. | Enter `15.5`, not `15.555`. |
 | "Failed to load pricing settings. The default of 15% is used until they load." plus **Try again** | The initial `GET` failed, so the form is hidden to protect an unknown saved value. | Select **Try again**. If it keeps failing, check the API service. |
 | Save shows an error instead of "Pricing settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
-| The margin field on a new product still shows an old default after Settings changed | The form pre-fills the margin once, when it loads; a form that is already open keeps the value it started with. | Reopen **New product**; the hint and field then use the current setting. If it still differs, check `GET /api/settings/pricing/`. |
-| The margin field starts at `15%` and the suggestion follows it, though Settings holds another value | The product form could not read the settings, or the saved value is unusable (for example `100`), so it used the `15%` fallback. | Check `GET /api/settings/pricing/` and set a margin below 100. |
-| Typing `100` into the margin clears the suggested price | A 100% gross margin divides by zero; the form refuses to suggest a price instead of showing `Infinity`. | Enter a margin below 100. |
-| Suggested price says it is not available yet | Cost is blank, non-numeric, or negative. | Enter a non-negative cost. |
-| Suggested price differs from Retail price | The suggestion is a hint; Retail price is entered independently. | Set Retail price yourself. |
+| The margin field on a new product still shows an old default after Settings changed | The form pre-fills the margin once, when it loads; a form that is already open keeps the value it started with. | Reopen **New product**. If it still differs, check `GET /api/settings/pricing/`. |
+| The margin field starts at `15` though Settings holds another value | The product form could not read the settings, or the saved value is unusable. | Check `GET /api/settings/pricing/`. |
+| A product shows a `0.00` retail price | It has never been received, so there is no unit cost to derive from. | Receive stock for it, or set a margin and receive again. |
+| The retail price changed after a receipt | That is expected: the price is derived from the latest received unit cost and the product's margin. | Change **Markup margin (%)** to adjust the derived price. |
+| A receipt was rejected with "unit_cost: This field is required." | The catalog no longer stores a cost to fall back to. | Enter the unit cost at receive time. |
 
 ## Developer reference
 
@@ -177,15 +160,25 @@ On a fresh install the migration `business.0004` seeds the
 it and falls back to `Decimal('15')` when the row is missing or corrupt;
 `backend/business/views.py` exposes the endpoint under `/api/settings/`.
 
+### Receiving and derived pricing
+
+| Method | Permission | Body |
+|---|---|---|
+| `POST /api/products/{id}/receive/` | any authenticated role | `supplier` (required PK), `unit_cost` (required, ≥ 0), `quantity`, `received_at?`, `reference?`, `lot_number?`, `note?` |
+| `GET /api/products/{id}/lots/` | any authenticated role | — returns received lots in FIFO order with `remaining`, `unit_cost`, `received_at`, `lot_number`, `lot_identity` |
+
+The catalog API (`/api/products/`) returns `cost` and `price` **read-only**:
+values submitted for them are ignored. `Product.supplier` no longer exists.
+
 ### Calculation source
 
+- `backend/products/pricing.py` — `price_from_cost(unit_cost, margin)`; the
+  gross-margin formula with half-up rounding and the zero-markup fallback for
+  margins outside `0 ≤ m < 100`.
+- `backend/products/views.py` — the receive action writes the receipt, line,
+  lot, movement, and the derived `cost`/`price` atomically; the serializer makes
+  `cost`/`price` read-only and re-derives the price when the margin changes.
 - `frontend/src/pricingSettings.ts` — parsing, validation messages, and the
-  `15` fallback for the Settings tab.
-- `frontend/src/suggestedPrice.ts` — `computeSuggestedPrice` (gross-margin
-  formula `cost / (1 - margin / 100)`, half-up rounding to cents, fixed
-  two-decimal string, empty for no cost) and `resolveTargetMarginPercent` (the
-  `15` fallback; a margin of `100` or more is unusable because it divides by
-  zero).
-- `frontend/src/ProductPage.tsx` — loads the setting on mount and renders the
-  read-only **Suggested price** helper text beneath the **Retail price** input,
-  linked to that input with `aria-describedby`.
+  `15` fallback for the Settings tab and the product form's margin default.
+- `frontend/src/ProductPage.tsx` — loads the margin default; the catalog form
+  exposes only name, category, margin, min stock, pack mapping, and status.

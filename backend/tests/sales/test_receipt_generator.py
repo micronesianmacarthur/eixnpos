@@ -282,7 +282,6 @@ class TestReceiptGeneratorText:
         long_name_product = Product.objects.create(
             name='Very Long Product Name That Exceeds Width',
             price=Decimal('10.00'),
-            supplier=supplier,
         )
         sale = Sale.objects.create(
             cashier=cashier_user,
@@ -545,7 +544,6 @@ class TestReceiptGeneratorEdgeCases:
         unicode_product = Product.objects.create(
             name='Produit Français 🥐',
             price=Decimal('5.00'),
-            supplier=supplier,
         )
         sale = Sale.objects.create(cashier=cashier_user, status=Sale.STATUS_OPEN)
         SaleLine.objects.create(sale=sale, product=unicode_product, quantity=1, unit_price=unicode_product.price)

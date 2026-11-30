@@ -1,5 +1,4 @@
 from django.db import models
-from suppliers.models import Supplier
 
 
 class Category(models.Model):
@@ -21,12 +20,17 @@ class Product(models.Model):
     category = models.ForeignKey('Category', null=True, blank=True, on_delete=models.SET_NULL, related_name='products')
     sku = models.CharField(max_length=64, unique=True, blank=True, null=True)
     description = models.TextField(blank=True)
+    # ``price`` and ``cost`` are *derived* values, not catalog inputs: the last
+    # received unit cost and the retail price computed from it plus
+    # ``markup_margin``. Receiving (POST /api/products/<id>/receive/) maintains
+    # them; neither is writable through the product API or the product form.
+    # They remain columns because sale line defaulting reads ``price`` and the
+    # legacy (pre-FIFO) cost fallback reads ``cost``.
     price = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     markup_margin = models.DecimalField(max_digits=5, decimal_places=2, default=10)
     min_stock = models.IntegerField(default=0)
     non_stock = models.BooleanField(default=False)
-    supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name='products')
     active = models.BooleanField(default=True)
     # --- Pack mapping (Option A) -------------------------------------------
     # A repack converts stock between two separate flat Products. The bulk/package

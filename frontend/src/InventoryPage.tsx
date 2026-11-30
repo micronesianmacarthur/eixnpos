@@ -21,8 +21,6 @@ interface Product {
   price: string;
   cost: string;
   min_stock: number;
-  supplier: number | null;
-  supplier_name: string | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -55,13 +53,31 @@ interface RepackRecord {
   created_at: string;
 }
 
+interface Supplier {
+  id: number;
+  name: string;
+  active?: boolean;
+}
+
 interface ReceiveForm {
+  supplier: string;
   quantity: string;
   unit_cost: string;
+  received_at: string;
+  reference: string;
+  lot_number: string;
   note: string;
 }
 
-const EMPTY_RECEIVE: ReceiveForm = { quantity: '1', unit_cost: '', note: '' };
+const EMPTY_RECEIVE: ReceiveForm = {
+  supplier: '',
+  quantity: '1',
+  unit_cost: '',
+  received_at: '',
+  reference: '',
+  lot_number: '',
+  note: '',
+};
 
 function stockStatus(product: Product): { label: string; badge: string } {
   if (product.quantity === 0) {
@@ -89,6 +105,7 @@ export default function InventoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [receiveProduct, setReceiveProduct] = useState<Product | null>(null);
   const [receiveForm, setReceiveForm] = useState<ReceiveForm>(EMPTY_RECEIVE);
@@ -140,6 +157,25 @@ export default function InventoryPage() {
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSuppliers = async () => {
+      try {
+        const data = await apiFetch<Supplier[] | { results: Supplier[] }>('/api/suppliers/');
+        if (!cancelled) {
+          setSuppliers(normalizeList(data).filter((s) => s.active !== false));
+        }
+      } catch {
+        // A receipt still requires a supplier; if the list cannot load the
+        // dialog shows an empty select and the API rejects the receipt.
+      }
+    };
+    void loadSuppliers();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (receiveOpen || receiveProduct) {
@@ -216,12 +252,21 @@ export default function InventoryPage() {
     event.preventDefault();
     if (!receiveProduct) return;
 
+    if (!receiveForm.supplier) {
+      setReceiveError('Select the supplier who delivered this stock.');
+      return;
+    }
+
     const qty = parseInt(receiveForm.quantity, 10);
     if (!Number.isFinite(qty) || qty < 1) {
       setReceiveError('Enter a quantity greater than zero.');
       return;
     }
 
+    if (receiveForm.unit_cost.trim() === '') {
+      setReceiveError('Enter the unit cost of the received stock.');
+      return;
+    }
     const unitCost = Number(receiveForm.unit_cost);
     if (!Number.isFinite(unitCost) || unitCost < 0) {
       setReceiveError('Enter a unit cost (0 or greater).');
@@ -232,13 +277,20 @@ export default function InventoryPage() {
     setReceiveError('');
 
     try {
+      const payload: Record<string, unknown> = {
+        supplier: parseInt(receiveForm.supplier, 10),
+        quantity: qty,
+        unit_cost: receiveForm.unit_cost.trim(),
+        reference: receiveForm.reference.trim(),
+        lot_number: receiveForm.lot_number.trim(),
+        note: receiveForm.note.trim(),
+      };
+      if (receiveForm.received_at.trim() !== '') {
+        payload.received_at = receiveForm.received_at;
+      }
       await apiFetch(`/api/products/${receiveProduct.id}/receive/`, {
         method: 'POST',
-        body: JSON.stringify({
-          quantity: qty,
-          unit_cost: receiveForm.unit_cost.trim(),
-          note: receiveForm.note.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       await loadProducts();
       setReceiveOpen(false);
@@ -367,7 +419,6 @@ export default function InventoryPage() {
                   <th className="num">Stock</th>
                   <th className="num">Min</th>
                   <th>Status</th>
-                  <th className="col-supplier">Supplier</th>
                   <th>
                     <span className="mm-visually-hidden">Actions</span>
                   </th>
@@ -376,7 +427,6 @@ export default function InventoryPage() {
               <tbody>
                 {filteredProducts.map((product) => {
                   const status = stockStatus(product);
-                  const supplierName = product.supplier_name || '—';
                   return (
                     <tr
                       key={product.id}
@@ -393,7 +443,6 @@ export default function InventoryPage() {
                       <td className="col-status">
                         <span className={status.badge}>{status.label}</span>
                       </td>
-                      <td className="col-supplier">{supplierName}</td>
                       <td className="col-actions">
                         <button
                           type="button"
@@ -548,7 +597,7 @@ export default function InventoryPage() {
             <form className="receive-form" onSubmit={handleReceiveSubmit}>
               <div className="mm-modal-body receive-body">
                 <p className="mm-muted">
-                  Add stock for <strong>{receiveProduct.name}</strong>. Current
+                  Receive stock for <strong>{receiveProduct.name}</strong>. Current
                   stock: <strong>{receiveProduct.quantity}</strong> (min:{' '}
                   {receiveProduct.min_stock}).
                 </p>
@@ -560,50 +609,116 @@ export default function InventoryPage() {
                 )}
 
                 <label className="mm-field">
-                  <span className="mm-label">Quantity to receive</span>
-                  <input
-                    className="mm-input"
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={receiveForm.quantity}
+                  <span className="mm-label">
+                    Supplier <span className="required" aria-hidden="true">*</span>
+                  </span>
+                  <select
+                    className="mm-select"
+                    value={receiveForm.supplier}
                     onChange={(e) =>
-                      setReceiveForm((c) => ({ ...c, quantity: e.target.value }))
+                      setReceiveForm((c) => ({ ...c, supplier: e.target.value }))
                     }
-                    required
                     autoFocus
-                  />
+                  >
+                    <option value="">— Select supplier —</option>
+                    {suppliers.map((supplier) => (
+                      <option key={supplier.id} value={String(supplier.id)}>
+                        {supplier.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
-                <label className="mm-field">
-                  <span className="mm-label">Unit cost</span>
-                  <input
-                    className="mm-input"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={receiveForm.unit_cost}
-                    onChange={(e) =>
-                      setReceiveForm((c) => ({ ...c, unit_cost: e.target.value }))
-                    }
-                    placeholder={receiveProduct.cost}
-                    required
-                  />
-                </label>
+                <div className="field-row">
+                  <label className="mm-field">
+                    <span className="mm-label">Quantity to receive</span>
+                    <input
+                      className="mm-input"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={receiveForm.quantity}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, quantity: e.target.value }))
+                      }
+                      required
+                    />
+                  </label>
 
-                <label className="mm-field">
-                  <span className="mm-label">Note</span>
-                  <input
-                    className="mm-input"
-                    type="text"
-                    value={receiveForm.note}
-                    onChange={(e) =>
-                      setReceiveForm((c) => ({ ...c, note: e.target.value }))
-                    }
-                    maxLength={200}
-                    placeholder="Optional, e.g. PO #1234"
-                  />
-                </label>
+                  <label className="mm-field">
+                    <span className="mm-label">Unit cost</span>
+                    <input
+                      className="mm-input"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={receiveForm.unit_cost}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, unit_cost: e.target.value }))
+                      }
+                      placeholder="e.g. 4.50"
+                      required
+                    />
+                  </label>
+                </div>
+
+                <div className="field-row">
+                  <label className="mm-field">
+                    <span className="mm-label">Received date</span>
+                    <input
+                      className="mm-input"
+                      type="datetime-local"
+                      value={receiveForm.received_at}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, received_at: e.target.value }))
+                      }
+                    />
+                  </label>
+
+                  <label className="mm-field">
+                    <span className="mm-label">Reference / document no.</span>
+                    <input
+                      className="mm-input"
+                      type="text"
+                      value={receiveForm.reference}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, reference: e.target.value }))
+                      }
+                      maxLength={128}
+                      placeholder="e.g. PO #1234 or delivery note"
+                    />
+                  </label>
+                </div>
+
+                <div className="field-row">
+                  <label className="mm-field">
+                    <span className="mm-label">Lot / batch number</span>
+                    <input
+                      className="mm-input"
+                      type="text"
+                      value={receiveForm.lot_number}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, lot_number: e.target.value }))
+                      }
+                      maxLength={64}
+                      placeholder="Optional, e.g. LOT-A17"
+                    />
+                  </label>
+
+                  <label className="mm-field">
+                    <span className="mm-label">Note</span>
+                    <input
+                      className="mm-input"
+                      type="text"
+                      value={receiveForm.note}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, note: e.target.value }))
+                      }
+                      maxLength={200}
+                      placeholder="Optional"
+                    />
+                  </label>
+                </div>
               </div>
 
               <footer className="mm-modal-footer">

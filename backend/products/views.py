@@ -6,7 +6,9 @@ from django.utils import timezone
 from rest_framework import serializers, viewsets, permissions, decorators, response, status
 from rest_framework.exceptions import PermissionDenied
 from accounts.roles import has_manager_role
+from suppliers.models import Supplier
 from .models import Product, Category
+from .pricing import price_from_cost
 
 class CategorySerializer(serializers.ModelSerializer):
     class Meta:
@@ -25,9 +27,14 @@ MAPPING_FIELDS = {'unit_product', 'units_per_pack'}
 class ProductSerializer(serializers.ModelSerializer):
     quantity = serializers.IntegerField(read_only=True)
     is_low_stock = serializers.BooleanField(read_only=True)
-    supplier_name = serializers.CharField(source='supplier.name', read_only=True, allow_null=True)
     category_name = serializers.CharField(source='category.name', read_only=True, allow_null=True)
     sku = serializers.CharField(read_only=True)
+    # ``cost``/``price`` are derived from receiving (unit cost + markup margin).
+    # Declaring them read-only means a create/update silently ignores them
+    # instead of letting the catalog drift from the transaction that produced
+    # the stock.
+    cost = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    price = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     category = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.filter(active=True), required=True, allow_null=False
     )
@@ -39,6 +46,14 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = '__all__'
+        # Catalog-only create/edit. Supplier, cost and price are receiving and
+        # derived facts, not catalog definition (see
+        # docs/designs/catalog-receiving-fifo-design.md): they stay readable so
+        # existing records keep working, but a create/update that submits them
+        # is ignored rather than storing a stale catalog value. The receiving
+        # flow writes the unit cost on the ReceiptLine and maintains the
+        # last-known cost/price.
+        read_only_fields = ('supplier', 'cost', 'price')
 
     def get_pack_parents(self, obj):
         # ``obj.pack_products`` is the set of pack parents (products whose
@@ -103,24 +118,55 @@ class ProductSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def update(self, instance, validated_data):
+        product = super().update(instance, validated_data)
+        # The price is derived from cost + margin, so changing the margin must
+        # re-derive it without waiting for the next receive. Nothing in the
+        # catalog request can supply a price directly.
+        if 'markup_margin' in validated_data:
+            derived_price = price_from_cost(product.cost, product.markup_margin)
+            if product.price != derived_price:
+                product.price = derived_price
+                product.save(update_fields=['price'])
+        return product
+
 
 class ReceiveSerializer(serializers.Serializer):
-    """Validate stock receiving input before any inventory mutation.
+    """Validate a stock receipt before any inventory mutation.
 
-    quantity must be a positive integer bounded to 1_000_000 (rejecting
-    non-numeric, negative, zero, huge and non-integral values would otherwise
-    corrupt on_hand or overflow the SQLite INTEGER column). unit_cost is
-    optional but, when supplied, must be a non-negative decimal with at most
-    12 significant digits and 2 fraction places (NaN, Infinity and absurd
-    digit counts are rejected by DecimalField before any ORM work). Ordering,
-    booleans and floats that are not integral are all rejected by IntegerField,
-    never silently coerced.
+    A receipt is a transaction, not a catalog edit: it must say *which*
+    supplier delivered the goods, *when*, at *what unit cost*, in *what
+    quantity*, under *which document reference* and (optionally) under which
+    supplier lot number. ``quantity`` must be a positive integer bounded to
+    1_000_000 (rejecting non-numeric, negative, zero, huge and non-integral
+    values would otherwise corrupt on_hand or overflow the SQLite INTEGER
+    column). ``unit_cost`` is required because every received batch needs a
+    cost basis for FIFO valuation; it must be a non-negative decimal with at
+    most 12 significant digits and 2 fraction places (NaN, Infinity and absurd
+    digit counts are rejected by DecimalField before any ORM work). ``supplier``
+    is a required PK. ``received_at`` defaults to now and is stored on the
+    Receipt and on the line/lot.
     """
     quantity = serializers.IntegerField(min_value=1, max_value=1_000_000)
-    note = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     unit_cost = serializers.DecimalField(
-        max_digits=12, decimal_places=2, required=False, min_value=Decimal('0'),
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
     )
+    supplier = serializers.PrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(),
+        error_messages={'does_not_exist': 'Supplier does not exist.'},
+    )
+    received_at = serializers.DateTimeField(required=False, allow_null=True)
+    reference = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=128,
+    )
+    # Legacy alias kept for API compatibility with the pre-lot receive endpoint.
+    source_reference = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=128,
+    )
+    lot_number = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=64,
+    )
+    note = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
 class ProductViewSet(viewsets.ModelViewSet):
     queryset = Product.objects.prefetch_related('pack_products').all().order_by('sku')
@@ -221,52 +267,45 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         qty = data['quantity']
-        note = data.get('note', '')
-        unit_cost = data.get('unit_cost')
-        source_reference = request.data.get('source_reference') or note
-
-        # Supplier defaults to the product's supplier and may be overridden by
-        # an explicit ``supplier`` id. A Receipt always needs a supplier, so we
-        # reject the request when none can be resolved.
-        supplier = product.supplier
-        supplier_override = request.data.get('supplier')
-        if supplier_override is not None and str(supplier_override).strip() != '':
-            from suppliers.models import Supplier
-            try:
-                supplier = Supplier.objects.get(pk=int(supplier_override))
-            except (TypeError, ValueError, Supplier.DoesNotExist):
-                return response.Response(
-                    {'detail': 'Supplier does not exist.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-        if supplier is None:
-            return response.Response(
-                {'detail': 'A supplier is required when receiving stock.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        unit_cost = data['unit_cost']
+        supplier = data['supplier']
+        note = data.get('note') or ''
+        # A receipt's document number is its ``reference``. ``note`` remains a
+        # fallback for older callers that only sent a note (the UI now sends
+        # ``reference`` explicitly).
+        reference = (
+            (data.get('reference') or '').strip()
+            or (data.get('source_reference') or '').strip()
+            or note
+        )
+        lot_number = (data.get('lot_number') or '').strip()
+        received_at = data.get('received_at') or timezone.now()
 
         from inventory.models import Receipt, ReceiptLine, StockMovement, CostLayer
         try:
-            # Lock the product row, then record the Receipt audit trail, the
-            # ReceiptLine, the stock movement (which applies
-            # quantity = quantity + qty atomically via F() inside the same
-            # transaction) and the CostLayer valuation row. The caller is
-            # stamped as the operator on both the Receipt and the movement,
-            # and the receipted unit_cost is persisted to the cost basis.
+            # Lock the product row, then record the receiving document (Receipt
+            # header + one ReceiptLine per batch), the stock movement (which
+            # applies quantity = quantity + qty atomically via F() inside the
+            # same transaction) and the CostLayer lot. The lot carries the
+            # received quantity as both ``quantity`` and ``remaining`` until a
+            # stock issue consumes it. The received unit cost is the only cost
+            # input; Product.cost and the derived Product.price follow from it.
             with transaction.atomic():
                 product = Product.objects.select_for_update().get(pk=product.pk)
                 receipt = Receipt.objects.create(
                     supplier=supplier,
                     operator=request.user,
-                    received_at=timezone.now(),
-                    reference=source_reference,
+                    received_at=received_at,
+                    reference=reference,
                     note=note,
                 )
                 line = ReceiptLine.objects.create(
                     receipt=receipt,
                     product=product,
                     quantity=qty,
-                    unit_cost=unit_cost or product.cost,
+                    unit_cost=unit_cost,
+                    received_at=received_at,
+                    lot_number=lot_number,
                 )
                 movement = StockMovement.objects.create(
                     product=product,
@@ -277,12 +316,16 @@ class ProductViewSet(viewsets.ModelViewSet):
                     adjusted_by=request.user,
                 )
                 layer = CostLayer.objects.create(
-                    product=product, quantity=qty, unit_cost=unit_cost or product.cost,
-                    received_at=timezone.now(), source_reference=source_reference,
+                    product=product,
+                    quantity=qty,
+                    unit_cost=unit_cost,
+                    received_at=received_at,
+                    source_reference=receipt.reference,
+                    receipt_line=line,
                 )
-                if unit_cost is not None:
-                    product.cost = unit_cost
-                    product.save(update_fields=['cost'])
+                product.cost = unit_cost
+                product.price = price_from_cost(unit_cost, product.markup_margin)
+                product.save(update_fields=['cost', 'price'])
                 product.refresh_from_db(fields=['quantity'])
         except IntegrityError:
             return response.Response(
@@ -295,7 +338,60 @@ class ProductViewSet(viewsets.ModelViewSet):
                 'receipt_line_id': line.id,
                 'movement_id': movement.id,
                 'cost_layer_id': layer.id,
+                'lot_identity': line.lot_identity,
+                'lot_number': line.lot_number,
+                'supplier_id': supplier.id,
+                'reference': receipt.reference,
+                'received_at': receipt.received_at,
+                'unit_cost': str(unit_cost),
                 'quantity': product.quantity,
             },
             status=status.HTTP_201_CREATED,
         )
+
+    @decorators.action(detail=True, methods=['get'])
+    def lots(self, request, pk=None):
+        """Read-only receiving lots for a product, in FIFO order.
+
+        Each row is one received batch: how much was received, how much is
+        still on hand, its unit cost, when it was received, and the lot/batch
+        identity (the supplier's lot number when recorded, otherwise the
+        receipt line id).
+        """
+        product = self.get_object()
+        from inventory.models import CostLayer
+
+        layers = (
+            CostLayer.objects.filter(product=product)
+            .select_related('receipt_line__receipt__supplier')
+            .order_by('received_at', 'id')
+        )
+        payload = []
+        for layer in layers:
+            line = layer.receipt_line
+            receipt = line.receipt if line is not None else None
+            payload.append(
+                {
+                    'id': layer.id,
+                    'product': product.id,
+                    'lot_number': line.lot_number if line is not None else '',
+                    'lot_identity': (
+                        line.lot_identity if line is not None else f'C{layer.id}'
+                    ),
+                    'quantity': layer.quantity,
+                    'remaining': layer.remaining,
+                    'unit_cost': str(layer.unit_cost),
+                    'remaining_value': str(
+                        (layer.unit_cost * layer.remaining).quantize(Decimal('0.01'))
+                    ),
+                    'received_at': layer.received_at,
+                    'reference': layer.source_reference,
+                    'receipt_id': receipt.id if receipt is not None else None,
+                    'receipt_line_id': line.id if line is not None else None,
+                    'supplier': receipt.supplier_id if receipt is not None else None,
+                    'supplier_name': (
+                        receipt.supplier.name if receipt is not None else None
+                    ),
+                }
+            )
+        return response.Response(payload)

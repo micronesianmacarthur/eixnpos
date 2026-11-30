@@ -93,11 +93,6 @@
   width: 96px;
 }
 
-.col-supplier {
-  min-width: 140px;
-  color: var(--mm-text-muted);
-}
-
 .col-actions {
   width: 110px;
   text-align: right;
@@ -169,9 +164,5 @@
 
   .inventory-filters {
     flex-direction: column;
-  }
-
-  .col-supplier {
-    display: none;
   }
 }

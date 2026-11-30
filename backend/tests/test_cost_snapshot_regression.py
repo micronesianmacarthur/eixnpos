@@ -41,7 +41,6 @@ class UnitCostSnapshotTests(TestCase):
             name='Widget',
             price=Decimal('10.00'),
             cost=Decimal('7.00'),
-            supplier=self.supplier,
         )
 
     def _make_sale(self, status=Sale.STATUS_COMPLETED):
@@ -129,7 +128,6 @@ class ClosedPeriodCogsStabilityTests(TestCase):
             name='Widget',
             price=Decimal('10.00'),
             cost=Decimal('7.00'),
-            supplier=self.supplier,
         )
         self.session = Session.objects.create(
             cashier=self.cashier,
@@ -254,12 +252,12 @@ class ReceiveCostLayerRegressionTests(TestCase):
         self.supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'),
-            cost=Decimal('7.00'), supplier=self.supplier,
-        )
+            cost=Decimal('7.00'),        )
 
     def _receive(self, payload):
         return self.client.post(
-            f'/api/products/{self.product.id}/receive/', payload
+            f'/api/products/{self.product.id}/receive/',
+            {'supplier': self.supplier.id, **payload},
         )
 
     def test_receive_creates_expected_cost_layer(self):
@@ -285,16 +283,14 @@ class ReceiveCostLayerRegressionTests(TestCase):
         layer = CostLayer.objects.get(product=self.product)
         self.assertEqual(layer.unit_cost, Decimal('7.00'))
 
-    def test_receive_accepts_omitted_unit_cost_defaulting_to_product_cost(self):
-        # unit_cost is optional on the serializer; when omitted the Receive
-        # audit trail falls back to the product's current cost basis, so the
-        # receive still succeeds and records a layer without inventing a cost.
+    def test_receive_requires_unit_cost(self):
+        # The catalog no longer carries a cost to fall back to: a receipt with
+        # no unit cost has no valuation basis and is rejected.
         res = self._receive({'quantity': 5})
 
-        self.assertEqual(res.status_code, 201)
-        layer = CostLayer.objects.get(product=self.product)
-        self.assertEqual(layer.quantity, 5)
-        self.assertEqual(layer.unit_cost, self.product.cost)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('unit_cost', res.data)
+        self.assertEqual(CostLayer.objects.filter(product=self.product).count(), 0)
 
     def test_receive_rejects_negative_unit_cost_without_layer(self):
         res = self._receive({'quantity': 5, 'unit_cost': '-1'})

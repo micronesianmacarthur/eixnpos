@@ -87,11 +87,13 @@ class PlainProductStaysPlainTests(ProductEditPackMappingBase):
         product = self.make_product(with_mapping=True)
         original_child = product.unit_product
 
-        response = self.patch(product, {'price': '11.50'})
+        response = self.patch(product, {'name': 'Renamed Widget'})
 
         self.assertEqual(response.status_code, 200, response.json())
         product.refresh_from_db()
-        self.assertEqual(product.price, Decimal('11.50'))
+        self.assertEqual(product.name, 'Renamed Widget')
+        # Price is a derived/receiving fact now, so it is not writable here.
+        self.assertEqual(product.price, Decimal('10.00'))
         self.assertEqual(product.unit_product, original_child)
         self.assertEqual(product.units_per_pack, 12)
 
