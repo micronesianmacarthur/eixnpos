@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
+import { useAuth } from './authContext';
 import { formatDateTime } from './dashboardFormat';
 import { currentSession } from './session';
 import './ClosePage.css';
@@ -108,6 +109,7 @@ function countedTotal(counts: Record<string, number>): number {
 }
 
 export default function ClosePage() {
+  const { me } = useAuth();
   const [searchParams] = useSearchParams();
   // `/close?session=<id>` targets a specific session (used by the dashboard's
   // "Close & reconcile" link for a shift left open on an earlier business
@@ -356,7 +358,7 @@ export default function ClosePage() {
           <h2 className="mm-empty-title">This session is already closed</h2>
           <p className="mm-empty-text">
             It was closed
-            {session.closed_at ? ` on ${formatDateTime(session.closed_at)}` : ''}.
+            {session.closed_at ? ` on ${formatDateTime(session.closed_at, me?.business_timezone)}` : ''}.
             No further action is needed.
           </p>
           <div className="close-already-closed-actions">

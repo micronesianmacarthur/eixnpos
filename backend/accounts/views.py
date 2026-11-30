@@ -98,6 +98,7 @@ def business_info_view(request):
         'email': bi.email,
         'address': bi.address,
         'website': bi.website,
+        'timezone': bi.timezone,
         'is_complete': bi.is_complete(),
     })
 

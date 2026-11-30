@@ -18,6 +18,18 @@ import '@testing-library/jest-dom/vitest'
 import { ApiError, apiFetch } from '../../src/api'
 import ClosePage from '../../src/ClosePage'
 
+// ClosePage formats the closed timestamp in the business zone; auth is
+// provided by context in the app, so stub the hook for this render.
+vi.mock('../../src/authContext', () => ({
+  useAuth: () => ({
+    me: {
+      user: { id: 3, username: 'jane', role: 'cashier' },
+      business_timezone: 'Pacific/Noumea',
+    },
+    setMe: () => {},
+  }),
+}))
+
 vi.mock('../../src/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/api')>()
   return { ...actual, apiFetch: vi.fn() }

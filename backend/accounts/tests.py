@@ -373,3 +373,28 @@ class AuthApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['csrfToken'])
+
+
+class BusinessInfoEndpointTests(TestCase):
+    """The onboarding/initial-setup read endpoint carries the timezone."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='owner', password='pw', role='admin')
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_business_info_includes_blank_timezone_by_default(self):
+        response = self.client.get('/api/auth/business-info/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['timezone'], '')
+
+    def test_business_info_reports_the_configured_timezone(self):
+        business = BusinessInfo.get()
+        business.timezone = 'Pacific/Pohnpei'
+        business.save()
+
+        response = self.client.get('/api/auth/business-info/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['timezone'], 'Pacific/Pohnpei')
