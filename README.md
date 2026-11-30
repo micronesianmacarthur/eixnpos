@@ -70,7 +70,12 @@ especially §7.
   set the store's default target margin (15 by default), how it is saved, and
   how the product form derives the read-only Suggested price from unit cost.
 - [Register session lifecycle: manual close only](docs/register-session-lifecycle.md)
-  — no automatic close at midnight; open shifts carry over across days until
-  someone closes them, who can close, and what to do when a shift does not show.
+  — no automatic close at midnight; an open shift carries over across days until
+  someone closes it, who can close, and what to do when a shift does not show.
+- [Runbook: register sessions, manual close, and multi-day carryover](docs/runbooks/session-lifecycle-runbook.md)
+  — step-by-step start/resume and close, troubleshooting, operations notes, and
+  rollback.
+- [Requirements summary: manual session lifecycle & multi-day carryover](docs/requirements-summary-session-auto-close-carryover.md)
+  — the T14 requirements and where each is satisfied.
 - [Changelog](CHANGELOG.md) — release notes, including the cashier invoicing
   permission change and the inventory repack feature.

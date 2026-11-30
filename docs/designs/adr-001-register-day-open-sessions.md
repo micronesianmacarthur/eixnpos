@@ -72,7 +72,7 @@ UniqueConstraint(
 )
 ```
 
-Exactly one open session per `(register, business_day)`; closing frees the slot and a new `POST /api/sessions/` starts a fresh open session.
+Exactly one open session per `(register, business_day)`; closing frees the slot and a new `POST /api/sessions/` starts a fresh open session. With the multi-day carryover amendment (§6), an open shift from an **earlier** business day also blocks a new `POST` on that register until it is closed; that cross-day rule is a view-level check, not a new database constraint.
 
 ### 4. API contract changes
 
@@ -109,7 +109,7 @@ Exactly one open session per `(register, business_day)`; closing frees the slot 
 
 ### 5. Frontend changes
 
-- **`RequireOpenSession`** — reads the register from the route's search params/context (the guard renders `/sales`, `/sales-manager`, `/close`, all of which sit on a register), then calls `GET /api/sessions/current/?day=<date>`. On `open:false` → `navigate('/', { replace: true })`; revalidates on focus/visibility as today. The register is derived from the route context (the lowest-pk accessible register the cashier can use), not from a URL search param. If the route has no register context, the guard defaults to the cashier's lowest-pk accessible register.
+- **`RequireOpenSession`** — reads the register from the route's search params/context (the guard renders `/sales`, `/sales-manager`, `/close`, all of which sit on a register), then calls `GET /api/sessions/current/` with **no** query parameters (so the backend resolves the register/day and can return a carried-over shift; see the §6 amendment). On `open:false` → `navigate('/', { replace: true })`; revalidates on focus/visibility as today. The register is derived from the route context (the lowest-pk accessible register the cashier can use), not from a URL search param. If the route has no register context, the guard defaults to the cashier's lowest-pk accessible register.
 
 - **`SalesPage` + `ClosePage`** — must expose a **register selector** (new for v1) and carry the chosen register through URL search params so the guard and all session calls agree. `ClosePage` must **not** keep picking "the first open session globally" — it resolves the open session for the selected register + business day via the `current` endpoint. When no register is selected, ClosePage falls back to the lowest-pk accessible register.
 
@@ -119,12 +119,29 @@ Exactly one open session per `(register, business_day)`; closing frees the slot 
 
 | Case | Decision |
 |---|---|
-| **Shift handoff across midnight** | Session A opened day `D` at 23:5x is day-`D`'s session; a new session opened day `D+1` at 00:1x is day-`D+1`'s. "Current" for day `D` returns A, for `D+1` returns the new session. Outgoing cashier closes `D`'s session; incoming opens `D+1`'s. |
+| **Shift handoff across midnight (superseded — see amendment below)** | Originally: a shift opened on day `D` was day-`D`'s, and a second shift opened on `D+1` was day-`D+1`'s, so both could be open at once. **Now:** an unclosed shift from `D` carries over and stays the register's active shift on `D+1` and later days; `current/` with no `day` returns it with `carriedOver: true`, later-day sales link to it, and `POST /api/sessions/` returns `409` until it is closed. An explicit `?day=` remains a strict per-day lookup. |
 | **Close then reopen** | Closing frees the `(register, day)` slot; `POST` immediately recreates an open session successfully. |
 | **Multiple registers** | Each register has an independent open session for the same day. Register-scoped access prevents concurrent session interference between registers, but sales attribution (linking payments to registers) remains a separate blocker (card t_faa41dca). Until Sale.session registration lands, revenue from sessions across registers is aggregated by time window only, and register-level sales reporting cannot be guaranteed accurate. |
 | **Permissions** | `register.cashiers`; empty M2M ⇒ every authenticated cashier is granted access (`cashiers.filter(pk=user).exists() or not register.cashiers.exists()`). No per-user open-session check. |
 | **Transient state / stale tab** | Unchanged behavior partner: closing a session in tab A makes tab B's guard revalidate and redirect to `/`. |
 | **Legacy data** | Already-open sessions (from the old global model) must be assigned to a register and have `business_day` backfilled before new code ships. |
+
+> **Amendment — multi-day carryover and manual-only close.** The two-day-handoff
+> decision above was superseded by `wt/t_b7d83944`: an unclosed shift is carried
+> across business days on the same `Session` row (no new field, no migration),
+> `current/` returns it with `carriedOver: true` when no `day` is given,
+> next-day sales link to it, and `POST /api/sessions/` returns `409` while it is
+> open. The legacy `session IS NULL` close/summary sweep is capped at the shift's
+> business-day end so a later day's unlinked sale is not absorbed. Separately,
+> `wt/t_3e31d12e` pinned manual-only close with source guards: `SessionViewSet.close`
+> is the sole lifecycle writer, the only frontend `/close/` POST is the
+> `ClosePage.tsx` form submit, there is no close timer, and the dashboard
+> earlier-day notice is read-only. There is no auto-close setting or scheduler.
+> A future legitimate lifecycle writer must extend `CLOSE_WRITER_MODULE` /
+> `CLOSE_WRITER_FUNCTION` in `backend/tests/test_auto_close_source_guard.py` and
+> update this ADR in the same change. See the
+> [requirements summary](../requirements-summary-session-auto-close-carryover.md)
+> and [runbook](../runbooks/session-lifecycle-runbook.md).
 
 ### 7. Migration notes
 

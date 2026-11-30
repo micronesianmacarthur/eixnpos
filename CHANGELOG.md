@@ -39,14 +39,18 @@ Changes are listed under `Unreleased` until a release is cut.
   bar — a focused control scrolls fully into view above it. On narrow screens
   the panels stack and the product list scrolls inside a capped area. Search,
   cart editing, and payment behaviour are unchanged.
-- **Register sessions are manual-close only.** No automatic or scheduled close
-  runs at day-end, midnight, or on a timer, and there is no feature flag to
-  enable one. A shift opened before midnight stays open across days until a
-  cashier, manager, or admin with access to the register closes it from the
-  **Close** screen. The business day is fixed when the session opens, so an
-  older open session does not block a new one on the same register the next day.
-  See [the lifecycle guide](docs/register-session-lifecycle.md) and
-  [the API reference](docs/api/sessions-api.md).
+- **Register sessions are manual-close only, with multi-day carryover.** No
+  automatic or scheduled close runs at day-end, midnight, or on a timer, and
+  there is no feature flag to enable one. A shift opened before midnight stays
+  open across days until a cashier, manager, or admin with access to the
+  register closes it from the **Close** screen. While it is open, the same shift
+  stays the register's active session on later days: next-day sales link to it,
+  `current/` returns it with `carriedOver: true` (so no start-shift modal
+  appears), and `POST /api/sessions/` returns `409` until it is reconciled. The
+  business day is fixed when the session opens. See
+  [the lifecycle guide](docs/register-session-lifecycle.md),
+  [the API reference](docs/api/sessions-api.md), and
+  [the runbook](docs/runbooks/session-lifecycle-runbook.md).
 - **Pack mapping is optional when you add a product.** The **New product** form
   saves a standard product with both pack-mapping fields left blank; you only
   set a unit product and units per pack for a pack SKU you intend to repack. A
