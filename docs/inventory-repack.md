@@ -157,9 +157,12 @@ One successful repack persists one `Repack` record, linked to exactly two
   `Repack DIA-0009 x36 from DIA-0005 x3 (12/pack)`.
 - The record snapshots both SKUs and the ratio at the time of the conversion.
   Renaming a product later does not rewrite history.
-- Each movement snapshots the product's current `cost`. Repack does not change
-  product costs and does not create or consume cost layers, so gross margin on
-  repacked units is not revalued by this feature.
+- A repack consumes the source product's oldest receiving lots first (FIFO) and
+  opens one new lot on the target at the consumed value divided by the target
+  quantity. The `repack_out` movement books the weighted cost of the lots
+  consumed; the `repack_in` movement books the target lot's unit cost. Repack
+  does not change `Product.cost`. See
+  [Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
 - `location` is always `main`. The app has one inventory location; a location
   supplied by a client is ignored.
 - The record's products and movements are protected from deletion. A product
@@ -184,16 +187,18 @@ standard product is:
 {
   "name": "Plain Widget",
   "category": 1,
-  "price": "10.00",
-  "cost": "4.00",
   "min_stock": 2,
   "unit_product": null,
   "units_per_pack": null
 }
 ```
 
-`category` is the ID of an active category. Omitting the two mapping keys has
-the same effect as sending explicit nulls. The UI sends explicit nulls when the
+`category` is the ID of an active category. Product creation defines catalog
+facts only: `price` and `cost` are read-only derived values and `supplier` no
+longer exists on a product, so submitting them has no effect. Stock and its
+cost arrive through `POST /api/products/{id}/receive/`; see
+[Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
+Omitting the two mapping keys has the same effect as sending explicit nulls. The UI sends explicit nulls when the
 chooser reads "— Not a pack —", so that editing a product can clear an existing
 mapping.
 
@@ -203,8 +208,6 @@ To create a pack, set both fields:
 {
   "name": "Case Of Widgets",
   "category": 1,
-  "price": "10.00",
-  "cost": "4.00",
   "min_stock": 2,
   "unit_product": 9,
   "units_per_pack": 12
@@ -332,8 +335,9 @@ movement endpoint, for example
   recipe model. Only a directly linked pair can be repacked.
 - Both SKUs must already exist. Repack does not create the unit product, its
   price, or its stock, and it does not derive one price from the other.
-- Cost layers are not moved or revalued. Repack snapshots each product's current
-  `cost` and leaves cost and valuation alone.
+- Repack moves lot value, not a price: source lots are consumed FIFO and one new
+  target lot is opened at the consumed value per target unit. `Product.cost` is
+  not changed.
 - One inventory location (`main`); no location choice or per-location balances.
 - No label or barcode printing, and no bulk, scheduled, or CSV-imported repacks.
 - Records are immutable: no API or admin edit/delete, no one-click undo, and no

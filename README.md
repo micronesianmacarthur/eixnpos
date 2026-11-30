@@ -66,9 +66,16 @@ especially §7.
 - [Store-staff runbook: repack stock](docs/runbooks/inventory-repack-runbook.md)
   — worked split and merge examples, plus error messages for the inventory
   screen.
-- [Pricing settings and suggested price](docs/pricing-settings.md) — where to
-  set the store's default target margin (15 by default), how it is saved, and
-  how the product form derives the read-only Suggested price from unit cost.
+- [Pricing settings and derived retail price](docs/pricing-settings.md) — where
+  to set the store's default target margin (15 by default), how it is saved, and
+  how the retail price is derived from a receipt's unit cost and the product's
+  margin.
+- [Receiving stock and FIFO inventory valuation](docs/inventory-receiving-fifo.md)
+  — which fields belong on a product and which belong on a receipt, how to
+  record a delivery, FIFO consumption and COGS, worked receive/sale examples,
+  API changes and migration notes.
+- [Requirements summary: catalog, receiving and FIFO](docs/requirements-summary-catalog-receiving-fifo.md)
+  — the T15 requirements and where each is satisfied.
 - [Register session lifecycle: manual close only](docs/register-session-lifecycle.md)
   — no automatic close at midnight; an open shift carries over across days until
   someone closes it, who can close, and what to do when a shift does not show.

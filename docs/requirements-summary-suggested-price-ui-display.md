@@ -1,5 +1,13 @@
 # Requirements Summary — Suggested Price UI Display (T10)
 
+> **Superseded by T15.** The Suggested price helper and the Retail price, Cost
+> and Supplier inputs were removed from the product form. Retail price is now
+> derived at receive time from the received unit cost and the product's margin.
+> The requirements below are kept as the historical record for T10; see
+> [Requirements Summary — Catalog/Receiving/FIFO](requirements-summary-catalog-receiving-fifo.md)
+> and [Pricing settings and derived retail price](pricing-settings.md) for the
+> current behavior.
+
 **Decision (one line).** The calculated `suggested_price` is rendered as **read-only helper text directly beneath the Retail price input**, linked to it with `aria-describedby`, so it is visible during data entry, is excluded from the keyboard focus order, and never becomes a separately tabbed form field.
 
 **Task:** t_b2865ba1 — T10 Requirements Summary: Suggested Price UI Display

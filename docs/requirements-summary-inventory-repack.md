@@ -143,8 +143,13 @@ quantity=-q)` on the source and `StockMovement(movement_type='repack_in', quanti
 the target. A merge MUST write the reverse pair (`repack_out` on the child,
 `repack_in` on the parent). Both rows MUST carry the same `reference` (the Repack reference),
 the operator in `adjusted_by`, accurate `old_on_hand`/`new_on_hand`, a generated note naming
-the counterpart SKU and ratio, and the products' configured `cost` snapshots. Repack MUST NOT
-change `Product.cost` or create/consume `CostLayer` rows. `[assumed]`
+the counterpart SKU and ratio. The source movement carries the FIFO-weighted
+cost of the lots consumed and the target movement carries the consumed value
+divided by the target quantity. Repack consumes the source's cost lots
+oldest-first and opens one new lot on the target; it MUST NOT change either
+`Product.cost`. `[superseded by T15 FIFO]` — see
+[Requirements Summary — Catalog/Receiving/FIFO](requirements-summary-catalog-receiving-fifo.md#4-other-stock-movements-and-cogs)
+and [Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
 
 **R1.8 — Reversibility.** Repacking MUST be reversible by a compensating merge-back
 transaction. The original `Repack` and movement rows are immutable and MUST NOT be edited,
@@ -162,7 +167,8 @@ and concurrent-stock conflicts 409; no error response may expose a negative on-h
 cashier, manager, and admin — from the inventory UI. Where the product detail page is
 manager/admin-only today (`frontend/src/AppRouter.tsx`), the implementation MUST either expose
 the action on the inventory list for cashiers or open the product detail page read-only to
-cashiers; editing prices/costs and the pack mapping stays manager-only. The dialog MUST preset
+cashiers; the pack mapping stays manager/admin-only, and the catalog form no
+longer contains prices or costs. The dialog MUST preset
 the viewed product as source,
 derive the target and direction, accept an integer quantity and optional note, preview the
 computed other quantity plus resulting on-hand for both SKUs, and require explicit confirm.
