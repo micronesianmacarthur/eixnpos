@@ -345,6 +345,13 @@ class ProductViewSet(viewsets.ModelViewSet):
                 'received_at': receipt.received_at,
                 'unit_cost': str(unit_cost),
                 'quantity': product.quantity,
+                # The retail price is derived from the received unit cost and
+                # the product's margin, never submitted by the client. Report
+                # the value this receive just persisted so the receiving dialog
+                # can show it without a second GET.
+                'cost': str(product.cost),
+                'price': str(product.price),
+                'markup_margin': str(product.markup_margin),
             },
             status=status.HTTP_201_CREATED,
         )

@@ -305,6 +305,54 @@ class InventoryTests(TestCase):
         self.assertEqual(self.product.cost, Decimal('8.00'))
         self.assertEqual(self.product.price, Decimal('10.67'))
 
+    def test_receive_response_reports_the_persisted_retail_price(self):
+        self.product.markup_margin = Decimal('15.00')
+        self.product.save(update_fields=['markup_margin'])
+        res = self.client.post(
+            f'/api/products/{self.product.id}/receive/',
+            {'quantity': 3, 'unit_cost': '100.00', 'supplier': self.supplier.id},
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 201)
+        # 100.00 / (1 - 0.15) = 117.647... -> 117.65, rounded half-up to cents.
+        self.assertEqual(res.data['price'], '117.65')
+        self.assertEqual(res.data['cost'], '100.00')
+        self.assertEqual(res.data['markup_margin'], '15.00')
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price, Decimal('117.65'))
+
+    def test_receive_ignores_a_client_supplied_retail_price(self):
+        # Retail price is derived from unit cost + margin, not writable: an
+        # extra price field in the payload must not leak into the product.
+        res = self.client.post(
+            f'/api/products/{self.product.id}/receive/',
+            {
+                'quantity': 1,
+                'unit_cost': '10.00',
+                'supplier': self.supplier.id,
+                'price': '999.99',
+                'retail_price': '999.99',
+            },
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 201)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price, Decimal('11.11'))  # 10% default margin
+        self.assertEqual(res.data['price'], '11.11')
+
+    def test_receive_rejects_unit_cost_with_more_than_two_decimals(self):
+        res = self.client.post(
+            f'/api/products/{self.product.id}/receive/',
+            {'quantity': 1, 'unit_cost': '8.001', 'supplier': self.supplier.id},
+            format='json',
+        )
+
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('unit_cost', res.data)
+        self.assertEqual(CostLayer.objects.filter(product=self.product).count(), 0)
+
     def test_updating_margin_re_derives_price(self):
         self.client.post(
             f'/api/products/{self.product.id}/receive/',
