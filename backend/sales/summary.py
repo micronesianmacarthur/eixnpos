@@ -26,7 +26,7 @@ the Z-report PDF renderer without further conversion.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -78,6 +78,7 @@ class SessionWindow:
     status: str
     opened_at: datetime
     closed_at: Optional[datetime]
+    business_day: Optional[date] = None
 
     @property
     def upper_bound(self) -> datetime:
@@ -99,6 +100,13 @@ def _session_sales_filter(window: SessionWindow, prefix: str = '') -> Q:
     that IS attributed to a specific session is never counted by a sibling or
     overlapping session, no matter how its timestamps align.
 
+    The legacy fallback is additionally capped at the end of the session's own
+    business day: a shift left open past midnight (multi-day carryover) must
+    not absorb a later day's unlinked sale into its reconciliation. Sales made
+    on later days while the shift is still open are linked to it explicitly
+    and are counted by the ``session_id`` term, so this cap only affects
+    genuinely orphaned legacy rows.
+
     ``prefix`` is ``'sale__'`` for queries that reach a Sale through a related
     model (lines, payments), ``''`` when querying Sale directly.
     """
@@ -108,6 +116,11 @@ def _session_sales_filter(window: SessionWindow, prefix: str = '') -> Q:
         f'{prefix}created_at__gte': window.opened_at,
         f'{prefix}created_at__lte': window.upper_bound,
     })
+    if window.business_day is not None:
+        from sessions.models import business_day_end
+        legacy &= Q(**{
+            f'{prefix}created_at__lt': business_day_end(window.business_day),
+        })
     return linked | legacy
 
 
@@ -253,6 +266,7 @@ def compute_session_summary(session_id: int) -> Dict[str, Any]:
         status=session.status,
         opened_at=session.opened_at,
         closed_at=session.closed_at,
+        business_day=session.business_day,
     )
 
     sales_df = _read_sales(window)
