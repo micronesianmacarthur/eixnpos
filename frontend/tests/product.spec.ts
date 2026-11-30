@@ -582,7 +582,7 @@ test('creates a product and posts initial stock before returning to inventory', 
     price: '12.00',
     cost: '6.50',
     min_stock: 8,
-    markup_margin: '10',
+    markup_margin: '15',
     supplier: 1,
     active: false,
     non_stock: false,
@@ -636,6 +636,38 @@ test('calculates the suggested price from the configured target margin', async (
   await expect(
     page.getByRole('textbox', { name: 'Suggested price' }),
   ).toHaveCount(0);
+
+  expectNoNetworkIssues(monitor);
+});
+
+test('prefills the margin from Settings and suggests from the live form values', async ({
+  page,
+}) => {
+  const monitor = await openApp(page, '/inventory/new', { pricingMargin: 20 });
+
+  const margin = page.getByRole('spinbutton', { name: 'Markup margin (%)' });
+  // The create form starts at the margin configured in Settings, so the input
+  // and the hint agree from the first render.
+  await expect(margin).toHaveValue('20');
+
+  await page
+    .getByRole('spinbutton', { name: 'Cost', exact: true })
+    .fill('100');
+  const suggested = page.locator('#retail-price-suggested');
+  await expect(suggested).toHaveText(
+    'Suggested price: 125.00 (20% gross margin)',
+  );
+
+  // Overriding the margin on the form recalculates immediately.
+  await margin.fill('25');
+  await expect(suggested).toHaveText(
+    'Suggested price: 133.33 (25% gross margin)',
+  );
+
+  // The hint still never writes the retail price.
+  await expect(
+    page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
+  ).toHaveValue('0.00');
 
   expectNoNetworkIssues(monitor);
 });

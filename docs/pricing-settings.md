@@ -69,12 +69,22 @@ there keeps the `15%` fallback and leaves the form usable.
 Open a product (**Products → New product** or **Edit product**) and look in the
 **Pricing & stock** section. The **Suggested price** is read-only helper text
 directly beneath the **Retail price** input, formatted as
-"Suggested price: 117.65 (15% gross margin)" — or the current configured
-percentage. It is not a form field: you cannot edit it, and saving the product
-never submits it. It is recalculated as you type, so changing the cost updates
-the suggestion immediately; reloading the form picks up a changed margin.
+"Suggested price: 117.65 (15% gross margin)" — or the percentage currently in
+the form's **Markup margin (%)** field. It is not a form field: you cannot edit
+it, and saving the product never submits it. It is recalculated as you type, so
+changing either the **Cost** or the **Markup margin (%)** input updates the
+suggestion immediately.
 
-For a unit cost `C` and the configured margin `m` in percent:
+The **Markup margin (%)** input itself is pre-filled from Settings: a new
+product starts at the store-wide default margin once that setting loads, so the
+input and the hint agree from the start. The value is the product's own from
+then on — editing it never changes the store-wide default, and a save stores
+whatever the form shows. The edit form keeps the product's saved margin instead
+of the default. If the settings request fails, or returns an unusable value
+(missing, non-numeric, negative, or 100 and above), the field starts at
+**15%** and the form stays usable.
+
+For a unit cost `C` and the form's margin `m` in percent:
 
 ```text
 suggested_price = C / (1 - m / 100)
@@ -96,14 +106,17 @@ The suggestion is a hint, not a stored price:
 
 - There is no `suggested_price` field; nothing is saved from this calculation.
 - It does not overwrite **Retail price**, which you still enter yourself.
-- The product's **Markup margin (%)** field is still saved with the product,
-  but it no longer drives the suggestion. The suggestion always uses the
-  store-wide default from Settings → Pricing.
-- If the settings request fails or returns an unusable margin — missing,
-  non-numeric, negative, or 100 and above — the suggestion falls back to
-  **15%**. A margin of `100` is storable in Settings (the API allows 0–100),
-  but a 100% gross margin would divide by zero, so the form treats it as
-  unusable and shows the 15% suggestion instead of `Infinity`.
+- The product's **Markup margin (%)** field is saved with the product and
+  drives the suggestion. On a new product it starts at the store-wide default
+  from Settings → Pricing; after that it is the product's own value, and the
+  hint follows whatever the field shows.
+- If the settings request fails or returns an unusable default — missing,
+  non-numeric, negative, or 100 and above — the margin field starts at the
+  **15%** fallback and the suggestion uses it. A margin of `100` is storable in
+  Settings (the API allows 0–100), but a 100% gross margin would divide by zero,
+  so the form treats it as unusable rather than showing `Infinity`. Typing
+  `100` (or more) into the form's margin field, or clearing it, means no price
+  is suggested until the margin is below 100 again.
 
 ## Worked examples
 
@@ -129,8 +142,9 @@ The suggestion is a hint, not a stored price:
 | "Enter a percentage with at most 2 decimal places." | More than two fraction digits; trailing zeros do not count. | Enter `15.5`, not `15.555`. |
 | "Failed to load pricing settings. The default of 15% is used until they load." plus **Try again** | The initial `GET` failed, so the form is hidden to protect an unknown saved value. | Select **Try again**. If it keeps failing, check the API service. |
 | Save shows an error instead of "Pricing settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
-| Suggested price still shows `117.65` after a margin change | The product form could not read the settings and fell back to 15%. | Reload the form and check `GET /api/settings/pricing/`. |
-| Suggested price shows the 15% value even though Settings holds `100` | A 100% gross margin divides by zero, so the form treats it as unusable and falls back to 15%. | Set a margin below 100 if you want the suggestion to use it. |
+| The margin field on a new product still shows an old default after Settings changed | The form pre-fills the margin once, when it loads; a form that is already open keeps the value it started with. | Reopen **New product**; the hint and field then use the current setting. If it still differs, check `GET /api/settings/pricing/`. |
+| The margin field starts at `15%` and the suggestion follows it, though Settings holds another value | The product form could not read the settings, or the saved value is unusable (for example `100`), so it used the `15%` fallback. | Check `GET /api/settings/pricing/` and set a margin below 100. |
+| Typing `100` into the margin clears the suggested price | A 100% gross margin divides by zero; the form refuses to suggest a price instead of showing `Infinity`. | Enter a margin below 100. |
 | Suggested price says it is not available yet | Cost is blank, non-numeric, or negative. | Enter a non-negative cost. |
 | Suggested price differs from Retail price | The suggestion is a hint; Retail price is entered independently. | Set Retail price yourself. |
 
