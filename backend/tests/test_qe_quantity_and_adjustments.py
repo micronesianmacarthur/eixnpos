@@ -28,13 +28,14 @@ class QEReceivingValidationTests(TestCase):
         self.cashier = User.objects.create_user(username='cashier', password='pw', role='cashier')
         self.client = APIClient()
         self.client.force_authenticate(self.cashier)
-        supplier = Supplier.objects.create(name='Acme')
+        self.supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier, min_stock=5,
+            min_stock=5,
         )
 
     def post_receive(self, payload):
+        payload = {'supplier': self.supplier.id, 'unit_cost': '4.00', **payload}
         return self.client.post(
             f'/api/products/{self.product.id}/receive/', payload, format='json'
         )
@@ -107,7 +108,7 @@ class QESellingValidationTests(TestCase):
         supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier, min_stock=5,
+            min_stock=5,
         )
         self.customer = Customer.objects.create(
             name='Walk-in', balance=Decimal('0.00'), credit_limit=Decimal('25.00'),
@@ -199,7 +200,7 @@ class QEInventoryAdjustmentTests(TestCase):
         supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier, min_stock=5,
+            min_stock=5,
         )
         StockMovement.objects.create(
             product=self.product, movement_type='receive', quantity=10
@@ -313,7 +314,7 @@ class QEInventoryReadOnlyRegressionTests(TestCase):
         supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier, min_stock=5,
+            min_stock=5,
         )
         self.receive = StockMovement.objects.create(
             product=self.product, movement_type='receive', quantity=10

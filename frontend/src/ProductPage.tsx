@@ -12,8 +12,8 @@ import { formatDateTime } from './datetime';
 import { resolveMappingPayload } from './productMappingPayload';
 import {
   DEFAULT_TARGET_MARGIN_PERCENT,
-  resolveTargetMarginPercent,
-} from './suggestedPrice';
+  targetMarginFromSettings,
+} from './pricingSettings';
 import './ProductPage.css';
 
 interface Product {
@@ -131,8 +131,8 @@ export default function ProductPage() {
   const [form, setForm] = useState<ProductForm>(EMPTY_FORM);
   /**
    * Store-wide default margin from Settings → Pricing, or `null` until the
-   * request resolves. It seeds the create form's margin input; the suggestion
-   * itself is always computed from the live form value, never from this.
+   * request resolves. It seeds the create form's margin input; the input is
+   * always the value the product is saved with.
    */
   const [defaultMarginPercent, setDefaultMarginPercent] = useState<
     number | null
@@ -147,7 +147,7 @@ export default function ProductPage() {
       const data = await apiFetch<{ default_target_margin_percent?: unknown }>(
         '/api/settings/pricing/',
       );
-      resolved = resolveTargetMarginPercent(data?.default_target_margin_percent);
+      resolved = targetMarginFromSettings(data);
     } catch {
       // Pricing settings are advisory. If the request fails (or the backend
       // predates the endpoint) use the documented fallback rather than
@@ -466,10 +466,16 @@ export default function ProductPage() {
             <input type="text" className="mm-input" value={form.sku} readOnly />
           </label>
         )}
+
+
+        <p className="mm-muted small">
+          Supplier, unit cost and retail price are recorded when stock is
+          received, not on the catalog record.
+        </p>
       </section>
 
       <section className="form-section">
-        <h2 className="mm-card-title">Pricing &amp; stock</h2>
+        <h2 className="mm-card-title">Margin &amp; stock</h2>
 
         <div className="field-row">
           <label className="mm-field">

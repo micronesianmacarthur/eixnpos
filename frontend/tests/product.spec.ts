@@ -48,50 +48,12 @@ const PRODUCT = {
   cost: '9.25',
   markup_margin: '10.00',
   min_stock: 10,
-  supplier: 2,
-  supplier_name: 'Highland Roasters',
   active: true,
   created_at: '2026-01-05T09:00:00Z',
   updated_at: '2026-01-06T09:00:00Z',
   quantity: 24,
   is_low_stock: false,
 };
-
-const SUPPLIERS = [
-  {
-    id: 1,
-    name: 'Harbor Dairy',
-    contact_name: 'Nadia Osman',
-    email: 'orders@harbor.test',
-    phone: '555-0110',
-    address: '4 Dockside Lane',
-    notes: '',
-    active: true,
-    created_at: '2025-11-01T08:00:00Z',
-  },
-  {
-    id: 2,
-    name: 'Highland Roasters',
-    contact_name: 'Tomas Reyes',
-    email: 'beans@highland.test',
-    phone: '555-0120',
-    address: '9 Roastery Row',
-    notes: '',
-    active: true,
-    created_at: '2025-11-02T08:00:00Z',
-  },
-  {
-    id: 3,
-    name: 'Old Mill Supply',
-    contact_name: 'Iris Chen',
-    email: 'sales@oldmill.test',
-    phone: '555-0130',
-    address: '88 Mill Road',
-    notes: '',
-    active: false,
-    created_at: '2025-11-03T08:00:00Z',
-  },
-];
 
 const MOVEMENTS = [
   {
@@ -197,11 +159,6 @@ async function installApiMocks(
       await route.fulfill(
         json({ default_target_margin_percent: options.pricingMargin ?? 15 }),
       );
-      return;
-    }
-
-    if (path === '/api/suppliers/') {
-      await route.fulfill(json(SUPPLIERS));
       return;
     }
 
@@ -321,8 +278,8 @@ test('renders the desktop create form with MaterialM primitives', async ({ page 
   );
 
   const supplierSelect = page.getByRole('combobox', { name: 'Supplier' });
-  // Catalog-only form: supplier, cost, retail price and initial stock are
-  // gone; mark-up margin and min stock remain.
+  // Catalog-only form: supplier, cost, retail price, the suggested-price
+  // helper and initial stock are gone; mark-up margin and min stock remain.
   await expect(supplierSelect).toHaveCount(0);
   for (const name of ['Cost', 'Retail price', 'Initial stock']) {
     await expect(
@@ -330,6 +287,7 @@ test('renders the desktop create form with MaterialM primitives', async ({ page 
     ).toHaveCount(0);
   }
   await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
+  await expect(page.getByText(/recorded when stock is received/)).toBeVisible();
   await expect(
     page.getByRole('spinbutton', { name: 'Markup margin (%)' }),
   ).toBeVisible();
@@ -535,7 +493,7 @@ test('renders movement errors with the shared alert primitive', async ({
   expectNoNetworkIssues(monitor);
 });
 
-test('creates a catalog-only product without pricing or initial stock', async ({
+test('creates a catalog-only product without supplier, cost, price or initial stock', async ({
   page,
 }) => {
   const monitor = await openApp(page, '/inventory/new');
@@ -561,6 +519,7 @@ test('creates a catalog-only product without pricing or initial stock', async ({
   await page
     .getByRole('checkbox', { name: 'Active (visible in sale screen)' })
     .uncheck();
+
 
   await page.getByRole('button', { name: 'Create product' }).click();
   await expect(page).toHaveURL(`${BASE_URL}/inventory`);
@@ -594,12 +553,14 @@ test('keeps the margin prefill from Settings without a price suggestion', async 
   // The create form starts at the margin configured in Settings.
   await expect(margin).toHaveValue('20');
 
-  // No pricing/suggestion UI remains: the retail price is derived by the
-  // receiving flow now.
-  await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
+  // No pricing/suggestion UI remains: pricing is derived at receive time.
+  await expect(
+    page.getByRole('spinbutton', { name: 'Cost', exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole('spinbutton', { name: 'Retail price', exact: true }),
   ).toHaveCount(0);
+  await expect(page.locator('#retail-price-suggested')).toHaveCount(0);
 
   expectNoNetworkIssues(monitor);
 });

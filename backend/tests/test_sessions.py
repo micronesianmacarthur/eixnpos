@@ -257,7 +257,7 @@ class SessionSummaryEndpointTests(TestCase):
         from products.models import Product
         from suppliers.models import Supplier
         supplier = Supplier.objects.create(name='Acme')
-        product = Product.objects.create(name='Widget', price=Decimal('10.00'), cost=cost, supplier=supplier)
+        product = Product.objects.create(name='Widget', price=Decimal('10.00'), cost=cost)
         sale = Sale.objects.create(
             cashier=self.manager,
             status=Sale.STATUS_COMPLETED,
@@ -582,7 +582,6 @@ class ZReportSnapshotTests(TestCase):
         supplier = Supplier.objects.create(name='Acme')
         self.product = Product.objects.create(
             name='Widget', price=Decimal('10.00'), cost=Decimal('4.00'),
-            supplier=supplier,
         )
 
     def make_session(self, starting_cash=Decimal('0.00')):

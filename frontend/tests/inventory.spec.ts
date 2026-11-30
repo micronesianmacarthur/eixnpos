@@ -17,8 +17,6 @@ interface ProductFixture {
   price: string;
   cost: string;
   min_stock: number;
-  supplier: number | null;
-  supplier_name: string | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -39,8 +37,6 @@ function product(
     price: '1.00',
     cost: '0.50',
     min_stock: 0,
-    supplier: null,
-    supplier_name: null,
     active: true,
     created_at: TIMESTAMP,
     updated_at: TIMESTAMP,
@@ -62,8 +58,6 @@ const BASE_PRODUCTS: ProductFixture[] = [
     price: '12.50',
     cost: '7.00',
     min_stock: 10,
-    supplier: 1,
-    supplier_name: 'North Roasters',
     quantity: 24,
   }),
   product({
@@ -75,8 +69,6 @@ const BASE_PRODUCTS: ProductFixture[] = [
     price: '3.25',
     cost: '1.80',
     min_stock: 12,
-    supplier: 1,
-    supplier_name: 'North Roasters',
     quantity: 3,
     is_low_stock: true,
   }),
@@ -101,8 +93,6 @@ const BASE_PRODUCTS: ProductFixture[] = [
     price: '6.00',
     cost: '2.40',
     min_stock: 5,
-    supplier: 2,
-    supplier_name: 'Paper & Co',
     quantity: 50,
   }),
 ];
@@ -114,12 +104,22 @@ interface MockOptions {
   receiveError?: string;
 }
 
+interface ReceiveRequest {
+  supplier: number;
+  quantity: number;
+  unit_cost: string;
+  received_at?: string;
+  reference: string;
+  lot_number: string;
+  note: string;
+}
+
 interface MockState {
   external: string[];
   failed: string[];
   products: ProductFixture[];
   productsRequests: number;
-  receiveRequests: Array<{ quantity: number; note: string }>;
+  receiveRequests: ReceiveRequest[];
 }
 
 function json(data: unknown, status = 200) {
@@ -214,17 +214,39 @@ async function installApiMocks(
       return;
     }
 
+    if (path === '/api/suppliers/') {
+      await route.fulfill(
+        json([
+          { id: 1, name: 'North Roasters', active: true },
+          { id: 2, name: 'Paper & Co', active: true },
+        ]),
+      );
+      return;
+    }
+
     const receiveMatch = path.match(/^\/api\/products\/(\d+)\/receive\/$/);
     if (receiveMatch && method === 'POST') {
       const body = (request.postDataJSON() ?? {}) as {
+        supplier?: number;
         quantity?: number;
         unit_cost?: string;
+        received_at?: string;
+        reference?: string;
+        lot_number?: string;
         note?: string;
       };
-      const quantity = Number(body.quantity ?? 0);
-      const unit_cost = String(body.unit_cost ?? '');
-      const note = String(body.note ?? '');
-      state.receiveRequests.push({ quantity, unit_cost, note });
+      const entry: ReceiveRequest = {
+        supplier: Number(body.supplier ?? 0),
+        quantity: Number(body.quantity ?? 0),
+        unit_cost: String(body.unit_cost ?? ''),
+        reference: String(body.reference ?? ''),
+        lot_number: String(body.lot_number ?? ''),
+        note: String(body.note ?? ''),
+      };
+      if (body.received_at !== undefined) {
+        entry.received_at = String(body.received_at);
+      }
+      state.receiveRequests.push(entry);
 
       if (options.receiveError) {
         await route.fulfill(json({ detail: options.receiveError }, 400));
@@ -238,7 +260,7 @@ async function installApiMocks(
         return;
       }
 
-      target.quantity += quantity;
+      target.quantity += entry.quantity;
       target.is_low_stock = target.quantity <= target.min_stock;
       await route.fulfill(json(target));
       return;
@@ -301,7 +323,6 @@ test('renders the themed Inventory list, filters, and status badges', async ({
     'Stock',
     'Min',
     'Status',
-    'Supplier',
     'Actions',
   ]);
   await expect(page.locator('.inventory-row')).toHaveCount(4);
@@ -368,10 +389,6 @@ test('captures the mobile Inventory layout without page overflow', async ({
   const state = await openInventory(page);
 
   await expect(page.locator('.mm-page-subtitle')).toContainText('4 products');
-  await expect(page.locator('.inventory-table th.col-supplier')).toBeHidden();
-  await expect(
-    page.locator('.inventory-table td.col-supplier').first(),
-  ).toBeHidden();
 
   const pageOverflow = await page.evaluate(
     () =>
@@ -394,7 +411,7 @@ test('captures the mobile Inventory layout without page overflow', async ({
   expectNoNetworkIssues(state);
 });
 
-test('receive-stock modal posts the same payload and refreshes the list', async ({
+test('receive-stock modal posts the full receipt and refreshes the list', async ({
   page,
 }) => {
   const state = await openInventory(page);
@@ -408,6 +425,7 @@ test('receive-stock modal posts the same payload and refreshes the list', async 
   await expect(
     dialog.getByRole('heading', { name: 'Receive stock' }),
   ).toBeVisible();
+  await expect(dialog.getByLabel('Supplier')).toHaveValue('');
   await expect(dialog.getByLabel('Quantity to receive')).toHaveValue('1');
 
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -416,14 +434,26 @@ test('receive-stock modal posts the same payload and refreshes the list', async 
     SNAPSHOT,
   );
 
+  await dialog.getByLabel('Supplier').selectOption('1');
   await dialog.getByLabel('Quantity to receive').fill('6');
   await dialog.getByLabel('Unit cost').fill('0.75');
-  await dialog.getByLabel('Note').fill('PO 42');
+  await dialog.getByLabel('Received date').fill('2026-05-04T09:30');
+  await dialog.getByLabel('Reference / document no.').fill('PO 42');
+  await dialog.getByLabel('Lot / batch number').fill('LOT-9');
+  await dialog.getByLabel('Note').fill('chilled delivery');
   await dialog.getByRole('button', { name: 'Confirm receive' }).click();
 
   await expect(dialog).toBeHidden();
   await expect.poll(() => state.receiveRequests.length).toBe(1);
-  expect(state.receiveRequests[0]).toEqual({ quantity: 6, unit_cost: '0.75', note: 'PO 42' });
+  expect(state.receiveRequests[0]).toEqual({
+    supplier: 1,
+    quantity: 6,
+    unit_cost: '0.75',
+    received_at: '2026-05-04T09:30',
+    reference: 'PO 42',
+    lot_number: 'LOT-9',
+    note: 'chilled delivery',
+  });
 
   // The list is reloaded after a successful receive.
   expect(state.productsRequests).toBeGreaterThanOrEqual(2);
@@ -448,6 +478,7 @@ test('receive-stock modal shows errors and closes with Escape', async ({
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
 
+  await dialog.getByLabel('Supplier').selectOption('2');
   await dialog.getByLabel('Quantity to receive').fill('2');
   await dialog.getByLabel('Unit cost').fill('1.25');
   await dialog.getByRole('button', { name: 'Confirm receive' }).click();
@@ -459,6 +490,27 @@ test('receive-stock modal shows errors and closes with Escape', async ({
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 
+  expectNoNetworkIssues(state);
+});
+
+test('receive-stock modal requires a supplier before submitting', async ({
+  page,
+}) => {
+  const state = await openInventory(page);
+
+  await page
+    .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+    .click();
+
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Quantity to receive').fill('2');
+  await dialog.getByLabel('Unit cost').fill('1.00');
+  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Select the supplier who delivered this stock.',
+  );
+  expect(state.receiveRequests).toHaveLength(0);
   expectNoNetworkIssues(state);
 });
 

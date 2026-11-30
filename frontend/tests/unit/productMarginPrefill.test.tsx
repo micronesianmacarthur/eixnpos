@@ -10,9 +10,9 @@
  *    the documented 15% rather than blocking the form;
  *  - edit mode keeps the product's own saved margin.
  *
- * The retail-price suggestion the margin used to feed was removed with the
- * catalog cleanup (price is derived by receiving now), so these tests only
- * assert the margin input itself.
+ * Pricing itself is derived at receive time; the catalog form deliberately has
+ * no cost or retail-price inputs (see `backend/products/pricing.py`), so these
+ * tests only assert the margin input itself.
  *
  * `apiFetch` and the auth context are mocked; no network is touched.
  */
@@ -143,7 +143,7 @@ describe('product form default margin prefill', () => {
   })
 
   it('falls back to 15 when the configured margin is unusable', async () => {
-    routeApi(baseHandlers(() => ({ default_target_margin_percent: 100 })))
+    routeApi(baseHandlers(() => ({ default_target_margin_percent: 'abc' })))
     renderCreateForm()
 
     await waitFor(() => expect(marginField()).toHaveValue(15))
@@ -207,5 +207,16 @@ describe('product form default margin prefill', () => {
     // The product's saved margin is authoritative in edit mode; the settings
     // default must not replace it.
     await waitFor(() => expect(marginField()).toHaveValue(10))
+  })
+
+  it('has no cost or retail-price inputs on the catalog form', async () => {
+    routeApi(baseHandlers(() => ({ default_target_margin_percent: 20 })))
+    renderCreateForm()
+
+    await waitFor(() => expect(marginField()).toHaveValue(20))
+    expect(screen.queryByRole('spinbutton', { name: 'Cost' })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: 'Retail price' })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: 'Initial stock' })).toBeNull()
+    expect(screen.queryByText(/^Suggested price:/)).toBeNull()
   })
 })

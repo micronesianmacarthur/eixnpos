@@ -2,8 +2,6 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from products.models import Product
-
 from .models import Supplier
 
 User = get_user_model()
@@ -38,15 +36,6 @@ class SupplierApiTests(TestCase):
 
         self.assertEqual(delete_response.status_code, 204)
         self.assertFalse(Supplier.objects.filter(pk=supplier_id).exists())
-
-    def test_deleting_supplier_keeps_product_without_supplier(self):
-        supplier = Supplier.objects.create(name='Acme')
-        product = Product.objects.create(name='Widget', supplier=supplier)
-
-        supplier.delete()
-
-        product.refresh_from_db()
-        self.assertIsNone(product.supplier)
 
     def test_supplier_api_requires_authentication(self):
         anonymous = APIClient()

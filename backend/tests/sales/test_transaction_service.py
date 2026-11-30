@@ -659,7 +659,7 @@ class TestTransactionServiceRefundSale:
         lines (which never had a sale ledger row on completion) are skipped."""
         non_stock = Product.objects.create(
             name='Repack Container', price=Decimal('0.00'), cost=Decimal('0.00'),
-            supplier=supplier, non_stock=True,
+            non_stock=True,
         )
         service = TransactionService()
         service.start_sale(cashier_user)

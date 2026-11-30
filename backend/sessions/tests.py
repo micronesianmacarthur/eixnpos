@@ -31,7 +31,7 @@ class SessionApiTests(TestCase):
         self.client.force_authenticate(self.manager)
 
         supplier = Supplier.objects.create(name='Acme')
-        self.product = Product.objects.create(name='Widget', price=Decimal('10.00'), supplier=supplier)
+        self.product = Product.objects.create(name='Widget', price=Decimal('10.00'))
         # The register/day scope: default to the seeded register so helper
         # sessions line up with the default register/day the endpoints resolve.
         self.register = Register.objects.order_by('id').first() or Register.objects.create(name='Test Register')

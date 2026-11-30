@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from accounts.utils import is_manager
 from inventory.models import StockMovement
+from inventory.fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
 from products.models import Product
 from customers.models import Customer
 from customers.services import LedgerService, LedgerError, can_override_credit
@@ -361,12 +362,31 @@ def complete_sale_stock(sale, reference=None) -> None:
         for line in lines:
             if line.product.non_stock:
                 continue
-            StockMovement.objects.create(
+            # Consume the product's receiving lots oldest-first and book the
+            # issue at the FIFO-weighted unit cost. The line's cost snapshot
+            # becomes that weighted cost, so summary COGS reflects the actual
+            # batches sold; the fallback (legacy stock with no lot coverage)
+            # keeps the line's own snapshot rather than restating history.
+            try:
+                allocation = allocate_fifo(
+                    line.product, line.quantity, fallback_cost=line.unit_cost,
+                )
+            except FIFOError as exc:
+                raise TransactionError(str(exc))
+            movement = StockMovement.objects.create(
                 product=line.product,
                 quantity=-line.quantity,
                 movement_type='sale',
                 reference=reference or f'sale:{sale.number}',
+                cost=allocation.unit_cost,
             )
+            try:
+                apply_fifo(allocation, sale_line=line, movement=movement)
+            except FIFOError as exc:
+                raise TransactionError(str(exc))
+            if line.unit_cost != allocation.unit_cost:
+                line.unit_cost = allocation.unit_cost
+                line.save(update_fields=['unit_cost'])
     except IntegrityError:
         # A concurrent writer (no row locks on the configured backend) already
         # consumed the last unit after the availability check; surface it as a
@@ -961,23 +981,31 @@ class TransactionService:
 
         return locked
 
-    def _restock(self, sale, product, quantity, reference, note):
+    def _restock(self, sale, product, quantity, reference, note, *, unit_cost=None):
         """Restock one product after a refund/void (non-stock excluded).
 
         Records the goods returned to inventory as an ``adjustment`` movement
-        at ``product.cost`` (the original cost basis of the goods being
-        returned), so the audit trail captures the COGS reversal.
+        and opens a **new** FIFO lot for them at the cost the returned units
+        were originally booked at (the sale line's snapshot, defaulting to
+        ``product.cost``). Pushing the units back into their original lots
+        would reorder FIFO, so a return is always a fresh, now-dated batch.
         """
         if product.non_stock:
             return None
-        return StockMovement.objects.create(
+        restored_cost = product.cost if unit_cost is None else unit_cost
+        movement = StockMovement.objects.create(
             product=product,
             quantity=quantity,
             movement_type='adjustment',
             reference=reference,
             note=note,
-            cost=product.cost,
+            cost=restored_cost,
         )
+        add_lot(
+            product, quantity, restored_cost,
+            reference=reference, received_at=timezone.now(),
+        )
+        return movement
 
     @staticmethod
     def _split_quantity(total_qty, segment_amounts):
@@ -1264,6 +1292,7 @@ class TransactionService:
                     sale, line.product, total_qty,
                     reference=f'refund:sale:{sale.number}',
                     note=f'Refund: {reason}' if reason else 'Refund',
+                    unit_cost=line.unit_cost,
                 )
             # Full refund => sale is refunded; partial stays completed.
             # "Full" is decided from line quantities plus the sale's OWN total,
