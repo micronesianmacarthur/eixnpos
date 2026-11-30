@@ -82,14 +82,20 @@ class StockMovement(models.Model):
 
 
 class CostLayer(models.Model):
-    """A received-batch cost layer for inventory valuation.
+    """A received batch/lot and its cost, consumed first-in-first-out.
 
     Each row represents one batch of a product received at a given unit cost,
-    so weighted-average cost can be derived from the layers without reading
-    the product's *current* ``Product.cost`` (which would restate prior
-    periods whenever the cost is edited). ``source_reference`` ties the layer
-    back to the originating receive (e.g. a StockMovement reference or a
-    future receipt number).
+    so valuation and COGS can be derived from the layers without reading the
+    product's *current* ``Product.cost`` (which would restate prior periods
+    whenever the cost is edited).
+
+    * ``quantity`` is the quantity originally received (the audit record).
+    * ``remaining`` is the un-consumed quantity. Stock issues decrement it
+      oldest-first (``(received_at, id)`` ordering); it can never go negative
+      or exceed the received quantity.
+    * ``receipt_line`` traces the lot back to the receiving document; the lot
+      identity is the line's ``lot_number`` when supplied, otherwise derived
+      from the receipt line id.
     """
 
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='cost_layers')
@@ -97,10 +103,39 @@ class CostLayer(models.Model):
     unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     received_at = models.DateTimeField(default=timezone.now)
     source_reference = models.CharField(max_length=128, blank=True)
+    receipt_line = models.ForeignKey(
+        'ReceiptLine', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='cost_layers',
+    )
+    #: Units still on hand from this batch. New rows default to the full
+    #: received quantity (see ``save``); FIFO consumption decrements it.
+    remaining = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['received_at']
+        # FIFO order: oldest received first, ties broken deterministically by
+        # insertion id so two batches received in the same instant still
+        # consume in a stable order.
+        ordering = ['received_at', 'id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=0),
+                name='costlayer_quantity_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(remaining__gte=0),
+                name='costlayer_remaining_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(remaining__lte=models.F('quantity')),
+                name='costlayer_remaining_lte_received',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.remaining:
+            self.remaining = self.quantity
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.product} x{self.quantity} @ {self.unit_cost}"
@@ -131,19 +166,30 @@ class Receipt(models.Model):
 
 
 class ReceiptLine(models.Model):
-    """One product line on a :class:`Receipt`.
+    """One product line on a :class:`Receipt` — one received batch/lot.
 
     ``quantity`` x ``unit_cost`` = line total; no line total is stored, it is
-    always computed from the two fields.
+    always computed from the two fields. ``received_at`` records when this
+    particular line entered stock (defaulting to the receipt's date, but
+    overridable so one document can describe deliveries received on different
+    days). ``lot_number`` is the optional supplier/manual batch identity; when
+    blank the batch is identified by its receipt line id.
     """
 
     receipt = models.ForeignKey(Receipt, on_delete=models.CASCADE, related_name='lines')
     product = models.ForeignKey('products.Product', on_delete=models.PROTECT, related_name='receipt_lines')
     quantity = models.IntegerField()
     unit_cost = models.DecimalField(max_digits=12, decimal_places=2)
+    received_at = models.DateTimeField(default=timezone.now)
+    lot_number = models.CharField(max_length=64, blank=True)
 
     class Meta:
         ordering = ['receipt', 'id']
+
+    @property
+    def lot_identity(self):
+        """Stable identity for this receiving lot."""
+        return self.lot_number or f'L{self.pk}'
 
     def __str__(self):
         return f"{self.product} x{self.quantity} @ {self.unit_cost}"

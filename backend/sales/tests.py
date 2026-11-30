@@ -111,7 +111,6 @@ class SaleApiTests(TestCase):
             name='Widget',
             price=Decimal('10.00'),
             cost=Decimal('4.00'),
-            supplier=supplier,
             min_stock=5,
         )
         self.customer = Customer.objects.create(

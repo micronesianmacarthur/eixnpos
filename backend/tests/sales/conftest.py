@@ -38,7 +38,6 @@ def product(supplier):
         name='Test Product',
         price=Decimal('10.00'),
         cost=Decimal('5.00'),
-        supplier=supplier,
         min_stock=5,
     )
 
@@ -50,7 +49,6 @@ def expensive_product(supplier):
         name='Expensive Product',
         price=Decimal('100.00'),
         cost=Decimal('50.00'),
-        supplier=supplier,
         min_stock=1,
     )
 
@@ -62,7 +60,6 @@ def cheap_product(supplier):
         name='Cheap Product',
         price=Decimal('0.50'),
         cost=Decimal('0.25'),
-        supplier=supplier,
         min_stock=10,
     )
 

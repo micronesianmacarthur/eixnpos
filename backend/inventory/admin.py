@@ -36,8 +36,9 @@ class ReceiptAdmin(RoleAwareModelAdmin):
 
 @admin.register(ReceiptLine)
 class ReceiptLineAdmin(RoleAwareModelAdmin):
-    list_display = ['receipt', 'product', 'quantity', 'unit_cost']
-    search_fields = ['product__name', 'receipt__reference']
+    list_display = ['receipt', 'product', 'quantity', 'unit_cost', 'lot_number', 'received_at']
+    search_fields = ['product__name', 'receipt__reference', 'lot_number']
+    list_filter = ['received_at']
     raw_id_fields = ['receipt', 'product']
 
 

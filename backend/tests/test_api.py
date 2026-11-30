@@ -52,21 +52,23 @@ class ProductApiTests(TestCase):
         create = self.client.post(
             '/api/products/',
             {'name': 'Blue Mug', 'category': self.category.id,
-             'price': '12.34', 'cost': '5.00', 'min_stock': 2},
+             'markup_margin': '10.00', 'min_stock': 2},
             format='json',
         )
 
         self.assertEqual(create.status_code, 201)
         product_id = create.data['id']
+        self.assertEqual(create.data['price'], '0.00')
+        self.assertEqual(create.data['cost'], '0.00')
 
         update = self.client.patch(
             f'/api/products/{product_id}/',
-            {'price': '13.00'},
+            {'name': 'Blue Mug 2'},
             format='json',
         )
 
         self.assertEqual(update.status_code, 200)
-        self.assertEqual(update.data['price'], '13.00')
+        self.assertEqual(update.data['name'], 'Blue Mug 2')
 
         delete = self.client.delete(f'/api/products/{product_id}/')
 
@@ -95,11 +97,11 @@ class ProductApiTests(TestCase):
 
     def test_receive_adds_stock_and_records_a_movement(self):
         supplier = Supplier.objects.create(name='Acme')
-        product = Product.objects.create(name='Widget', price=Decimal('10.00'), supplier=supplier)
+        product = Product.objects.create(name='Widget', price=Decimal('10.00'))
 
         response = self.client.post(
             f'/api/products/{product.id}/receive/',
-            {'quantity': 5, 'note': 'delivery', 'unit_cost': '7.00'},
+            {'quantity': 5, 'note': 'delivery', 'unit_cost': '7.00', 'supplier': supplier.id},
             format='json',
         )
 
@@ -112,13 +114,13 @@ class ProductApiTests(TestCase):
 
     def test_receive_quantity_includes_prior_sales(self):
         supplier = Supplier.objects.create(name='Acme')
-        product = Product.objects.create(name='Widget', supplier=supplier)
+        product = Product.objects.create(name='Widget')
         StockMovement.objects.create(product=product, movement_type='receive', quantity=10)
         StockMovement.objects.create(product=product, movement_type='sale', quantity=-3)
 
         response = self.client.post(
             f'/api/products/{product.id}/receive/',
-            {'quantity': 2, 'unit_cost': '4.00'},
+            {'quantity': 2, 'unit_cost': '4.00', 'supplier': supplier.id},
             format='json',
         )
 

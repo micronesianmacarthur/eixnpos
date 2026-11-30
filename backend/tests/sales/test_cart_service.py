@@ -502,7 +502,6 @@ class TestCartServiceEdgeCases:
             p = Product.objects.create(
                 name=f'Product {i}',
                 price=Decimal('1.00'),
-                supplier=supplier,
             )
             cart.add_item(p, quantity=1)
 
@@ -515,7 +514,6 @@ class TestCartServiceEdgeCases:
         free_product = Product.objects.create(
             name='Free Product',
             price=Decimal('0.00'),
-            supplier=supplier,
         )
         cart = CartService(open_sale)
         line = cart.add_item(free_product, quantity=5)
@@ -529,7 +527,6 @@ class TestCartServiceEdgeCases:
         precise_product = Product.objects.create(
             name='Precise Product',
             price=Decimal('10.9999'),
-            supplier=supplier,
         )
         cart = CartService(open_sale)
         line = cart.add_item(precise_product, quantity=3)

@@ -141,7 +141,6 @@ class ConcurrencyRaceBase(TransactionTestCase):
             name='Race Product',
             price=Decimal('10.00'),
             cost=Decimal('2.00'),
-            supplier=supplier,
             min_stock=5,
             quantity=100,
         )

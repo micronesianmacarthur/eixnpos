@@ -51,7 +51,7 @@ def admin(db):
 @pytest.fixture
 def product(db):
     supplier = Supplier.objects.create(name='Acme')
-    return Product.objects.create(name='Widget', price=Decimal('10.00'), supplier=supplier)
+    return Product.objects.create(name='Widget', price=Decimal('10.00'))
 
 
 @pytest.fixture
