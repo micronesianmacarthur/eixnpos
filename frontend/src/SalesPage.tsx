@@ -9,6 +9,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import { formatDateTime } from './datetime';
 import './SalesPage.css';
 
 interface Product {
@@ -520,10 +521,7 @@ export default function SalesPage() {
     let dateLabel = '';
     const timestamp = s.completed_at ?? s.created_at;
     if (timestamp) {
-      const d = new Date(timestamp);
-      if (!Number.isNaN(d.getTime())) {
-        dateLabel = d.toLocaleString(undefined, { hour12: false });
-      }
+      dateLabel = formatDateTime(timestamp, me?.business_timezone);
     }
 
     const discountAmount = toNumber(s.discount_total);

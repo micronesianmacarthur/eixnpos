@@ -9,6 +9,7 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import { formatDate, formatDateTime, resolveTimeZone } from './datetime';
 import { Icon, type IconName } from './Icon';
 import './SalesManagerPage.css';
 
@@ -129,17 +130,19 @@ function formatMoney(value: string | number): string {
 }
 
 /**
- * Serialize a date as `YYYY-MM-DD` in the given IANA timezone.
- * Without a zone argument it falls back to the host's own zone (which the old
- * browser-clock bug used); callers pass `me.business_timezone` (S5).
+ * Serialize a date as `YYYY-MM-DD` in the given IANA timezone. Callers pass
+ * `me.business_timezone`; an unparseable instant yields `''` so range filters
+ * exclude it instead of throwing.
  */
 function ymdInZone(instant: Date | string, timeZone: string): string {
+  const date = instant instanceof Date ? instant : new Date(instant);
+  if (Number.isNaN(date.getTime())) return '';
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(new Date(instant));
+  }).formatToParts(date);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
@@ -156,12 +159,12 @@ function isToday(isoDate: string, timeZone: string): boolean {
   return ymdInZone(isoDate, timeZone) === ymdInZone(new Date(), timeZone);
 }
 
-/** Local date as `YYYY-MM-DD` (matches the `<input type="date">` value format). */
-function todayIso(): string {
-  const d = new Date();
-  const month = `${d.getMonth() + 1}`.padStart(2, '0');
-  const day = `${d.getDate()}`.padStart(2, '0');
-  return `${d.getFullYear()}-${month}-${day}`;
+/**
+ * Business-local calendar date as `YYYY-MM-DD` (matches the
+ * `<input type="date">` value format as well as `business_day` strings).
+ */
+function todayIso(timeZone: string): string {
+  return ymdInZone(new Date(), timeZone);
 }
 
 /**
@@ -175,7 +178,7 @@ function sanitizeCsvCell(value: string): string {
   return /^[=+\-@]/.test(value) ? `'${value}` : value;
 }
 
-function relativeTime(isoDate: string): string {
+function relativeTime(isoDate: string, timeZone: string): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) return isoDate;
   const diffMs = Date.now() - date.getTime();
@@ -186,12 +189,13 @@ function relativeTime(isoDate: string): string {
   if (hours < 24) return `${hours} hr ago`;
   const days = Math.round(hours / 24);
   if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
-  return date.toLocaleDateString();
+  return formatDate(isoDate, timeZone);
 }
 
-function absoluteTime(isoDate: string): string {
+function absoluteTime(isoDate: string, timeZone: string): string {
   const date = new Date(isoDate);
-  return Number.isNaN(date.getTime()) ? isoDate : date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return isoDate;
+  return formatDateTime(isoDate, timeZone);
 }
 
 export interface Toast {
@@ -528,10 +532,12 @@ function SalesManagerEmpty({ hasSales }: { hasSales: boolean }) {
 /** Sale detail drawer (right slide-over) with lines + payments + totals. */
 function SaleDrawer({
   sale,
+  businessTimezone,
   onClose,
   onDiscount,
 }: {
   sale: Sale;
+  businessTimezone: string;
   onClose: () => void;
   onDiscount: (line: SaleLine) => void;
 }) {
@@ -613,7 +619,7 @@ function SaleDrawer({
             </h2>
             <p className="mm-muted">
               {sale.cashier_username} · {sale.customer ? `Customer #${sale.customer}` : 'Walk-in'} ·{' '}
-              {relativeTime(sale.created_at)}
+              {relativeTime(sale.created_at, businessTimezone)}
             </p>
           </div>
           <span className={`mm-badge ${STATUS_BADGES[sale.status] ?? 'mm-badge--muted'}`}>
@@ -756,7 +762,7 @@ function SaleDrawer({
                 <span className="sales-manager-timeline-dot" aria-hidden="true" />
                 <div>
                   <strong>Created</strong>
-                  <span className="mm-muted">{relativeTime(sale.created_at)}</span>
+                  <span className="mm-muted">{relativeTime(sale.created_at, businessTimezone)}</span>
                 </div>
               </li>
               {sale.payments.map((payment) => (
@@ -767,7 +773,7 @@ function SaleDrawer({
                       Paid {PAYMENT_METHODS[payment.method] ?? payment.method} ·{' '}
                       {formatMoney(payment.amount)}
                     </strong>
-                    <span className="mm-muted">{relativeTime(payment.created_at)}</span>
+                    <span className="mm-muted">{relativeTime(payment.created_at, businessTimezone)}</span>
                   </div>
                 </li>
               ))}
@@ -776,7 +782,7 @@ function SaleDrawer({
                   <span className="sales-manager-timeline-dot" aria-hidden="true" />
                   <div>
                     <strong>Completed</strong>
-                    <span className="mm-muted">{relativeTime(sale.completed_at)}</span>
+                    <span className="mm-muted">{relativeTime(sale.completed_at, businessTimezone)}</span>
                   </div>
                 </li>
               )}
@@ -819,7 +825,7 @@ function SaleDrawer({
               <dl className="receipt-sale-meta">
                 <div className="receipt-meta-row">
                   <dt>Date / Time</dt>
-                  <dd>{sale.completed_at ? relativeTime(sale.completed_at) : '\u2014'}</dd>
+                  <dd>{sale.completed_at ? formatDateTime(sale.completed_at, businessTimezone) : '\u2014'}</dd>
                 </div>
                 <div className="receipt-meta-row">
                   <dt>Cashier</dt>
@@ -1024,7 +1030,7 @@ function Toasts({
 
 export default function SalesManagerPage({ initialSales }: SaleManagerPageProps) {
   const { me } = useAuth();
-  const businessTimezone = me?.business_timezone || 'UTC';
+  const businessTimezone = resolveTimeZone(me?.business_timezone);
   const [searchParams, setSearchParams] = useSearchParams();
 
   const seeded = initialSales !== undefined;
@@ -1221,17 +1227,13 @@ export default function SalesManagerPage({ initialSales }: SaleManagerPageProps)
         if (!method || !payments.includes(method)) return false;
       }
       if (needsReview && !s.needs_review) return false;
-      if (fromDate) {
-        const from = new Date(`${fromDate}T00:00:00`);
-        if (Number.isNaN(from.getTime()) || new Date(s.created_at) < from) return false;
-      }
-      if (toDate) {
-        const to = new Date(`${toDate}T23:59:59`);
-        if (Number.isNaN(to.getTime()) || new Date(s.created_at) > to) return false;
-      }
+      // Compare business-local calendar days, not browser-clock midnights, so
+      // the range means the same thing for a viewer in any timezone.
+      if (fromDate && ymdInZone(s.created_at, businessTimezone) < fromDate) return false;
+      if (toDate && ymdInZone(s.created_at, businessTimezone) > toDate) return false;
       return true;
     });
-  }, [sales, search, statuses, cashierFilter, payments, needsReview, fromDate, toDate]);
+  }, [sales, search, statuses, cashierFilter, payments, needsReview, fromDate, toDate, businessTimezone]);
 
   const sortedSales = useMemo(
     () =>
@@ -1569,7 +1571,7 @@ export default function SalesManagerPage({ initialSales }: SaleManagerPageProps)
           onRevenueClick={() => {
             // Match the KPI's definition (completed sales created today) so
             // the drill-down shows the same set as the revenue card.
-            const day = todayIso();
+            const day = todayIso(businessTimezone);
             setFilter({ status: 'completed', from: day, to: day });
           }}
           onReviewClick={() => {
@@ -1742,8 +1744,8 @@ export default function SalesManagerPage({ initialSales }: SaleManagerPageProps)
                             <span className="mm-muted">—</span>
                           )}
                         </td>
-                        <td className="sales-manager-created" title={absoluteTime(sale.created_at)}>
-                          {relativeTime(sale.created_at)}
+                        <td className="sales-manager-created" title={absoluteTime(sale.created_at, businessTimezone)}>
+                          {relativeTime(sale.created_at, businessTimezone)}
                         </td>
                         <td className="col-actions" onClick={(e) => e.stopPropagation()}>
                           {sale.status === 'open' || sale.status === 'pending' ? (
@@ -1793,6 +1795,7 @@ export default function SalesManagerPage({ initialSales }: SaleManagerPageProps)
       {drawerSale && (
         <SaleDrawer
           sale={drawerSale}
+          businessTimezone={businessTimezone}
           onClose={closeDrawer}
           onDiscount={openDiscount}
         />

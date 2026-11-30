@@ -7,6 +7,7 @@ import {
 import { useNavigate, useParams } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import { formatDateTime } from './datetime';
 import { resolveMappingPayload } from './productMappingPayload';
 import {
   DEFAULT_TARGET_MARGIN_PERCENT,
@@ -119,11 +120,6 @@ const TYPE_BADGES: Record<StockMovement['movement_type'], string> = {
   repack_out: 'mm-badge--danger',
   repack_in: 'mm-badge--success',
 };
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { hour12: false });
-}
 
 function normalizeList<T>(data: T[] | { results: T[] }): T[] {
   return Array.isArray(data) ? data : data.results;
@@ -838,7 +834,7 @@ export default function ProductPage() {
                   <tbody>
                     {movements.map((movement) => (
                       <tr key={movement.id}>
-                        <td>{formatDate(movement.created_at)}</td>
+                        <td>{formatDateTime(movement.created_at, me?.business_timezone)}</td>
                         <td>
                           <span
                             className={`mm-badge ${TYPE_BADGES[movement.movement_type]}`}

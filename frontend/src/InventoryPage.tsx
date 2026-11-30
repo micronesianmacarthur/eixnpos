@@ -8,6 +8,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import { formatDateTime } from './datetime';
 import { Icon } from './Icon';
 import RepackDialog from './RepackDialog';
 import './InventoryPage.css';
@@ -74,11 +75,6 @@ function stockStatus(product: Product): { label: string; badge: string } {
 
 function normalizeList<T>(data: T[] | { results: T[] }): T[] {
   return Array.isArray(data) ? data : data.results;
-}
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { hour12: false });
 }
 
 export default function InventoryPage() {
@@ -484,7 +480,7 @@ export default function InventoryPage() {
               <tbody>
                 {repackHistory.map((repack) => (
                   <tr key={repack.id}>
-                    <td>{formatDate(repack.created_at)}</td>
+                    <td>{formatDateTime(repack.created_at, me?.business_timezone)}</td>
                     <td>{repack.reference}</td>
                     <td>
                       <span className={`mm-badge ${repack.direction === 'split' ? 'mm-badge--warning' : 'mm-badge--success'}`}>

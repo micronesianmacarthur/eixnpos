@@ -7,6 +7,8 @@
  * like "1234.56" renders as "$1,234.56" without ever losing precision.
  */
 
+import { formatDateTime as formatDateTimeInZone } from './datetime';
+
 const moneyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -83,11 +85,9 @@ export function formatDateTime(iso: string | undefined, businessTimezone?: strin
   if (Number.isNaN(date.getTime())) return iso; // pass through unparseable text
   const zone = businessTimezone?.trim() || offsetToEtcZone(iso);
   if (zone) {
-    return new Intl.DateTimeFormat('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: zone,
-    }).format(date);
+    // The shared formatter validates the zone and degrades an unknown one to
+    // UTC instead of throwing; the embedded offset path is its only fallback.
+    return formatDateTimeInZone(date, zone);
   }
   return DEFAULT_DATE_FORMATTER.format(date);
 }
