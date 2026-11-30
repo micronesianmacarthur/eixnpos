@@ -21,6 +21,12 @@ import {
   targetMarginFromSettings,
   type PricingSettings,
 } from './pricingSettings';
+import {
+  UTC_TIMEZONE,
+  getTimeZoneOptions,
+  timeZoneForApi,
+  timeZoneFromBusinessInfo,
+} from './timezones';
 import './SettingsPage.css';
 
 type TabId = 'store' | 'pricing' | 'backup' | 'appearance';
@@ -46,11 +52,13 @@ interface BusinessInfo {
   address: string;
   website: string;
   backup_path: string;
+  /** IANA name for display; the stored `''` is shown as `UTC`. */
+  timezone: string;
 }
 
 export default function SettingsPage() {
   const { theme, toggleTheme } = useTheme();
-  const { me } = useAuth();
+  const { me, refresh } = useAuth();
   const isAdmin = me?.user.role === 'admin';
 
   const [activeTab, setActiveTab] = useState<TabId>('store');
@@ -64,6 +72,7 @@ export default function SettingsPage() {
     address: '',
     website: '',
     backup_path: '',
+    timezone: UTC_TIMEZONE,
   });
   /** The store detail fields as last confirmed by the server (state, not ref,
    *  so "dirty" recomputes and clears reactively after each save). */
@@ -74,6 +83,7 @@ export default function SettingsPage() {
     address: '',
     website: '',
     backup_path: '',
+    timezone: UTC_TIMEZONE,
   });
   const [storeLoading, setStoreLoading] = useState(true);
   const [storeSaving, setStoreSaving] = useState(false);
@@ -98,6 +108,7 @@ export default function SettingsPage() {
         address: data.address || '',
         website: data.website || '',
         backup_path: data.backup_path || '',
+        timezone: timeZoneFromBusinessInfo(data),
       };
       setStore(next);
       setSavedStore(next);
@@ -156,6 +167,7 @@ export default function SettingsPage() {
           email: store.email,
           address: store.address,
           website: store.website,
+          timezone: timeZoneForApi(store.timezone),
         }),
       });
       setSavedStore((prev) => ({
@@ -165,8 +177,12 @@ export default function SettingsPage() {
         email: store.email,
         address: store.address,
         website: store.website,
+        timezone: store.timezone,
       }));
       setStoreSaved('Store details saved.');
+      // login/me already echo business_timezone; refresh so the sales manager
+      // and dashboard date logic switch to the newly saved zone immediately.
+      refresh();
     } catch (err) {
       setStoreError(err instanceof ApiError ? err.message : 'Failed to save store details');
     } finally {
@@ -183,8 +199,8 @@ export default function SettingsPage() {
 
   /** The store detail fields currently confirmed by the server (excl. backup_path). */
   const storeFieldSnapshot = () => {
-    const { company_name, phone, email, address, website } = savedStore;
-    return { company_name, phone, email, address, website };
+    const { company_name, phone, email, address, website, timezone } = savedStore;
+    return { company_name, phone, email, address, website, timezone };
   };
 
   const isStoreDirty = useMemo(
@@ -193,9 +209,13 @@ export default function SettingsPage() {
       store.phone !== savedStore.phone ||
       store.email !== savedStore.email ||
       store.address !== savedStore.address ||
-      store.website !== savedStore.website,
+      store.website !== savedStore.website ||
+      store.timezone !== savedStore.timezone,
     [store, savedStore],
   );
+
+  /** Keep the saved zone selectable even if this engine's list omits it. */
+  const timeZoneOptions = useMemo(() => getTimeZoneOptions(store.timezone), [store.timezone]);
 
   // Backup ----------------------------------------------------------------
   const handleBackupPathField = (value: string) => {
@@ -474,7 +494,28 @@ export default function SettingsPage() {
             placeholder="https://"
           />
         </div>
+        <div className="mm-field">
+          <label className="mm-label" htmlFor="settings-timezone">Timezone</label>
+          <select
+            id="settings-timezone"
+            className="mm-select"
+            name="timezone"
+            value={store.timezone}
+            onChange={(event) => handleStoreField('timezone', event.target.value)}
+            disabled={storeSaving}
+            aria-describedby="settings-timezone-hint"
+          >
+            {timeZoneOptions.map((zone) => (
+              <option key={zone} value={zone}>
+                {zone}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
+      <p className="mm-hint settings-hint" id="settings-timezone-hint">
+        Business day and report timestamps use this timezone. UTC is the default.
+      </p>
       {storeError && (
         <p className="mm-alert mm-alert--danger settings-notice" role="alert">
           {storeError}

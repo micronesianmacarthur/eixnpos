@@ -1,6 +1,12 @@
-import { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
+import { useMemo, useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch, ApiError } from './api';
+import {
+  UTC_TIMEZONE,
+  getTimeZoneOptions,
+  timeZoneForApi,
+  timeZoneFromBusinessInfo,
+} from './timezones';
 import './AuthPages.css';
 
 interface BusinessInfo {
@@ -9,6 +15,7 @@ interface BusinessInfo {
   email: string;
   address?: string;
   website?: string;
+  timezone?: string;
 }
 
 interface BusinessInfoFormProps {
@@ -20,6 +27,7 @@ function BusinessInfoForm({ onSaved }: BusinessInfoFormProps) {
     company_name: '',
     phone: '',
     email: '',
+    timezone: UTC_TIMEZONE,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -33,6 +41,7 @@ function BusinessInfoForm({ onSaved }: BusinessInfoFormProps) {
           company_name: data.company_name || '',
           phone: data.phone || '',
           email: data.email || '',
+          timezone: timeZoneFromBusinessInfo(data),
         });
       })
       .catch((err) => {
@@ -40,10 +49,13 @@ function BusinessInfoForm({ onSaved }: BusinessInfoFormProps) {
       });
   }, []);
 
-  const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleChange = (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
+
+  /** Keep the saved zone selectable even if this engine's list omits it. */
+  const timeZoneOptions = useMemo(() => getTimeZoneOptions(formData.timezone), [formData.timezone]);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -52,7 +64,8 @@ function BusinessInfoForm({ onSaved }: BusinessInfoFormProps) {
     try {
       await apiFetch<BusinessInfo>('/api/business/', {
         method: 'POST',
-        body: JSON.stringify(formData),
+        // The displayed UTC option is stored as '' (blank means UTC).
+        body: JSON.stringify({ ...formData, timezone: timeZoneForApi(formData.timezone) }),
       });
       if (onSaved) {
         onSaved();
@@ -138,6 +151,29 @@ function BusinessInfoForm({ onSaved }: BusinessInfoFormProps) {
             required
             autoComplete="email"
           />
+        </div>
+
+        <div className="mm-field">
+          <label className="mm-label" htmlFor="business-timezone">
+            Timezone:
+          </label>
+          <select
+            id="business-timezone"
+            className="mm-select"
+            name="timezone"
+            value={formData.timezone}
+            onChange={handleChange}
+            aria-describedby="business-timezone-hint"
+          >
+            {timeZoneOptions.map((zone) => (
+              <option key={zone} value={zone}>
+                {zone}
+              </option>
+            ))}
+          </select>
+          <p className="mm-hint" id="business-timezone-hint">
+            Business day and receipt timestamps use this timezone. UTC is the default.
+          </p>
         </div>
 
         <button
