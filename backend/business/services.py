@@ -6,6 +6,7 @@ accessor plus the validation that makes its value safe to use.
 """
 
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import AppSetting
 
@@ -65,6 +66,39 @@ def normalize_target_margin_percent(raw):
         )
 
     return value
+
+
+#: User-facing message for a timezone that is not a resolvable IANA name.
+_TIMEZONE_ERROR = 'Enter a valid IANA timezone name, or leave blank for UTC.'
+
+
+def normalize_timezone(raw):
+    """Validate *raw* as an IANA timezone name and return the canonical string.
+
+    Accepts ``''`` (the documented "UTC / not yet set" state) and any name
+    resolvable by :mod:`zoneinfo`. Surrounding whitespace is trimmed from a
+    real name; a whitespace-only string is rejected so a stray space cannot
+    silently clear the setting. Raises ``ValueError`` with a user-facing
+    message for non-strings, blank-but-not-empty values and unknown zones.
+
+    The name is stored exactly as given (IANA names are case-sensitive), so
+    the value round-trips unchanged through the API.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(_TIMEZONE_ERROR)
+
+    name = raw.strip()
+    if not name:
+        if raw == '':
+            return ''
+        raise ValueError(_TIMEZONE_ERROR)
+
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(_TIMEZONE_ERROR)
+
+    return name
 
 
 def get_default_target_margin_percent():

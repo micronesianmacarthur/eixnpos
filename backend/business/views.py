@@ -9,14 +9,40 @@ from .models import BusinessInfo
 from .services import (
     DEFAULT_TARGET_MARGIN_PERCENT_KEY,
     get_default_target_margin_percent,
+    normalize_timezone,
     set_default_target_margin_percent,
 )
 
 
 class BusinessInfoSerializer(serializers.ModelSerializer):
+    # Declared explicitly (rather than left to the ModelSerializer default) so
+    # whitespace is NOT trimmed before validation: a whitespace-only value must
+    # be rejected instead of silently becoming the blank/UTC state. Leading and
+    # trailing spaces around a real IANA name are trimmed by normalize_timezone.
+    timezone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=50,
+        trim_whitespace=False,
+    )
+
     class Meta:
         model = BusinessInfo
-        fields = ['company_name', 'phone', 'email', 'address', 'website', 'backup_path']
+        fields = [
+            'company_name',
+            'phone',
+            'email',
+            'address',
+            'website',
+            'backup_path',
+            'timezone',
+        ]
+
+    def validate_timezone(self, value):
+        try:
+            return normalize_timezone(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
 
 
 @api_view(['GET', 'POST', 'PATCH'])
