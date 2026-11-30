@@ -6,6 +6,8 @@ import {
   type FormEvent,
 } from 'react';
 import { apiFetch, ApiError } from './api';
+import { useAuth } from './authContext';
+import { formatDateTime } from './datetime';
 import './CustomersPage.css';
 
 interface Customer {
@@ -79,11 +81,6 @@ function formatMoney(value: string | number): string {
   return currency.format(toNumber(value));
 }
 
-function formatDate(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { hour12: false });
-}
-
 function normalizeList(
   data: Customer[] | { results: Customer[] },
 ): Customer[] {
@@ -91,6 +88,7 @@ function normalizeList(
 }
 
 function CustomersPage() {
+  const { me } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(true);
@@ -653,7 +651,7 @@ function CustomersPage() {
                       <tbody>
                         {transactionRows.map((row) => (
                           <tr key={row.key}>
-                            <td>{formatDate(row.created_at)}</td>
+                            <td>{formatDateTime(row.created_at, me?.business_timezone)}</td>
                             <td>{row.type}</td>
                             <td>{row.reference}</td>
                             <td

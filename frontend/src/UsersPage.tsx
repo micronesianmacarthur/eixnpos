@@ -6,15 +6,10 @@ import {
 } from 'react';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import { formatDateTime } from './datetime';
 import UserFormModal from './UserFormModal';
 import { USER_ROLES, type User } from './users';
 import './UsersPage.css';
-
-function formatDate(value: string | undefined): string {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { hour12: false });
-}
 
 function normalizeList<T>(data: T[] | { results: T[] }): T[] {
   return Array.isArray(data) ? data : data.results;
@@ -272,14 +267,14 @@ export default function UsersPage() {
                 <div className="user-stat">
                   <span className="user-stat-label">Created</span>
                   <span className="user-stat-value">
-                    {formatDate(selectedUser.createdAt)}
+                    {formatDateTime(selectedUser.createdAt, me?.business_timezone)}
                   </span>
                 </div>
 
                 <div className="user-stat">
                   <span className="user-stat-label">Updated</span>
                   <span className="user-stat-value">
-                    {formatDate(selectedUser.updatedAt)}
+                    {formatDateTime(selectedUser.updatedAt, me?.business_timezone)}
                   </span>
                 </div>
               </div>
