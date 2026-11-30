@@ -29,6 +29,15 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Changed
 
+- **The product margin is pre-filled from Settings and drives the suggested
+  price.** On **New product** the **Markup margin (%)** field now starts at the
+  store-wide default from **Settings → Pricing**, and the read-only **Suggested
+  price** hint under **Retail price** is calculated from the live form values —
+  the cost and that margin field — so editing either recalculates it
+  immediately and the field and hint can never disagree. A margin typed before
+  the setting loads is kept, the edit form keeps the product's saved margin, and
+  an unavailable or unusable default falls back to 15%. See
+  [the guide](docs/pricing-settings.md).
 - **The sales screen is a compact, single-screen checkout.** On a two-column
   layout (desktop, laptop, tablet in landscape) the Product Lookup panel is
   capped to the Cart panel's height, both lists scroll internally, and the page
