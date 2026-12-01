@@ -85,6 +85,11 @@ async function installApiMocks(page: Page): Promise<NetworkMonitor> {
       return;
     }
 
+    if (path === '/api/settings/customers/') {
+      await route.fulfill(json({ default_on_account_limit: 0 }));
+      return;
+    }
+
     await route.fulfill(json({ detail: `No mock for ${method} ${path}` }, 404));
   });
 
@@ -123,7 +128,7 @@ for (const [name, width, height] of SIZES) {
       await page.setViewportSize({ width, height });
       await page.goto(`${BASE_URL}/settings`);
       await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
-      for (const tab of ['Store', 'Pricing', 'Backup', 'Appearance']) {
+      for (const tab of ['Store', 'Pricing', 'Customers', 'Backup', 'Appearance']) {
         await page.getByRole('tab', { name: tab }).click();
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
