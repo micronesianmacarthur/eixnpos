@@ -70,6 +70,9 @@ especially §7.
   to set the store's default target margin (15 by default), how it is saved, and
   how a receipt's retail price can be typed or derived from the unit cost and
   the product's margin.
+- [Customer settings and the On Account Limit default](docs/customer-settings.md)
+  — where to set the store-wide default, how it pre-fills and can be overridden
+  on the **New Customer** form, validation rules, and the settings API contract.
 - [Receiving stock and FIFO inventory valuation](docs/inventory-receiving-fifo.md)
   — which fields belong on a product and which belong on a receipt, how to
   record a delivery, FIFO consumption and COGS, worked receive/sale examples,

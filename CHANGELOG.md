@@ -67,11 +67,14 @@ Changes are listed under `Unreleased` until a release is cut.
   **On Account Limit** in the new **Customers** tab of Settings. A fresh
   install starts at 0 (no credit allowed); valid values are 0–9,999,999,999.99
   with up to 2 decimal places, and an invalid value is rejected before it is
-  sent. The saved amount is the default that pre-fills the **On Account Limit**
-  field on the **New Customer** form and can be overridden for each customer;
-  it never changes the limit of an existing customer. The value is read and
-  saved through `GET/PATCH /api/settings/customers/` and stored as the
-  `AppSetting` `default_on_account_limit` (falling back to 0 when unset). See
+  sent. The saved amount is the default that pre-fills the customer's limit
+  field on the **New Customer** form (labelled **Credit limit** in this
+  release) and can be overridden for each customer; it never changes the limit
+  of an existing customer. If the form cannot read the default it starts from
+  0 with an inline hint and still saves. The value is read and saved through
+  `GET/PATCH /api/settings/customers/` and stored as the `AppSetting`
+  `default_on_account_limit` (falling back to 0 when unset). Applying the
+  update adds migration `business.0005`. See
   [the guide](docs/customer-settings.md).
 
 ### Changed
