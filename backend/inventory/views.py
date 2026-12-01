@@ -1,15 +1,18 @@
+from decimal import Decimal
+
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import serializers, viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotAuthenticated
+from rest_framework.fields import empty as _drf_empty
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsManagerOrAdmin
 from products.models import Product
 from .fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
-from .models import Repack, StockMovement
+from .models import CostLayer, Repack, StockMovement
 from .permissions import CanPerformRepack, RepackSessionAuthentication
 from .services import (
     REPACK_QTY_MIN,
@@ -22,6 +25,14 @@ from .services import (
 # ``quantity >= 0`` CHECK constraint is the DB-level guarantee (B2).
 ADJUST_QUANTITY_MIN = -1_000_000
 ADJUST_QUANTITY_MAX = 1_000_000
+
+#: Sentinel meaning "this repack has no prefetched target lot attached".
+_UNSET_TARGET_LOT = object()
+
+
+def _money(value):
+    """Render a ``Decimal`` amount as the 2-dp string the API returns elsewhere."""
+    return None if value is None else f'{value:.2f}'
 
 
 class StrictStringField(serializers.CharField):
@@ -245,19 +256,55 @@ class StrictIntegerField(serializers.IntegerField):
         return super().to_internal_value(data)
 
 
+class BlankableDecimalField(serializers.DecimalField):
+    """A decimal amount where blank means "not supplied".
+
+    The repack dialog submits an optional amount it could not fill as ``""``;
+    for these fields a blank input means "derive the default", so an empty
+    string is normalised to ``None`` instead of failing as a bad number.
+    """
+
+    def to_internal_value(self, data):
+        if isinstance(data, str) and not data.strip():
+            return None
+        return super().to_internal_value(data)
+
+    def run_validation(self, data=_drf_empty):
+        # Return ``None`` before DRF runs the range/quantize validators: they
+        # compare against a Decimal and would raise on ``None``.
+        if isinstance(data, str) and not data.strip():
+            return None
+        return super().run_validation(data)
+
+
 class RepackCreateSerializer(serializers.Serializer):
-    """The create payload: only the four fields the client may supply (R1.2).
+    """The create payload: the four core fields plus the optional child amounts.
 
     ``source_product``/``target_product`` must exist (FK resolution) and
     ``source_quantity`` must be a whole JSON integer in 1..1,000,000. Direction,
     ratio, computed target quantity, location, operator, and SKUs are all derived
     server-side from the stored pair; any client-supplied audit fields are simply
     ignored because they are not declared here.
+
+    ``child_unit_cost``/``child_selling_price`` are optional per-unit amounts for
+    the target (child) product. Blank/null means "derive the default" (consumed
+    FIFO value per produced unit, and that cost marked up by the child's own
+    margin rounded up to the nickel). A supplied price is stored verbatim, so it
+    is not required to be a nickel multiple. Both reject negatives, non-decimals
+    and more than two fraction digits, mirroring ``ReceiveSerializer``.
     """
     source_product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
     target_product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
     source_quantity = StrictIntegerField(
         min_value=REPACK_QTY_MIN, max_value=REPACK_QTY_MAX
+    )
+    child_unit_cost = BlankableDecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
+        required=False, allow_null=True,
+    )
+    child_selling_price = BlankableDecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
+        required=False, allow_null=True,
     )
     note = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, max_length=500
@@ -265,13 +312,22 @@ class RepackCreateSerializer(serializers.Serializer):
 
 
 class RepackSerializer(serializers.ModelSerializer):
-    """Read view of a Repack for create responses and history."""
+    """Read view of a Repack for create responses and history.
+
+    ``child_unit_cost``/``child_selling_price`` echo the effective per-unit cost
+    and shelf price this repack gave the target (child) product — the values
+    written to the target ``CostLayer`` and mirrored onto the product — so the
+    client can show what a conversion was valued and priced at without
+    re-deriving it from current product data (which may have changed since).
+    """
 
     performed_by_name = serializers.CharField(
         source='performed_by.username', read_only=True
     )
     source_on_hand = serializers.SerializerMethodField()
     target_on_hand = serializers.SerializerMethodField()
+    child_unit_cost = serializers.SerializerMethodField()
+    child_selling_price = serializers.SerializerMethodField()
 
     class Meta:
         model = Repack
@@ -280,6 +336,7 @@ class RepackSerializer(serializers.ModelSerializer):
             'performed_by_name', 'created_at', 'note', 'units_per_pack',
             'source_product', 'source_sku', 'source_quantity', 'source_on_hand',
             'target_product', 'target_sku', 'target_quantity', 'target_on_hand',
+            'child_unit_cost', 'child_selling_price',
         ]
 
     def get_source_on_hand(self, obj):
@@ -289,6 +346,19 @@ class RepackSerializer(serializers.ModelSerializer):
 
     def get_target_on_hand(self, obj):
         return obj.target_movement.new_on_hand
+
+    def get_child_unit_cost(self, obj):
+        # The ``repack_in`` movement books exactly the effective per-unit cost.
+        return _money(obj.target_movement.cost)
+
+    def get_child_selling_price(self, obj):
+        layer = getattr(obj, '_target_cost_layer', _UNSET_TARGET_LOT)
+        if layer is _UNSET_TARGET_LOT:
+            layer = CostLayer.objects.filter(
+                product_id=obj.target_product_id,
+                source_reference=obj.reference,
+            ).only('retail_price').first()
+        return None if layer is None else _money(layer.retail_price)
 
 
 class RepackCreateView(APIView):
@@ -329,6 +399,8 @@ class RepackCreateView(APIView):
                 source_quantity=data['source_quantity'],
                 note=data.get('note') or '',
                 user=request.user,
+                child_unit_cost=data.get('child_unit_cost'),
+                child_selling_price=data.get('child_selling_price'),
             )
         except RepackError as exc:
             return self._error_response(exc)
@@ -407,8 +479,32 @@ class RepackListView(APIView):
             queryset = queryset.filter(direction=direction)
 
         # Meta.ordering is '-created_at', '-id' -> newest first already.
-        data = RepackSerializer(queryset, many=True)
+        repacks = list(queryset)
+        self._attach_target_lots(repacks)
+        data = RepackSerializer(repacks, many=True)
         return Response(data.data)
+
+    @staticmethod
+    def _attach_target_lots(repacks):
+        """Attach each repack's target cost layer in one query (no N+1).
+
+        The target lot is the only place the effective child selling price is
+        persisted, so the serializer reads it from here rather than issuing one
+        query per history row.
+        """
+        if not repacks:
+            return
+        layers = {
+            (layer.source_reference, layer.product_id): layer
+            for layer in CostLayer.objects.filter(
+                source_reference__in=[r.reference for r in repacks],
+                product_id__in=[r.target_product_id for r in repacks],
+            ).only('retail_price', 'source_reference', 'product_id')
+        }
+        for repack in repacks:
+            repack._target_cost_layer = layers.get(
+                (repack.reference, repack.target_product_id)
+            )
 
 
 class RepackDetailView(APIView):

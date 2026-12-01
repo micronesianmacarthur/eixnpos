@@ -11,7 +11,7 @@ stock conflict surfaces as ``IntegrityError`` and the view translates it to HTTP
 """
 
 import secrets
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import InvalidOperation, ROUND_HALF_UP, Decimal
 
 from django.db import IntegrityError, transaction
 from django.db.models import F
@@ -19,6 +19,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from products.models import Product
+from products.pricing import suggested_price_from_cost
 from .fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
 from .models import REPACK_LOCATION, Repack, StockMovement
 
@@ -42,6 +43,46 @@ class RepackError(Exception):
 #: Whole-unit quantity/direction bounds (mirrors the adjustment bounds).
 REPACK_QTY_MIN = 1
 REPACK_QTY_MAX = 1_000_000
+
+#: Largest per-unit amount a repack may carry (the ``DecimalField(12, 2)`` limit).
+REPACK_MONEY_MAX = Decimal('9999999999.99')
+CENTS = Decimal('0.01')
+
+
+def _validated_money_input(value, field, label):
+    """Normalise an optional operator-supplied per-unit amount, or ``None``.
+
+    ``None``/absent means "derive the default". Anything else must be a finite,
+    non-negative decimal with at most two fraction digits that fits the monetary
+    column. The serializer enforces the same rules up front; this is the domain
+    backstop for callers that reach the service directly, so an invalid amount
+    can never be written.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise RepackError(
+            f'{label} must be a decimal amount.',
+            code=f'invalid_{field}', field=field,
+        )
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise RepackError(
+            f'{label} must be a decimal amount.',
+            code=f'invalid_{field}', field=field,
+        )
+    if not amount.is_finite() or amount < 0 or amount > REPACK_MONEY_MAX:
+        raise RepackError(
+            f'{label} must be between 0 and {REPACK_MONEY_MAX}.',
+            code=f'invalid_{field}', field=field,
+        )
+    if amount.quantize(CENTS, rounding=ROUND_HALF_UP) != amount:
+        raise RepackError(
+            f'{label} cannot have more than 2 decimal places.',
+            code=f'invalid_{field}', field=field,
+        )
+    return amount
 
 
 def generate_reference():
@@ -99,7 +140,8 @@ def _validate_products(source, target, direction):
             )
 
 
-def perform_repack(*, source_product, target_product, source_quantity, note, user):
+def perform_repack(*, source_product, target_product, source_quantity, note, user,
+                   child_unit_cost=None, child_selling_price=None):
     """Create one repack atomically.
 
     ``source_product``/``target_product`` are validated ``Product`` instances and
@@ -107,6 +149,14 @@ def perform_repack(*, source_product, target_product, source_quantity, note, use
     serializer; this function re-checks the pair invariants against the *locked*
     rows (the source of truth at write time) so a mapping change or a rival repack
     cannot slip through even if the serializer saw a stale value.
+
+    ``child_unit_cost``/``child_selling_price`` are the optional operator
+    overrides for the *target* (child) lot's per-unit cost and shelf price.
+
+    * Omitted cost → the consumed FIFO value divided by the produced quantity.
+    * Omitted price → the margin-derived shelf price of the effective cost,
+      rounded up to the next nickel.
+    * A supplied price is stored verbatim (no nickel rounding).
 
     Returns the created :class:`Repack` (with movements accessible via
     ``source_movement``/``target_movement``).
@@ -133,6 +183,15 @@ def perform_repack(*, source_product, target_product, source_quantity, note, use
 
         direction, ratio = _resolve_pair(source, target)
         _validate_products(source, target, direction)
+
+        # Operator-supplied per-unit amounts are validated before any write, so an
+        # invalid amount can never leave a partial repack behind (R5.4).
+        child_unit_cost = _validated_money_input(
+            child_unit_cost, 'child_unit_cost', 'Child unit cost'
+        )
+        child_selling_price = _validated_money_input(
+            child_selling_price, 'child_selling_price', 'Child selling price'
+        )
 
         if ratio is None or not (REPACK_QTY_MIN <= ratio <= REPACK_QTY_MAX):
             raise RepackError(
@@ -172,6 +231,8 @@ def perform_repack(*, source_product, target_product, source_quantity, note, use
             reference = _insert_with_reference_retry(
                 source, target, direction, source_quantity, target_quantity, ratio,
                 note, user,
+                child_unit_cost=child_unit_cost,
+                child_selling_price=child_selling_price,
             )
         except FIFOError as exc:
             raise RepackError(str(exc), code='stock_changed')
@@ -185,6 +246,7 @@ def perform_repack(*, source_product, target_product, source_quantity, note, use
 
 def _insert_with_reference_retry(
     source, target, direction, source_quantity, target_quantity, ratio, note, user,
+    child_unit_cost=None, child_selling_price=None,
 ):
     """Create the two movements then the Repack row, retrying a rare reference
     collision.
@@ -210,6 +272,8 @@ def _insert_with_reference_retry(
                 _write_rows(
                     source, target, direction, source_quantity, target_quantity,
                     ratio, note, user, reference,
+                    child_unit_cost=child_unit_cost,
+                    child_selling_price=child_selling_price,
                 )
                 return reference
         except IntegrityError as exc:
@@ -241,9 +305,18 @@ def _is_reference_unique_violation(exc):
 
 def _write_rows(
     source, target, direction, source_quantity, target_quantity, ratio, note, user,
-    reference,
+    reference, child_unit_cost=None, child_selling_price=None,
 ):
-    """Write the two movements and the Repack row for one reference."""
+    """Write the two movements, the target lot and the Repack row.
+
+    The effective per-unit cost is the operator's ``child_unit_cost`` when
+    supplied, else the consumed FIFO value spread over the produced units. The
+    effective shelf price is the operator's ``child_selling_price`` when
+    supplied (verbatim), else the margin-derived price of the effective cost
+    rounded up to the next nickel. Both are persisted on the target
+    ``CostLayer`` and mirrored onto ``Product.cost``/``Product.price`` so a
+    later sale of the produced units prices and costs correctly.
+    """
     source_old = source.quantity
     target_old = target.quantity
 
@@ -255,9 +328,19 @@ def _write_rows(
     # no lot coverage falls back to the product's last known unit cost, so a
     # repack still values the output rather than failing after an upgrade.
     allocation = allocate_fifo(source, source_quantity, fallback_cost=source.cost)
-    target_unit_cost = (
+    default_unit_cost = (
         allocation.total_value / Decimal(target_quantity)
-    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    ).quantize(CENTS, rounding=ROUND_HALF_UP)
+    effective_unit_cost = (
+        default_unit_cost if child_unit_cost is None else child_unit_cost
+    )
+    # A supplied price is an operator decision and is stored verbatim; only the
+    # derived price is rounded up to the nickel.
+    effective_selling_price = (
+        suggested_price_from_cost(effective_unit_cost, target.markup_margin)
+        if child_selling_price is None
+        else child_selling_price
+    )
 
     src_move = StockMovement.objects.create(
         product=source,
@@ -275,7 +358,7 @@ def _write_rows(
         product=target,
         movement_type='repack_in',
         quantity=repack_in_delta,
-        cost=target_unit_cost,
+        cost=effective_unit_cost,
         reference=reference,
         note=f'Repack {target.sku} x{target_quantity} from {source.sku} x{source_quantity} ({ratio}/pack)',
         adjusted_by=user,
@@ -283,9 +366,18 @@ def _write_rows(
         new_on_hand=target_old + repack_in_delta,
     )
     add_lot(
-        target, target_quantity, target_unit_cost,
+        target, target_quantity, effective_unit_cost,
         reference=reference, received_at=timezone.now(),
+        retail_price=effective_selling_price,
     )
+
+    # The target product's last-known values follow the lot it just gained, so a
+    # sale of these units costs and prices them correctly instead of leaving the
+    # child at its pre-repack (often zero) price. This mirrors the receive path,
+    # which updates Product.cost/price from the batch it stored.
+    target.cost = effective_unit_cost
+    target.price = effective_selling_price
+    target.save(update_fields=['cost', 'price'])
 
     Repack.objects.create(
         reference=reference,

@@ -6,6 +6,23 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
+- **Child unit cost and selling price on repack.** A repack now values and
+  prices the units it produces. `POST /api/inventory/repack/` accepts two
+  optional per-unit amounts — `child_unit_cost` and `child_selling_price` — and
+  derives them when omitted: the cost is the consumed FIFO value divided by the
+  produced quantity (two decimals, half-up), and the price is that cost marked
+  up by the **target product's own** margin (`cost / (1 - margin/100)`) rounded
+  **up** to the next nickel (`0.05`). A supplied cost replaces the derived cost
+  (and the price follows it unless a price is also supplied); a supplied price
+  is stored verbatim, so it need not be a nickel multiple. The effective values
+  are persisted on the new target `CostLayer` (`unit_cost`, and a new nullable
+  `retail_price`), booked on the `repack_in` movement's `cost`, and mirrored
+  onto `Product.cost`/`Product.price`, so selling a repacked unit no longer
+  defaults to a zero price. Negative, non-numeric, overflowing, or
+  more-than-two-decimal amounts return a field-level 400 and write nothing.
+  Create responses and repack history echo the effective
+  `child_unit_cost`/`child_selling_price`. Applying the update adds migration
+  `inventory.0012`. See [the feature guide](docs/inventory-repack.md).
 - **FIFO inventory consumption and valuation.** Sells, damages, negative count
   corrections and repacks now consume the oldest remaining receiving lot first
   (ordered by received date, then lot id), splitting an issue across lots when

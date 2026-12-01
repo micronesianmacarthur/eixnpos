@@ -317,6 +317,14 @@ class ProductViewSet(viewsets.ModelViewSet):
                     received_at=received_at,
                     lot_number=lot_number,
                 )
+                # A typed retail price wins and is persisted verbatim (0 and
+                # values below cost included); without one the price stays
+                # derived from the received cost + the product's margin.
+                effective_price = (
+                    retail_price
+                    if retail_price is not None
+                    else price_from_cost(unit_cost, product.markup_margin)
+                )
                 movement = StockMovement.objects.create(
                     product=product,
                     movement_type='receive',
@@ -329,19 +337,13 @@ class ProductViewSet(viewsets.ModelViewSet):
                     product=product,
                     quantity=qty,
                     unit_cost=unit_cost,
+                    retail_price=effective_price,
                     received_at=received_at,
                     source_reference=receipt.reference,
                     receipt_line=line,
                 )
                 product.cost = unit_cost
-                # A typed retail price wins and is persisted verbatim (0 and
-                # values below cost included); without one the price stays
-                # derived from the received cost + the product's margin.
-                product.price = (
-                    retail_price
-                    if retail_price is not None
-                    else price_from_cost(unit_cost, product.markup_margin)
-                )
+                product.price = effective_price
                 product.save(update_fields=['cost', 'price'])
                 product.refresh_from_db(fields=['quantity'])
         except IntegrityError:

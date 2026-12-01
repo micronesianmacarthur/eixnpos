@@ -1213,15 +1213,16 @@ class RepackCreateApiTests(RepackTestBase):
         self.assertEqual(repack.target_movement.cost, child.cost)
 
     def test_cost_and_cost_layer_valuation_ac27(self):
-        # AC-27 originally pinned "repack touches no cost layers". FIFO
-        # supersedes that: product.cost columns are still never rewritten, but
-        # the split now opens a target lot worth exactly what the converted
-        # packs cost (3 x 5.00 = 15.00 over 36 units -> 0.42 each).
+        # AC-27 originally pinned "repack touches no cost layers". FIFO and the
+        # child cost/price rule supersede that: the split opens a target lot
+        # worth exactly what the converted packs cost (3 x 5.00 = 15.00 over 36
+        # units -> 0.42 each), the child product's last-known cost/price follow
+        # that lot (0.42, and 0.42 marked up 10% rounded up to 0.50) while the
+        # parent's cost is untouched.
         admin, _ = self._client('admin')
         parent, child = self._pack_pair(ratio=12, parent_on_hand=10, child_on_hand=10)
         parent.cost = Decimal('5.00'); parent.save(update_fields=['cost'])
         parent_cost = parent.cost
-        child_cost = child.cost
         layers_before = CostLayer.objects.count()
         admin.post(
             '/api/inventory/repack/',
@@ -1231,12 +1232,14 @@ class RepackCreateApiTests(RepackTestBase):
         )
         parent.refresh_from_db(); child.refresh_from_db()
         self.assertEqual(parent.cost, parent_cost)
-        self.assertEqual(child.cost, child_cost)
+        self.assertEqual(child.cost, Decimal('0.42'))
+        self.assertEqual(child.price, Decimal('0.50'))
         self.assertEqual(CostLayer.objects.count(), layers_before + 1)
         target_lot = CostLayer.objects.get(product=child)
         self.assertEqual(target_lot.quantity, 36)
         self.assertEqual(target_lot.remaining, 36)
         self.assertEqual(target_lot.unit_cost, Decimal('0.42'))
+        self.assertEqual(target_lot.retail_price, Decimal('0.50'))
 
     def test_invariant_qty_weighted_ac30(self):
         admin, _ = self._client('admin')
