@@ -26,6 +26,7 @@ from customers.services import LedgerService
 from products.models import Product
 from sales.cash import compute_cash_sales
 from sales.models import Payment, Sale, SaleLine
+from sales.receipt import ReceiptGenerator
 
 User = get_user_model()
 
@@ -297,3 +298,122 @@ class RecordedPaymentRemovalTests(TestCase):
         cash = compute_cash_sales(window)['by_tender'].get('cash', Decimal('0'))
 
         self.assertEqual(cash, Decimal('20.00'), 'only live tenders are in the drawer')
+
+    # ---------------------------------------------- stored change vs. receipt
+
+    def test_removal_renormalises_every_live_change_snapshot_and_the_receipt(self):
+        """The reviewer's probe: remove an earlier tender, then re-tender.
+
+        Both the existing live row and the new row must store change 0.00, and
+        the printed receipt must agree with the completion response — not just
+        the response, which was already recomputed from live tenders.
+        """
+        sale = self.make_sale()  # total 20.00
+        first = self.record(sale, amount='10.00')
+        second = self.record(sale, amount='15.00')
+        self.assertEqual(second.change_due, Decimal('5.00'))
+
+        self.assertEqual(self.remove(sale, first).status_code, 200)
+        # Removing the 10.00 tender leaves the remaining 15.00 covering the
+        # whole 20.00 sale once topped up: the old snapshot must drop to 0.00.
+        second.refresh_from_db()
+        self.assertEqual(second.change_due, Decimal('0.00'))
+
+        third = self.record(sale, amount='5.00')
+        third.refresh_from_db()
+        self.assertEqual(third.change_due, Decimal('0.00'))
+        self.assertEqual(second.change_due, Decimal('0.00'))
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Decimal(response.data['change_due']), Decimal('0.00'))
+
+        completed_sale = Sale.objects.get(pk=sale.id)
+        text = ReceiptGenerator().generate_receipt(completed_sale, format='text')
+        change_lines = [line for line in text.splitlines() if 'Change:' in line]
+        self.assertEqual(len(change_lines), 2, text)
+        for line in change_lines:
+            self.assertTrue(
+                line.strip().endswith('$0.00'),
+                f'stale change printed on receipt: {line!r}',
+            )
+
+    def test_remove_all_then_complete_backcompat_tender_stores_zero_change(self):
+        """The reviewer's second probe: DELETE the only tender, then complete.
+
+        `complete` records a backward-compat full cash tender; the voided row
+        must not make that tender store (or print) its own full amount as change.
+        """
+        sale = self.make_sale()  # total 20.00
+        payment = self.record(sale, amount='20.00', tendered='20.00')
+        self.assertEqual(self.remove(sale, payment).status_code, 200)
+        self.assertEqual(self.live_payments(sale).count(), 0)
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Decimal(response.data['change_due']), Decimal('0.00'))
+
+        backcompat = Payment.objects.get(
+            sale=sale, source=Payment.SOURCE_COMPLETE_FLOW, voided=False,
+        )
+        self.assertEqual(backcompat.amount, Decimal('20.00'))
+        self.assertEqual(backcompat.change_due, Decimal('0.00'))
+
+        completed_sale = Sale.objects.get(pk=sale.id)
+        text = ReceiptGenerator().generate_receipt(completed_sale, format='text')
+        change_lines = [line for line in text.splitlines() if 'Change:' in line]
+        self.assertEqual(len(change_lines), 1, text)
+        self.assertTrue(
+            change_lines[0].strip().endswith('$0.00'),
+            f'stale change printed on receipt: {change_lines[0]!r}',
+        )
+
+    # ------------------------------------------------- idempotency after removal
+
+    def test_retry_with_the_same_key_after_removal_records_a_fresh_tender(self):
+        sale = self.make_sale()  # total 20.00
+        payload = {
+            'method': 'cash', 'amount': '10.00', 'tendered': '10.00',
+            'idempotency_key': 'retry-after-removal',
+        }
+        first_response = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(first_response.status_code, 201, first_response.data)
+        original = Payment.objects.get(pk=first_response.data['id'])
+        self.assertEqual(original.idempotency_key, 'retry-after-removal')
+
+        self.assertEqual(self.remove(sale, original).status_code, 200)
+
+        # The client retries the same logical tender after the removal: this is
+        # a new tender, so it must be recorded — not replay the voided row and
+        # report success with no live payment.
+        retry = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(retry.status_code, 201, retry.data)
+        self.assertNotEqual(retry.data['id'], original.id)
+        fresh = Payment.objects.get(pk=retry.data['id'])
+        self.assertFalse(fresh.voided)
+        self.assertEqual(fresh.amount, Decimal('10.00'))
+        self.assertEqual(self.live_payments(sale).count(), 1)
+
+        original.refresh_from_db()
+        self.assertTrue(original.voided, 'the removed row stays for the audit trail')
+        self.assertNotEqual(
+            original.idempotency_key, 'retry-after-removal',
+            'the retired key must be freed for the fresh tender',
+        )
+
+        # The key now belongs to the fresh live row: another retry replays it
+        # instead of recording a second tender.
+        replay = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertEqual(replay.data['id'], fresh.id)
+        self.assertEqual(self.live_payments(sale).count(), 1)

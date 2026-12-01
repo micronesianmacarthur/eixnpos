@@ -10,7 +10,7 @@ import uuid
 
 from .models import Sale, SaleLine, Payment, ImmutableSaleError
 from .serializers import SaleSerializer, SaleLineSerializer, PaymentSerializer
-from .services import TransactionService, CartService, CartError, CartItemNotFoundError, InvalidQuantityError, SaleNotModifiableError, TransactionError, InsufficientPaymentError, InvalidPaymentMethodError, RefundValidationError, RefundConflictError, VoidConflictError, complete_sale_stock
+from .services import TransactionService, CartService, CartError, CartItemNotFoundError, InvalidQuantityError, SaleNotModifiableError, TransactionError, InsufficientPaymentError, InvalidPaymentMethodError, RefundValidationError, RefundConflictError, VoidConflictError, complete_sale_stock, recompute_change_due
 from .payments import PaymentMethod, get_processor
 from products.models import Product
 from customers.models import Customer
@@ -338,6 +338,12 @@ class SaleViewSet(viewsets.ModelViewSet):
                     transaction_id=comp.get('transaction_id'),
                     correlation_id=idempotency_key,
                 ))
+            # Derive the stored change snapshots from the live tenders: later
+            # removals rewrite them, and a split's cash component is covered by
+            # the same sale-level arithmetic as a single tender.
+            recompute_change_due(sale)
+            for row in rows:
+                row.refresh_from_db(fields=['change_due'])
             return rows
 
         # Single-method tender. Card/mobile are recorded without a gateway
@@ -359,13 +365,10 @@ class SaleViewSet(viewsets.ModelViewSet):
         if not result.success:
             raise PaymentProcessingRejected(result.error_message)
 
-        # Over-tender change is the tender excess over the outstanding sale
-        # balance this tender settles (existing POS reconciliation).
+        # Change is derived from the LIVE tenders after the row exists (see
+        # recompute_change_due below). A removed earlier payment is voided and
+        # must not make this tender look like change it will never return.
         change_due = Decimal('0')
-        if method == Payment.METHOD_CASH and tendered is not None:
-            settled = sum((p.amount for p in sale.payments.all()), Decimal('0'))
-            remaining = max(Decimal('0'), sale.total - settled)
-            change_due = max(Decimal('0'), tendered - min(tendered, remaining))
 
         if method == Payment.METHOD_INVOICE:
             sale.customer = customer
@@ -391,6 +394,11 @@ class SaleViewSet(viewsets.ModelViewSet):
             source=Payment.SOURCE_UI,
             transaction_id=result.transaction_id,
         )
+        # Rewrite every live cash tender's stored snapshot from the live set, so
+        # recording a tender after a removal (and recording a non-cash tender
+        # that changes what the cash must cover) never leaves stale change.
+        recompute_change_due(sale)
+        row.refresh_from_db(fields=['change_due'])
         return [row]
 
     @action(detail=True, methods=['post'])
@@ -414,13 +422,15 @@ class SaleViewSet(viewsets.ModelViewSet):
         if client_key is not None:
             if method == Payment.METHOD_SPLIT:
                 comps = list(
-                    Payment.objects.filter(sale=sale, correlation_id=client_key).order_by('id')
+                    Payment.objects.filter(
+                        sale=sale, correlation_id=client_key, voided=False,
+                    ).order_by('id')
                 )
                 if comps:
                     return Response(PaymentSerializer(comps, many=True).data, status=200)
             else:
                 existing = Payment.objects.filter(
-                    sale=sale, idempotency_key=client_key,
+                    sale=sale, idempotency_key=client_key, voided=False,
                 ).first()
                 if existing is not None:
                     return Response(PaymentSerializer(existing).data, status=200)
@@ -576,7 +586,9 @@ class SaleViewSet(viewsets.ModelViewSet):
                 if client_key is not None:
                     if method == Payment.METHOD_SPLIT:
                         comps = list(
-                            Payment.objects.filter(sale=sale, correlation_id=client_key)
+                            Payment.objects.filter(
+                                sale=sale, correlation_id=client_key, voided=False,
+                            )
                             .select_for_update()
                             .order_by('id')
                         )
@@ -584,10 +596,22 @@ class SaleViewSet(viewsets.ModelViewSet):
                             return Response(PaymentSerializer(comps, many=True).data, status=200)
                     else:
                         existing = Payment.objects.filter(
-                            sale=sale, idempotency_key=client_key,
+                            sale=sale, idempotency_key=client_key, voided=False,
                         ).select_for_update().first()
                         if existing is not None:
                             return Response(PaymentSerializer(existing).data, status=200)
+                        # A removed tender keeps its row (audit trail) but must not
+                        # keep the client key captive: a retry after a removal is a
+                        # NEW tender, so retire the voided row's key to free it for
+                        # the fresh row. (idempotency_key is globally unique, so
+                        # inserting the retry under the same key would otherwise
+                        # fail and replay the voided row as a false success.)
+                        retired = Payment.objects.filter(
+                            sale=sale, idempotency_key=client_key, voided=True,
+                        ).select_for_update().first()
+                        if retired is not None:
+                            retired.idempotency_key = f'voided-{retired.id}-{uuid.uuid4().hex}'
+                            retired.save(update_fields=['idempotency_key'])
 
                 created = self._record_payments(
                     sale, method, amount, tendered,
@@ -612,12 +636,16 @@ class SaleViewSet(viewsets.ModelViewSet):
             if client_key is not None:
                 if method == Payment.METHOD_SPLIT:
                     match = list(
-                        Payment.objects.filter(sale=sale, correlation_id=client_key).order_by('id')
+                        Payment.objects.filter(
+                            sale=sale, correlation_id=client_key, voided=False,
+                        ).order_by('id')
                     )
                     if match:
                         return Response(PaymentSerializer(match, many=True).data, status=200)
                 else:
-                    match = Payment.objects.filter(sale=sale, idempotency_key=client_key).first()
+                    match = Payment.objects.filter(
+                        sale=sale, idempotency_key=client_key, voided=False,
+                    ).first()
                     if match is not None:
                         return Response(PaymentSerializer(match).data, status=200)
             raise
@@ -711,25 +739,27 @@ class SaleViewSet(viewsets.ModelViewSet):
                     sale=sale,
                     idempotency_key=key,
                     source=Payment.SOURCE_COMPLETE_FLOW,
+                    voided=False,
                 ).select_for_update().first()
                 if existing is not None:
                     return True
                 if Payment.objects.filter(idempotency_key=key).exists():
                     effective_key = str(uuid.uuid4())
-                settled = sum((p.amount for p in sale.payments.all()), Decimal('0'))
-                remaining = max(Decimal('0'), sale.total - settled)
-                change_due = max(Decimal('0'), amount - min(amount, remaining))
                 Payment.objects.create(
                     sale=sale,
                     method=Payment.METHOD_CASH,
                     amount=amount,
                     tendered=amount,
-                    change_due=change_due,
+                    # The stored snapshot is re-derived from the live tenders
+                    # below: a removed (voided) tender no longer reduces what
+                    # this full tender covers, so it must not look like change.
+                    change_due=Decimal('0'),
                     manager_approved=True,
                     idempotency_key=effective_key,
                     source=Payment.SOURCE_COMPLETE_FLOW,
                     transaction_id=result.transaction_id,
                 )
+                recompute_change_due(sale)
         except IntegrityError:
             return True  # a concurrent complete already recorded this cash tender
         return True

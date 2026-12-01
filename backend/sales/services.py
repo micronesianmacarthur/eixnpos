@@ -38,6 +38,43 @@ from .payments import (
 from .receipt import ReceiptGenerator, ReceiptConfig, get_receipt_config_from_business
 
 
+def recompute_change_due(sale):
+    """Re-derive every live cash tender's stored ``change_due``.
+
+    ``Payment.change_due`` is a per-tender snapshot taken when the tender was
+    recorded. Removing an earlier payment changes what the remaining cash still
+    has to cover, so that snapshot goes stale: a receipt or cart printing the
+    stored value would show change for money the sale no longer owes. Recompute
+    the snapshots from the live tenders, using the same arithmetic as the
+    completion endpoint: cash must cover the sale total minus the live non-cash
+    tenders, and each cash row (in recording order) keeps only its excess over
+    its share of that cover.
+
+    Voided (removed) rows are ignored and never rewritten.
+
+    Returns the live payments whose ``change_due`` changed.
+    """
+    live = list(sale.payments.filter(voided=False).order_by('id'))
+    non_cash_settled = sum(
+        (payment.amount for payment in live if payment.method != Payment.METHOD_CASH),
+        Decimal('0'),
+    )
+    outstanding = max(Decimal('0'), sale.total - non_cash_settled)
+    changed = []
+    for payment in live:
+        if payment.method != Payment.METHOD_CASH:
+            continue
+        tendered = payment.tendered if payment.tendered is not None else payment.amount
+        covered = min(tendered, outstanding)
+        change_due = max(Decimal('0'), tendered - covered)
+        outstanding = max(Decimal('0'), outstanding - covered)
+        if payment.change_due != change_due:
+            payment.change_due = change_due
+            payment.save(update_fields=['change_due'])
+            changed.append(payment)
+    return changed
+
+
 class CartError(Exception):
     """Base exception for cart operations."""
     pass
@@ -1058,6 +1095,12 @@ class TransactionService:
                     reference=f'void:payment:{payment.id}',
                     notes='Payment removed: reverse invoice receivable',
                 )
+
+            # Removing a tender changes what the remaining cash still covers, so
+            # every live cash row's stored snapshot must be re-derived; otherwise
+            # the cart and the receipt keep printing change the sale no longer
+            # owes.
+            recompute_change_due(sale)
 
         return payment
 

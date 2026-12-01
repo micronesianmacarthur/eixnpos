@@ -17,8 +17,11 @@ Changes are listed under `Unreleased` until a release is cut.
   receivable is reversed through the ledger, and the reversal is refused (400)
   when it would drive the customer's balance negative. Removed tenders no longer
   count toward completion coverage, the shift cash figure, payment-method
-  summaries or the receipt, and change due is derived from the live tenders so
-  it cannot go stale after a removal.
+  summaries or the receipt, and every live cash tender's stored change due is
+  re-derived from the live tenders when a payment is recorded or removed, so
+  neither the receipt nor the cart can print a stale change after a removal. A
+  retried tender whose row was removed records a fresh payment instead of
+  replaying the voided row.
 - **Child unit cost and selling price on repack.** A repack now values and
   prices the units it produces. `POST /api/inventory/repack/` accepts two
   optional per-unit amounts — `child_unit_cost` and `child_selling_price` — and
