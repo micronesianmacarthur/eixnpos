@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
 
 import { ApiError, apiFetch } from '../../src/api'
-import SalesManagerPage, { type Sale } from '../../src/SalesManagerPage'
+import SalesManagerPage, { type Payment, type Sale } from '../../src/SalesManagerPage'
 
 vi.mock('../../src/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/api')>()
@@ -785,5 +785,61 @@ describe('SalesManagerPage — drawer tabs (AC-07)', () => {
     expect(within(drawer).getByText('Widget')).toBeInTheDocument()
     // The receipt's own sale-number metadata row.
     expect(within(drawer).getByText('Sale #')).toBeInTheDocument()
+  })
+})
+
+describe('SalesManagerPage — removed payment audit (Payment.voided_by)', () => {
+  function removedPayment(overrides: Partial<Payment> = {}): Payment {
+    return {
+      id: 31,
+      method: 'cash',
+      amount: '50.00',
+      tendered: '60.00',
+      change_due: '0.00',
+      manager_approved: false,
+      voided: true,
+      voided_at: '2026-01-01T10:02:00Z',
+      voided_by: 7,
+      voided_by_username: 'maya',
+      created_at: '2026-01-01T10:00:00Z',
+      ...overrides,
+    }
+  }
+
+  async function openPaymentsTab(seed: Sale) {
+    const user = userEvent.setup()
+    renderPage([seed])
+    await user.click(screen.getByRole('button', { name: `View details for sale ${seed.number}` }))
+    const drawer = screen.getByTestId('sale-drawer')
+    await user.click(within(drawer).getByRole('tab', { name: 'Payments' }))
+    return drawer
+  }
+
+  it('shows the operator and time on a removed tender', async () => {
+    const drawer = await openPaymentsTab(
+      sale({ id: 3, number: 1003, status: 'open', payments: [removedPayment()] }),
+    )
+
+    expect(within(drawer).getByText('Removed')).toBeInTheDocument()
+    expect(within(drawer).getByText(/by @maya/)).toBeInTheDocument()
+    // The void timestamp is rendered relative to the page's business timezone.
+    expect(within(drawer).getByText(/by @maya ·/)).toBeInTheDocument()
+  })
+
+  it('falls back to the operator id, then says when it was not recorded', async () => {
+    const drawer = await openPaymentsTab(
+      sale({
+        id: 4,
+        number: 1004,
+        status: 'open',
+        payments: [
+          removedPayment({ id: 41, voided_by_username: null }),
+          removedPayment({ id: 42, voided_by: null, voided_by_username: null, voided_at: null }),
+        ],
+      }),
+    )
+
+    expect(within(drawer).getByText(/by operator #7/)).toBeInTheDocument()
+    expect(within(drawer).getByText('operator not recorded')).toBeInTheDocument()
   })
 })

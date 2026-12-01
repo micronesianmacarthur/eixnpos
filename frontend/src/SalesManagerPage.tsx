@@ -43,6 +43,12 @@ export interface Payment {
   tendered: string | null;
   change_due: string;
   manager_approved: boolean;
+  // Audit trail for a removed tender. Optional so fixtures/older payloads
+  // without the fields still type-check; the API always sends them.
+  voided?: boolean;
+  voided_at?: string | null;
+  voided_by?: number | null;
+  voided_by_username?: string | null;
   created_at: string;
 }
 
@@ -743,6 +749,21 @@ function SaleDrawer({
                     )}
                     {payment.manager_approved && (
                       <span className="mm-badge mm-badge--info">Manager approved</span>
+                    )}
+                    {payment.voided && (
+                      <>
+                        <span className="mm-badge mm-badge--danger">Removed</span>
+                        <span className="mm-muted">
+                          {payment.voided_by_username
+                            ? `by @${payment.voided_by_username}`
+                            : payment.voided_by != null
+                              ? `by operator #${payment.voided_by}`
+                              : 'operator not recorded'}
+                          {payment.voided_at
+                            ? ` · ${relativeTime(payment.voided_at, businessTimezone)}`
+                            : ''}
+                        </span>
+                      </>
                     )}
                   </li>
                 ))}
