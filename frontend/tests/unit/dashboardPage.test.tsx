@@ -246,6 +246,13 @@ describe('DashboardPage — empty / zero state', () => {
     expect(invoice).toHaveTextContent('0')
     expect(invoice).not.toHaveTextContent('·')
     expect(await screen.findByText('No open shift')).toBeInTheDocument()
+    // ...and the card offers the way out of that state: the Start shift CTA
+    // enters the Sales guard's starting-cash flow.
+    expect(screen.getByRole('link', { name: 'Start shift' })).toHaveAttribute(
+      'href',
+      '/sales',
+    )
+    expect(screen.queryByRole('link', { name: 'Close & reconcile' })).not.toBeInTheDocument()
   })
 
   it('renders one row per open register when multiple shifts are open', async () => {

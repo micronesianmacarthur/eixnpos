@@ -6,28 +6,47 @@ import {
   formatDateTime,
   formatMoney,
 } from './dashboardFormat';
+import { deriveSessionCardState, hasOpenShift } from './sessionState';
 import './DashboardPage.css';
 
 /**
  * Current open shift(s) card.
  *
- * Shows the open shift(s) for the business day — one card per open register
- * (opened when + by whom), or a compact "No open shift" state when none is
- * open. The card renders three states: zero sessions, a single session (the
- * historical single-card layout), and multiple sessions (a list/accordion).
+ * Shows the open shift(s) — today's, or shifts left open on an earlier day —
+ * with a "Close & reconcile" link per closable shift, or the "No open shift"
+ * state with a "Start shift" call-to-action.
+ *
+ * The status label and the call-to-action are chosen from ONE derived state
+ * (`deriveSessionCardState`, see `sessionState.ts`), so the card can never say
+ * "No open shift" while offering to close a shift. An unclosed shift is open
+ * whichever business day it started: that is the same rule the Sales guard and
+ * the Close screen apply through `/api/sessions/current/`.
+ *
  * The dashboard is available to every authenticated role: managers and admins
  * see shifts on all registers, while cashiers see only registers they may
  * operate (`IsDashboardReader` requires only authentication).
  *
- * Sessions are closed MANUALLY only. A shift left open at midnight stays open
- * on the business day it started, so the card also lists `previous_day_sessions`
- * with a "Close & reconcile" link into the close flow. Without that list the
- * card would claim "No open shift" while yesterday's drawer is still open.
+ * Sessions are closed MANUALLY only, so a shift left open at midnight is
+ * listed here (never auto-closed, never silently hidden) until someone closes
+ * it.
  *
- * Today's rows only offer the close link when the server says `can_close`
- * (the register-access rule the close endpoint enforces); a shift the caller
- * may not operate is still listed, but read-only.
+ * Rows only offer the close link when the server says `can_close` (the
+ * register-access rule the close endpoint enforces); a shift the caller may
+ * not operate is still listed, but read-only.
  */
+
+/** One reminder for the whole card — shifts never close on their own. */
+const MANUAL_CLOSE_REMINDER =
+  'Shifts stay open — even overnight — until a cashier, manager, or admin ' +
+  'closes and reconciles them; they never close automatically at midnight.';
+
+/** Main label for earlier-day shifts, singular/plural. */
+function carryoverLabel(count: number): string {
+  return count === 1
+    ? 'Open shift from an earlier day'
+    : `${count} open shifts from earlier days`;
+}
+
 function singleSessionRow(session: DashboardOpenSession, businessTimezone?: string | null) {
   const openedLabel = formatDateTime(
     session.opened_at_local,
@@ -52,7 +71,7 @@ function singleSessionRow(session: DashboardOpenSession, businessTimezone?: stri
             : ''}
         </p>
       </div>
-      {session.can_close && (
+      {session.can_close !== false && (
         <a
           className="mm-btn mm-btn--sm dashboard-session-close"
           href={`/close?session=${session.session_id}`}
@@ -85,12 +104,14 @@ function previousDaySessionRow(
             : ''}
         </span>
       </div>
-      <a
-        className="mm-btn mm-btn--sm dashboard-session-close-link"
-        href={`/close?session=${session.session_id}`}
-      >
-        Close &amp; reconcile
-      </a>
+      {session.can_close !== false && (
+        <a
+          className="mm-btn mm-btn--sm dashboard-session-close-link"
+          href={`/close?session=${session.session_id}`}
+        >
+          Close &amp; reconcile
+        </a>
+      )}
     </li>
   );
 }
@@ -109,10 +130,15 @@ export function SessionSummaryCard({
   /** IANA zone name used to format the "open since" wall clock (S2). */
   businessTimezone?: string | null;
 }) {
-  if (error && !session) {
+  const state = deriveSessionCardState({ session, loading, error });
+  const today = session?.business_day ?? '';
+
+  if (state.kind === 'error') {
     return (
       <section className="mm-card dashboard-session" role="alert">
-        <p className="dashboard-session-error">Could not load the current session.</p>
+        <p className="dashboard-session-error">
+          Could not load the current session.
+        </p>
         <button type="button" className="mm-btn mm-btn--sm" onClick={onRetry}>
           Retry
         </button>
@@ -120,7 +146,7 @@ export function SessionSummaryCard({
     );
   }
 
-  if (loading) {
+  if (state.kind === 'loading') {
     return (
       <section className="mm-card dashboard-session" aria-busy="true">
         <div className="dashboard-session-header">
@@ -135,19 +161,59 @@ export function SessionSummaryCard({
     );
   }
 
-  const sessions = session?.sessions ?? [];
-  const previousDaySessions = session?.previous_day_sessions ?? [];
-  const today = session?.business_day ?? '';
-  const hasOpen = !!session?.open && sessions.length > 0;
+  const previousDaySessions =
+    state.kind === 'no-session' ? [] : state.previousDaySessions;
 
   return (
     <section
       className="mm-card dashboard-session"
-      aria-label={hasOpen ? 'Open shifts' : 'Register sessions'}
+      data-session-state={state.kind}
+      aria-label={hasOpenShift(state) ? 'Open shifts' : 'Register sessions'}
     >
-      {hasOpen ? (
-        sessions.length === 1 ? (
-          singleSessionRow(sessions[0], businessTimezone)
+      {state.kind === 'no-session' && (
+        <div className="dashboard-session-header">
+          <span className="mm-icon-tile">
+            <Icon name="close" size={22} />
+          </span>
+          <div className="dashboard-session-title-wrapper">
+            <h2 className="dashboard-session-title">No open shift</h2>
+            <p className="mm-muted dashboard-session-subtitle">
+              Open a register to start selling.
+            </p>
+          </div>
+          {/*
+            The starting-cash flow belongs to the session guard: /sales renders
+            RequireOpenSession, which opens the "Start your shift" dialog when
+            no shift is open and POSTs it on submit. Linking there reuses that
+            one flow instead of growing a second modal with its own validation.
+          */}
+          <a className="mm-btn mm-btn--sm dashboard-session-start" href="/sales">
+            Start shift
+          </a>
+        </div>
+      )}
+
+      {state.kind === 'carryover-only' && (
+        <div className="dashboard-session-header">
+          <span className="mm-icon-tile">
+            <Icon name="close" size={22} />
+          </span>
+          <div className="dashboard-session-title-wrapper">
+            <h2 className="dashboard-session-title">
+              {carryoverLabel(state.previousDaySessions.length)}
+            </h2>
+            <p className="mm-muted dashboard-session-subtitle">
+              {state.previousDaySessions.length === 1
+                ? 'Close and reconcile it below.'
+                : 'Close and reconcile them below.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {state.kind === 'open-current' &&
+        (state.sessions.length === 1 ? (
+          singleSessionRow(state.sessions[0], businessTimezone)
         ) : (
           <>
             <div className="dashboard-session-header">
@@ -156,49 +222,32 @@ export function SessionSummaryCard({
               </span>
               <div className="dashboard-session-title-wrapper">
                 <h2 className="dashboard-session-title">
-                  {sessions.length} open shifts
+                  {state.sessions.length} open shifts
                 </h2>
                 <p className="mm-muted dashboard-session-subtitle">
-                  Across {sessions.length} registers
+                  Across {state.sessions.length} registers
                 </p>
               </div>
             </div>
             <ul className="dashboard-session-list">
-              {sessions.map((s) => (
+              {state.sessions.map((s) => (
                 <li key={s.session_id} className="dashboard-session-list-item">
                   {singleSessionRow(s, businessTimezone)}
                 </li>
               ))}
             </ul>
           </>
-        )
-      ) : (
-        <div className="dashboard-session-header">
-          <span className="mm-icon-tile">
-            <Icon name="close" size={22} />
-          </span>
-          <div className="dashboard-session-title-wrapper">
-            <h2 className="dashboard-session-title">No open shift</h2>
-            <p className="mm-muted dashboard-session-subtitle">
-              {previousDaySessions.length > 0
-                ? "Today's register is closed, but an earlier shift is still open. Close and reconcile it below."
-                : 'Open a register to start selling.'}
-            </p>
-          </div>
-        </div>
-      )}
+        ))}
 
       {previousDaySessions.length > 0 && (
         <div className="dashboard-session-stale">
-          <h3 className="dashboard-session-stale-title">
-            {previousDaySessions.length === 1
-              ? 'Unclosed shift from an earlier day'
-              : `${previousDaySessions.length} unclosed shifts from earlier days`}
-          </h3>
-          <p className="dashboard-session-stale-help">
-            Shifts stay open until a cashier, manager, or admin closes and
-            reconciles them — they never close automatically at midnight.
-          </p>
+          {/* In the carryover-only state the card's main label already names
+              these shifts, so only the mixed state needs a list heading. */}
+          {state.kind === 'open-current' && (
+            <h3 className="dashboard-session-stale-title">
+              {carryoverLabel(previousDaySessions.length)}
+            </h3>
+          )}
           <ul className="dashboard-session-stale-list">
             {previousDaySessions.map((s) =>
               previousDaySessionRow(s, today, businessTimezone),
@@ -207,11 +256,8 @@ export function SessionSummaryCard({
         </div>
       )}
 
-      {hasOpen && (
-        <p className="dashboard-session-hint">
-          Close and reconcile the drawer when the shift ends. A shift stays open
-          — even overnight — until someone closes it manually.
-        </p>
+      {hasOpenShift(state) && (
+        <p className="dashboard-session-hint">{MANUAL_CLOSE_REMINDER}</p>
       )}
     </section>
   );

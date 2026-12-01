@@ -135,11 +135,17 @@ export default function DashboardPage() {
 
       {/* Empty-sales banner (contract §8.7 / S9): only when the payload
           actually loaded AND there are zero completed sales today — never
-          shown for a load failure (that's the error row above). */}
+          shown for a load failure (that's the error row above). It points at
+          the Session card rather than telling the user to "start a sale":
+          selling needs an open shift, and the card above says whether one is
+          open (with the Start shift / Close & reconcile action). */}
       {!loading && today && today.sales_count === 0 && (
         <section className="dashboard-empty-sales mm-alert mm-alert--info" role="status">
           <Icon name="sparkles" size={18} />
-          <span>No completed sales today — start a sale or check open shifts.</span>
+          <span>
+            No completed sales today — the Session card shows whether a shift
+            is open.
+          </span>
         </section>
       )}
 

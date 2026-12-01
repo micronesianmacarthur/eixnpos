@@ -59,7 +59,9 @@ const OVERVIEW = {
     open_count_today: 0,
   },
   session: {
-    open: false,
+    // An unclosed earlier-day shift makes `open` true (the same truth
+    // /api/sessions/current/ gives the Sales and Close screens).
+    open: true,
     count: 0,
     business_day: TODAY,
     sessions: [],
@@ -159,9 +161,29 @@ interface Monitor {
 /** Install API mocks. `currentOpen` controls GET /api/sessions/current/. */
 async function installMocks(
   page: Page,
-  options: { currentOpen?: boolean; detailStatus?: 'open' | 'closed' } = {},
+  options: {
+    currentOpen?: boolean;
+    detailStatus?: 'open' | 'closed';
+    /** false = the dashboard's session payload has no shift (today or earlier). */
+    carryover?: boolean;
+  } = {},
 ): Promise<Monitor> {
   const monitor: Monitor = { requests: [] };
+  const overview =
+    options.carryover === false
+      ? {
+          ...OVERVIEW,
+          session: {
+            open: false,
+            count: 0,
+            business_day: TODAY,
+            sessions: [],
+            session: { open: false },
+            previous_day_sessions: [],
+            previous_day_count: 0,
+          },
+        }
+      : OVERVIEW;
 
   await page.route('**/*', async (route: Route) => {
     const request = route.request();
@@ -201,7 +223,7 @@ async function installMocks(
       return;
     }
     if (path === '/api/dashboard/') {
-      await route.fulfill(json(OVERVIEW));
+      await route.fulfill(json(overview));
       return;
     }
     if (path === '/api/dashboard/inventory/low-stock/') {
@@ -275,7 +297,10 @@ test('dashboard warns about an unclosed previous-day shift and links into close'
   await page.goto('/');
   await page.waitForLoadState('networkidle');
 
-  await expect(page.getByText('Unclosed shift from an earlier day')).toBeVisible();
+  await expect(page.getByText('Open shift from an earlier day')).toBeVisible();
+  // Regression: the card must never claim there is no open shift while it
+  // offers to close one (the reported T20 contradiction).
+  await expect(page.getByText('No open shift')).toHaveCount(0);
   await expect(
     page.getByText(/they never close automatically at midnight/),
   ).toBeVisible();
@@ -292,6 +317,25 @@ test('dashboard warns about an unclosed previous-day shift and links into close'
   // though today's register has no open session.
   await expect(page.getByRole('heading', { name: 'Start your shift' })).toHaveCount(0);
   await expect(page.getByText(/This shift belongs to business day 2026-11-23/)).toBeVisible();
+});
+
+test('dashboard with no shift offers Start shift, which opens the guard flow', async ({
+  page,
+}) => {
+  await installMocks(page, { currentOpen: false, carryover: false });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+
+  // Empty state: the label and the CTA agree — start a shift, nothing to close.
+  await expect(page.getByText('No open shift')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Close & reconcile' })).toHaveCount(0);
+
+  // The CTA enters the same starting-cash flow the Sales guard owns.
+  await page.getByRole('link', { name: 'Start shift' }).click();
+  await expect(page).toHaveURL(/\/sales$/);
+  await expect(
+    page.getByRole('dialog').getByRole('heading', { name: 'Start your shift' }),
+  ).toBeVisible();
 });
 
 test('closes the previous-day shift from the explicit session link', async ({ page }) => {
