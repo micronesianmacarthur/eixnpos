@@ -11,10 +11,11 @@ Policy for legacy negative limits: the pre-change model, serializer and admin
 placed no non-negative validation on ``credit_limit``, so a negative stored
 value is legal legacy data. The forward migration deliberately clamps those
 rows to ``0`` before the non-negative CHECK constraint is added, instead of
-aborting the deployment. ``0`` is the safe equivalent of "no ceiling": the row
-stays flag-off (it never had a usable positive ceiling) and can be corrected by
-an admin afterwards. Reversal restores ``credit_limit`` with the clamped value;
-the original negative number is intentionally not recoverable.
+aborting the deployment. ``0`` is the safe equivalent of "no on-account
+credit": the row stays flag-off (a negative ceiling never granted usable
+credit) and can be corrected by an admin afterwards. Reversal restores
+``credit_limit`` with the clamped value; the original negative number is
+intentionally not recoverable.
 """
 
 from decimal import Decimal
