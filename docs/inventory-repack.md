@@ -130,8 +130,13 @@ disabled for non-stock products). Every role sees it. Clicking it opens the
 2. Enter a whole-number **Source quantity**. The dialog previews the quantity
    that will be produced and the resulting on-hand for both products, and
    blocks submission if the quantity is invalid.
-3. Add an optional **Note** and click **Confirm repack**.
-4. On success the page shows the repack reference (such as `RP-4F2A9C31B7E0`),
+3. Check the **Child unit cost** and **Child selling price**. Both are prefilled
+   from the source product's recorded unit cost, the units-per-pack ratio and the
+   target product's own margin (the price is rounded up to the nearest 5¢), and
+   both stay editable: type an override, or clear a field to have the server
+   derive it. **Restore suggested values** puts the prefills back.
+4. Add an optional **Note** and click **Confirm repack**.
+5. On success the page shows the repack reference (such as `RP-4F2A9C31B7E0`),
    refreshes the product's stock, and adds the conversion to the **Repack
    history** card. For managers and admins, the product detail movement table
    shows the two ledger rows as **Repack out** and **Repack in** with the shared
