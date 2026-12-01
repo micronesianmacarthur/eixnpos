@@ -1046,8 +1046,9 @@ class TransactionService:
 
         Args:
             payment_id: The Payment row to neutralise; must belong to this sale.
-            by: The operator removing the payment (recorded on the ledger
-                reversal; defaults to the sale's cashier).
+            by: The operator removing the payment (recorded on the Payment row
+                as ``voided_by`` and on any ledger reversal; defaults to the
+                sale's cashier).
 
         Returns:
             The neutralised Payment.
@@ -1085,7 +1086,8 @@ class TransactionService:
 
             payment.voided = True
             payment.voided_at = timezone.now()
-            payment.save(update_fields=['voided', 'voided_at'])
+            payment.voided_by = by or sale.cashier
+            payment.save(update_fields=['voided', 'voided_at', 'voided_by'])
 
             if payment.method == Payment.METHOD_INVOICE and sale.customer_id:
                 LedgerService.append(

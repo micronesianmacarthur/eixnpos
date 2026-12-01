@@ -22,6 +22,15 @@ Changes are listed under `Unreleased` until a release is cut.
   neither the receipt nor the cart can print a stale change after a removal. A
   retried tender whose row was removed records a fresh payment instead of
   replaying the voided row.
+- **Removing a payment records who removed it.** `Payment` gains a nullable
+  `voided_by` audit ForeignKey (migration `sales.0016_payment_voided_by`),
+  written by `void_payment` from the authenticated user — defaulting to the
+  sale's cashier for service/shell callers — in the same atomic update as
+  `voided`/`voided_at`. The sales API now returns `voided_by` and
+  `voided_by_username`, the sales-manager Payments drawer shows
+  `Removed by @<user> · <when>`, and the Django admin lists the operator.
+  Payments voided before the column shipped keep `NULL`; receipts and cash-up
+  still exclude removed tenders entirely, so no operator is printed there.
 - **Child unit cost and selling price on repack.** A repack now values and
   prices the units it produces. `POST /api/inventory/repack/` accepts two
   optional per-unit amounts — `child_unit_cost` and `child_selling_price` — and

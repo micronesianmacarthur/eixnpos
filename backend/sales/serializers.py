@@ -14,9 +14,16 @@ class SaleLineSerializer(serializers.ModelSerializer):
 
 
 class PaymentSerializer(serializers.ModelSerializer):
+    voided_by_username = serializers.SerializerMethodField()
+
     class Meta:
         model = Payment
-        fields = ['id', 'method', 'amount', 'tendered', 'change_due', 'manager_approved', 'policy_authorized', 'voided', 'voided_at', 'created_at']
+        fields = ['id', 'method', 'amount', 'tendered', 'change_due', 'manager_approved', 'policy_authorized', 'voided', 'voided_at', 'voided_by', 'voided_by_username', 'created_at']
+        # Audit fields are written by the service layer, never by a client.
+        read_only_fields = ['voided', 'voided_at', 'voided_by']
+
+    def get_voided_by_username(self, obj):
+        return obj.voided_by.username if obj.voided_by_id else None
 
 
 class SaleSerializer(serializers.ModelSerializer):
