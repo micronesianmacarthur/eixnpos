@@ -14,6 +14,7 @@ import {
   onAccountLimitFromSettings,
 } from './customerSettings';
 import { formatDateTime } from './datetime';
+import { hasAdminRole, hasManagerRole } from './roles';
 import './CustomersPage.css';
 
 interface Customer {
@@ -96,6 +97,12 @@ function normalizeList(
 
 function CustomersPage() {
   const { me } = useAuth();
+  // Mirrors the backend permission gates (customers/views.py): creating and
+  // updating a customer — including the Allow On Account Charge toggle and On
+  // Account Limit — is manager-tier, while deleting stays admin-tier. The
+  // server remains authoritative; these flags only decide what the UI shows.
+  const canManageCustomers = hasManagerRole(me?.user.role);
+  const canDeleteCustomers = hasAdminRole(me?.user.role);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(true);
@@ -567,9 +574,11 @@ function CustomersPage() {
             file
           </p>
         </div>
-        <button type="button" className="mm-btn mm-btn--primary" onClick={openCreate}>
-          + New customer
-        </button>
+        {canManageCustomers && (
+          <button type="button" className="mm-btn mm-btn--primary" onClick={openCreate}>
+            + New customer
+          </button>
+        )}
       </header>
 
       <div className="customers-layout">
@@ -597,7 +606,9 @@ function CustomersPage() {
             {!listLoading && !listError && filteredCustomers.length === 0 && (
               <p className="customer-list-message">
                 {customers.length === 0
-                  ? 'No customers yet. Create the first one.'
+                  ? canManageCustomers
+                    ? 'No customers yet. Create the first one.'
+                    : 'No customers yet.'
                   : 'No customers match your search.'}
               </p>
             )}
@@ -644,23 +655,29 @@ function CustomersPage() {
                     {selected.phone || 'No phone number'}
                   </p>
                 </div>
-                <div className="customer-detail-buttons">
-                  <button
-                    type="button"
-                    className="mm-btn mm-btn--ghost"
-                    onClick={() => openEdit(selected)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="mm-btn mm-btn--danger"
-                    onClick={() => void handleDelete(selected)}
-                    disabled={deleting}
-                  >
-                    {deleting ? 'Deleting...' : 'Delete'}
-                  </button>
-                </div>
+                {(canManageCustomers || canDeleteCustomers) && (
+                  <div className="customer-detail-buttons">
+                    {canManageCustomers && (
+                      <button
+                        type="button"
+                        className="mm-btn mm-btn--ghost"
+                        onClick={() => openEdit(selected)}
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {canDeleteCustomers && (
+                      <button
+                        type="button"
+                        className="mm-btn mm-btn--danger"
+                        onClick={() => void handleDelete(selected)}
+                        disabled={deleting}
+                      >
+                        {deleting ? 'Deleting...' : 'Delete'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </header>
 
               <div className="customer-stats">
@@ -888,6 +905,7 @@ function CustomersPage() {
                     onChange={(event) =>
                       handleOnAccountToggle(event.target.checked)
                     }
+                    disabled={!canManageCustomers}
                     aria-describedby="customer-on-account-toggle-hint"
                   />
                   <span className="mm-label">Allow On Account Charge</span>
@@ -911,6 +929,7 @@ function CustomersPage() {
                     }))
                   }
                   disabled={
+                    !canManageCustomers ||
                     !form.allow_on_account_charge ||
                     (formMode === 'create' && defaultLimitStatus === 'loading')
                   }
