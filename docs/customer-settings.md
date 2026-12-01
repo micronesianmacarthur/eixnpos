@@ -2,9 +2,8 @@
 
 The **On Account Limit** is one store-wide money amount. A manager or admin sets
 it once in **Settings → Customers**; it is the default that pre-fills the
-per-customer **On Account Limit** field (the customer's `credit_limit`) on the
-**New Customer** form, so a new on-account customer starts from the store policy
-instead of an ad-hoc number.
+per-customer **On Account Limit** field on the **New Customer** form, so a new
+on-account customer starts from the store policy instead of an ad-hoc number.
 
 > **Integration status.** The Settings tab and the client-side rules shipped
 > first and call the agreed endpoint `GET/PATCH /api/settings/customers/`. The
@@ -71,13 +70,15 @@ unknown saved limit must not be silently overwritten by a save.
 ## What the value is used for
 
 It is a **default, not a constraint**. It pre-fills the On Account Limit field
-when a customer is created; that field is the customer's own `credit_limit`, so:
+when a customer is created; that field belongs to the customer record
+(`credit_limit` in the current model — `on_account_limit` after T19's change
+set), so:
 
 - the value is copied into the new customer at create time and never re-read
   afterwards — changing the Settings value does not touch existing customers;
 - the user may override it for that customer before saving;
-- credit enforcement at invoicing still reads each customer's own
-  `credit_limit`, unchanged by this setting.
+- credit enforcement at invoicing still reads each customer's own limit,
+  unchanged by this setting.
 
 ## Troubleshooting
 
