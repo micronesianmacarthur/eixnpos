@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -22,6 +23,36 @@ class Customer(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        """Enforce the coupled on-account rule outside the API serializer.
+
+        Mirrors ``CustomerSerializer.validate`` for every write path that runs
+        model validation (notably the Django admin form): a customer with
+        charging disabled stores no ceiling, and a ceiling is never negative.
+        """
+        super().clean()
+        if not self.allow_on_account_charge:
+            self.on_account_limit = Decimal('0')
+            return
+        if self.on_account_limit is None:
+            raise ValidationError({
+                'on_account_limit': (
+                    'On account limit is required when on-account charging is allowed.'
+                ),
+            })
+        if self.on_account_limit < Decimal('0'):
+            raise ValidationError({
+                'on_account_limit': 'On account limit cannot be negative.',
+            })
+
+    def save(self, *args, **kwargs):
+        # ``clean()`` only runs when a caller asks for validation (admin forms,
+        # ``full_clean``). Normalise here too so a direct ORM save cannot
+        # persist a limit while charging is disabled either.
+        if not self.allow_on_account_charge:
+            self.on_account_limit = Decimal('0')
+        super().save(*args, **kwargs)
 
     class Meta:
         constraints = [

@@ -55,3 +55,26 @@ class OnAccountControlsMigrationTests(TransactionTestCase):
 
         self.assertEqual(rows['zero'].on_account_limit, Decimal('0.00'))
         self.assertFalse(rows['zero'].allow_on_account_charge)
+
+    def test_legacy_negative_limit_is_clamped_to_zero_and_migration_reverses(self):
+        """A negative ``credit_limit`` was legal before this change.
+
+        The forward migration must not abort on such a row (the non-negative
+        CHECK constraint is added after the data step). The documented policy
+        is to clamp the stored value to 0 and leave the customer flag-off.
+        """
+        self.Customer.objects.create(name='legacy-negative', credit_limit=Decimal('-5.00'))
+
+        Customer = self._migrate_forward()
+        row = Customer.objects.get(name='legacy-negative')
+        self.assertEqual(row.on_account_limit, Decimal('0.00'))
+        self.assertFalse(row.allow_on_account_charge)
+
+        # Reversal runs the rename/constraint teardown without error and keeps
+        # the clamped value (the original negative is not resurrected).
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.migrate_from)
+        old_apps = executor.loader.project_state(self.migrate_from).apps
+        OldCustomer = old_apps.get_model('customers', 'Customer')
+        reverted = OldCustomer.objects.get(name='legacy-negative')
+        self.assertEqual(reverted.credit_limit, Decimal('0.00'))

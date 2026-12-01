@@ -6,6 +6,15 @@ Existing customers whose limit was positive are marked as allowed, because a
 positive ceiling is exactly what made them invoiceable before; customers with a
 zero limit were already unable to accrue credit, so they migrate to the flag
 off with the equivalent zero limit.
+
+Policy for legacy negative limits: the pre-change model, serializer and admin
+placed no non-negative validation on ``credit_limit``, so a negative stored
+value is legal legacy data. The forward migration deliberately clamps those
+rows to ``0`` before the non-negative CHECK constraint is added, instead of
+aborting the deployment. ``0`` is the safe equivalent of "no ceiling": the row
+stays flag-off (it never had a usable positive ceiling) and can be corrected by
+an admin afterwards. Reversal restores ``credit_limit`` with the clamped value;
+the original negative number is intentionally not recoverable.
 """
 
 from decimal import Decimal
@@ -15,6 +24,12 @@ from django.db import migrations, models
 
 def backfill_allow_on_account_charge(apps, schema_editor):
     Customer = apps.get_model('customers', 'Customer')
+    # Legacy negatives predate validation, so they are legal stored data. Clamp
+    # them to 0 before the CHECK constraint below runs, otherwise the AddConstraint
+    # operation would abort the whole migration on an existing production row.
+    Customer.objects.filter(on_account_limit__lt=Decimal('0')).update(
+        on_account_limit=Decimal('0')
+    )
     Customer.objects.filter(on_account_limit__gt=Decimal('0')).update(
         allow_on_account_charge=True
     )
