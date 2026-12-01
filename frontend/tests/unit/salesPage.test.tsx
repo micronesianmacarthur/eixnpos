@@ -597,7 +597,7 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     setPaymentBodies: Array<Record<string, unknown>>
   }
 
-  const CUSTOMER = { id: 9, name: 'Alice', balance: '0.00', credit_limit: '100.00' }
+  const CUSTOMER = { id: 9, name: 'Alice', balance: '0.00', on_account_limit: '100.00' }
 
   /** A sale with one paid product line, ready to be tendered. */
   function invoiceableSale(lines = [
@@ -697,7 +697,7 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     expect('manager_password' in body).toBe(false)
   })
 
-  it('surfaces an actionable message on a credit-limit 400 and re-enables the invoice button', async () => {
+  it('surfaces an actionable message on an on-account limit 400 and re-enables the invoice button', async () => {
     currentRole.value = 'cashier'
     const sale = invoiceableSale()
     routeFetch({
@@ -733,7 +733,7 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/credit limit/i)
       expect(screen.getByRole('alert')).toHaveTextContent(
-        /An admin must raise this customer's credit limit/i,
+        /An admin must raise this customer's on-account limit/i,
       )
     })
     // No dead-end: the invoice button is usable again and the cart survives.

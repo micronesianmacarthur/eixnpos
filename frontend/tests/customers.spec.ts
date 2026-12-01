@@ -22,8 +22,8 @@ const AUTH_ME = {
 };
 
 const CUSTOMERS = [
-  { id: 1, name: 'Alice', phone: '555-0100', balance: '10.00', credit_limit: '100.00', notes: '', created_at: '2026-01-01T10:00:00Z', updated_at: '2026-01-01T10:00:00Z' },
-  { id: 2, name: 'Bob', phone: '555-0101', balance: '0.00', credit_limit: '50.00', notes: '', created_at: '2026-01-01T10:00:00Z', updated_at: '2026-01-01T10:00:00Z' },
+  { id: 1, name: 'Alice', phone: '555-0100', balance: '10.00', allow_on_account_charge: true, on_account_limit: '100.00', notes: '', created_at: '2026-01-01T10:00:00Z', updated_at: '2026-01-01T10:00:00Z' },
+  { id: 2, name: 'Bob', phone: '555-0101', balance: '0.00', allow_on_account_charge: false, on_account_limit: '0.00', notes: '', created_at: '2026-01-01T10:00:00Z', updated_at: '2026-01-01T10:00:00Z' },
 ];
 
 const TRANSACTIONS = {
