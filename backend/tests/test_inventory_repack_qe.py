@@ -556,17 +556,20 @@ class RepackLedgerTests(RepackQEBase):
     def test_ac27_cost_layers_follow_fifo_cost(self):
         # AC-27 originally pinned "repack leaves cost layers untouched". FIFO
         # supersedes that: a split opens one target lot valued at the converted
-        # packs' cost (3 x 2.50 = 7.50 over 36 units -> 0.21 each), while the
-        # product.cost columns stay untouched.
+        # packs' cost (3 x 2.50 = 7.50 over 36 units -> 0.21 each). The child
+        # product's last-known cost/price follow the lot it just gained (so a
+        # sale of the units prices correctly), while the parent is untouched.
         parent, child, _ = self.do_split()
         parent.refresh_from_db()
         child.refresh_from_db()
         self.assertEqual(parent.cost, Decimal('2.50'))
-        self.assertEqual(child.cost, Decimal('2.50'))
+        self.assertEqual(child.cost, Decimal('0.21'))
+        self.assertEqual(child.price, Decimal('0.25'))
         target_lot = CostLayer.objects.get(product=child)
         self.assertEqual(target_lot.quantity, 36)
         self.assertEqual(target_lot.remaining, 36)
         self.assertEqual(target_lot.unit_cost, Decimal('0.21'))
+        self.assertEqual(target_lot.retail_price, Decimal('0.25'))
 
     def test_ac28_forced_failure_rolls_back(self):
         from inventory.models import Repack

@@ -96,11 +96,22 @@ class CostLayer(models.Model):
     * ``receipt_line`` traces the lot back to the receiving document; the lot
       identity is the line's ``lot_number`` when supplied, otherwise derived
       from the receipt line id.
+    * ``retail_price`` is the shelf price the batch was valued at, so the price
+      that funded a sale of these units stays auditable even after the
+      product's own price changes.
     """
 
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='cost_layers')
     quantity = models.IntegerField()
     unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    #: The shelf price this batch was valued at when it entered stock. Receiving
+    #: stores the manager-typed ``ReceiptLine.retail_price``; a repack stores the
+    #: effective child selling price that produced the lot. Null when the batch
+    #: carried no price of its own (e.g. a count adjustment), in which case the
+    #: product's derived price applies.
+    retail_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+    )
     received_at = models.DateTimeField(default=timezone.now)
     source_reference = models.CharField(max_length=128, blank=True)
     receipt_line = models.ForeignKey(

@@ -181,12 +181,15 @@ def consume_fifo(product, quantity, *, fallback_cost=None, sale_line=None,
 
 
 def add_lot(product, quantity, unit_cost, *, reference='', received_at=None,
-            receipt_line=None) -> CostLayer:
+            receipt_line=None, retail_price=None) -> CostLayer:
     """Create a new batch of ``quantity`` units at ``unit_cost``.
 
     Used by every path that puts stock back into lot-tracked inventory without
     a receiving document: a positive count adjustment, the target of a repack,
-    and the restock on a refund/void reversal.
+    and the restock on a refund/void reversal. ``retail_price`` records the
+    price the batch was valued at when the caller knows one (a repack's
+    effective child selling price); it stays null for paths that only know a
+    cost.
     """
     quantity = int(quantity)
     if quantity <= 0:
@@ -196,6 +199,7 @@ def add_lot(product, quantity, unit_cost, *, reference='', received_at=None,
         quantity=quantity,
         remaining=quantity,
         unit_cost=_cents(unit_cost),
+        retail_price=None if retail_price is None else _cents(retail_price),
         received_at=received_at or timezone.now(),
         source_reference=reference or '',
         receipt_line=receipt_line,
