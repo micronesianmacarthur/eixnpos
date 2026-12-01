@@ -90,6 +90,14 @@ Changes are listed under `Unreleased` until a release is cut.
   saved through `GET/PATCH /api/settings/customers/` and stored as the
   `AppSetting` `default_on_account_limit` (falling back to 0 when unset). See
   [the guide](docs/customer-settings.md).
+- **Remove a recorded payment before completing a sale.** Each row under
+  **Recorded payments** in the cart panel has a **×** button. Cashiers, managers,
+  and admins can use it to drop a wrongly recorded payment while the sale is
+  still open; the other rows stay in place and the remaining balance and change
+  are recalculated immediately. The control is not available after **Complete
+  sale**, and removal never leaves a negative balance or invalid total, so a
+  wrong payment no longer forces a void and a full re-ring. See
+  [the store-staff runbook](docs/runbooks/remove-recorded-payment-runbook.md).
 
 ### Changed
 
