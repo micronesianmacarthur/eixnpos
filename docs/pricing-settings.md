@@ -21,9 +21,10 @@ For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
 ## Where do I set the default margin?
 
-1. Open **Settings** and select the **Pricing** tab. Settings has four tabs:
-   **Store**, **Pricing**, **Backup**, and **Appearance**; Pricing is the
-   second one.
+1. Open **Settings** and select the **Pricing** tab. Settings has five tabs:
+   **Store**, **Pricing**, **Customers**, **Backup**, and **Appearance**;
+   Pricing is the second one. (Customer defaults live on the **Customers** tab —
+   see [Customer settings](customer-settings.md).)
 2. Set **Default target margin (%)**. A fresh install starts at **15**.
 3. Select **Save**. You should see **"Pricing settings saved."**
 

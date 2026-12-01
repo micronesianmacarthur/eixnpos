@@ -36,6 +36,7 @@ async function installApiMocks(
 ): Promise<NetworkMonitor> {
   const monitor: NetworkMonitor = { external: [], failed: [], requests: [] };
   const pricing = { margin: 15 };
+  const customers = { limit: 0 };
 
   page.on('requestfailed', (request) => {
     const url = new URL(request.url());
@@ -109,6 +110,15 @@ async function installApiMocks(
       return;
     }
 
+    if (path === '/api/settings/customers/') {
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = JSON.parse(request.postData() || '{}');
+        customers.limit = body.default_on_account_limit;
+      }
+      await route.fulfill(json({ default_on_account_limit: customers.limit }));
+      return;
+    }
+
     await route.fulfill(json({ detail: `No mock for ${method} ${path}` }, 404));
   });
 
@@ -135,11 +145,12 @@ test('renders Settings on desktop with Store tab active', async ({ page }) => {
   const monitor = await openSettings(page);
 
   const tabs = page.getByRole('tab');
-  await expect(tabs).toHaveCount(4);
+  await expect(tabs).toHaveCount(5);
   await expect(tabs.nth(0)).toHaveText('Store');
   await expect(tabs.nth(1)).toHaveText('Pricing');
-  await expect(tabs.nth(2)).toHaveText('Backup');
-  await expect(tabs.nth(3)).toHaveText('Appearance');
+  await expect(tabs.nth(2)).toHaveText('Customers');
+  await expect(tabs.nth(3)).toHaveText('Backup');
+  await expect(tabs.nth(4)).toHaveText('Appearance');
 
   // The Users tab was removed from Settings; user management lives on /users.
   await expect(page.getByRole('tab', { name: 'Users' })).toHaveCount(0);
@@ -307,6 +318,14 @@ test('navigates tabs with the arrow keys', async ({ page }) => {
   await expect(page.getByRole('tab', { name: 'Pricing' })).toBeFocused();
   await expect(page.getByRole('tab', { name: 'Pricing' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: 'Pricing' })).toBeVisible();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Customers' })).toBeFocused();
+  await expect(page.getByRole('tab', { name: 'Customers' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.getByRole('heading', { name: 'Customers' })).toBeVisible();
 
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Backup' })).toHaveAttribute('aria-selected', 'true');
