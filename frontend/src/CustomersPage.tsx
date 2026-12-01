@@ -119,8 +119,9 @@ function CustomersPage() {
   const [formError, setFormError] = useState('');
   const [formSaving, setFormSaving] = useState(false);
   // The On Account Limit on a NEW customer starts from the store-wide default.
-  // The limit field stays empty and disabled until that default arrives so a
-  // value the user typed is never overwritten by the fetch.
+  // The fetch only fills the field once Allow On Account Charge is on, so the
+  // disabled field never shows a default and a user-typed value is never
+  // overwritten.
   const [defaultLimitStatus, setDefaultLimitStatus] = useState<
     'idle' | 'loading' | 'loaded' | 'failed'
   >('idle');
