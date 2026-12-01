@@ -6,6 +6,8 @@
 //   split (pack -> units): target = q * r
 //   merge (units -> pack): target must be an exact multiple; target = q / r
 
+import { deriveNickelPrice, formatCents, toCents } from './retailPrice';
+
 export interface PackCandidate {
   /** 'split' means this product is a pack producing its unit_product. */
   direction: 'split' | 'merge';
@@ -25,6 +27,14 @@ export interface RepackProduct {
   unit_product_sku?: string | null;
   unit_product_name?: string | null;
   pack_parents?: PackParent[];
+  /**
+   * Last-known unit cost, as served by `ProductSerializer` (`DecimalField` →
+   * string). Client-side suggestions use it; only the server knows the exact
+   * FIFO value of the lots a repack consumes.
+   */
+  cost?: string | number | null;
+  /** Percent markup of this product, used to suggest its selling price. */
+  markup_margin?: string | number | null;
 }
 
 export interface PackParent {
@@ -118,5 +128,54 @@ export function repackPreview(
     targetQuantity,
     sourceOnHand,
     targetOnHand: targetQuantityOfTarget + targetQuantity,
+  };
+}
+
+export interface RepackValuation {
+  /** Suggested per-unit cost of the target product, or null when unknown. */
+  childUnitCost: string | null;
+  /** Suggested selling price of the target product, or null when unknown. */
+  childSellingPrice: string | null;
+}
+
+/**
+ * Suggest the target (child) unit cost and selling price for a repack.
+ *
+ * Cost (R1.1): the consumed source value per produced target unit — the
+ * source's per-unit cost divided by the ratio on a split, multiplied by it on
+ * a merge — quantized half-up to cents like the server's
+ * `allocation.total_value / target_quantity`.
+ *
+ * Price (R2.1/R2.2): the *target* product's own margin applied to that cost,
+ * rounded up to the next nickel.
+ *
+ * The source cost is the last-known `Product.cost`, not a FIFO valuation, so
+ * these are suggestions: the server recomputes the exact defaults when a field
+ * is submitted blank. Null suggestions mean "no cost data to suggest from";
+ * the operator can still type a value.
+ */
+export function repackValuation(
+  source: RepackProduct,
+  candidate: PackCandidate,
+  target: RepackProduct | null | undefined,
+): RepackValuation {
+  const sourceCost = toCents(source.cost ?? null);
+  if (sourceCost === null || !Number.isInteger(candidate.ratio) || candidate.ratio < 1) {
+    return { childUnitCost: null, childSellingPrice: null };
+  }
+
+  const ratio = BigInt(candidate.ratio);
+  const targetCostCents =
+    candidate.direction === 'split'
+      ? (2n * sourceCost + ratio) / (2n * ratio) // half-up cents
+      : sourceCost * ratio;
+
+  const childUnitCost = formatCents(targetCostCents);
+  return {
+    childUnitCost,
+    childSellingPrice: deriveNickelPrice(
+      childUnitCost,
+      String(target?.markup_margin ?? '0'),
+    ),
   };
 }

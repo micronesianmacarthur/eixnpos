@@ -47,6 +47,11 @@ export type RetailPriceParseResult =
   | { ok: true; value: string | null }
   | { ok: false; error: string };
 
+/** Blank means "let the server derive it": `value` is null. */
+export type OptionalMoneyParseResult =
+  | { ok: true; value: string | null }
+  | { ok: false; error: string };
+
 interface DecimalParts {
   whole: string;
   fraction: string;
@@ -77,12 +82,26 @@ function toScaledInteger(value: string, decimalPlaces: number): bigint | null {
   );
 }
 
-function formatCents(cents: bigint): string {
+/** Format integer cents as a plain 2dp decimal string. */
+export function formatCents(cents: bigint): string {
   const negative = cents < 0n;
   const absolute = negative ? -cents : cents;
   const whole = absolute / 100n;
   const fraction = String(absolute % 100n).padStart(2, '0');
   return `${negative ? '-' : ''}${whole}.${fraction}`;
+}
+
+/**
+ * Parse a money value served by the API (`Product.cost`, a `DecimalField(12,2)`
+ * serialized as a string) into integer cents, or null when it is not a plain
+ * 2dp decimal. Numbers are accepted for convenience; anything that would need
+ * more than two fraction digits is rejected rather than silently truncated.
+ */
+export function toCents(value: string | number | null | undefined): bigint | null {
+  if (value === null || value === undefined) return null;
+  const text = typeof value === 'number' ? String(value) : value.trim();
+  if (!DECIMAL_LITERAL.test(text)) return null;
+  return toScaledInteger(text, 2);
 }
 
 /**
@@ -145,6 +164,50 @@ export function parseRetailPrice(raw: string): RetailPriceParseResult {
 }
 
 /**
+ * Validate an optional money input with the server's `DecimalField(12,2)`
+ * limits, naming the field in the message: blank is valid and yields
+ * `value: null` ("let the server derive it"), otherwise a plain decimal,
+ * `0 <= value <= 9_999_999_999.99`, at most 2 fraction digits. The validated
+ * text is returned unchanged so what the operator typed is what is submitted.
+ *
+ * `label` names the field in the error text, e.g. `'child unit cost'` →
+ * "Enter a child unit cost (0 or greater), or leave it blank."
+ */
+export function parseOptionalMoney(
+  raw: string,
+  label: string,
+): OptionalMoneyParseResult {
+  const text = raw.trim();
+  if (text === '') return { ok: true, value: null };
+
+  const formatError = `Enter a ${label} (0 or greater), or leave it blank.`;
+  if (!DECIMAL_LITERAL.test(text)) {
+    return { ok: false, error: formatError };
+  }
+
+  const value = Number(text);
+  if (!Number.isFinite(value) || value < 0) {
+    return { ok: false, error: formatError };
+  }
+  if (value > UNIT_COST_MAX) {
+    return {
+      ok: false,
+      error: `Enter a ${label} of 9,999,999,999.99 or less.`,
+    };
+  }
+
+  // Trailing zeros count: DecimalField(12,2) rejects '1.230' outright.
+  const parts = splitDecimal(text)!;
+  if (parts.fraction.length > UNIT_COST_DECIMAL_PLACES) {
+    return {
+      ok: false,
+      error: `Enter a ${label} with at most ${UNIT_COST_DECIMAL_PLACES} decimal places, or leave it blank.`,
+    };
+  }
+  return { ok: true, value: text };
+}
+
+/**
  * Derive the retail price in dollars as a 2dp decimal string:
  * `unit_cost / (1 - markup_margin / 100)`, rounded half-up to cents.
  * A margin outside `0 <= margin < 100` falls back to `unit_cost` (zero markup),
@@ -168,6 +231,50 @@ export function deriveRetailPrice(unitCost: string, markupMargin: string): strin
   // Half-up (away from zero for non-negative values) without floating point.
   const roundedCents = (2n * numerator + denominator) / (2n * denominator);
   return formatCents(roundedCents);
+}
+
+/**
+ * Derive the suggested *repack* selling price: the gross-margin price
+ * (`unit_cost / (1 - margin/100)`, same formula and margin fallback as
+ * `deriveRetailPrice`) rounded **up to the next nickel** (`0.05`), i.e.
+ * `ceil(raw / 0.05) * 0.05`.
+ *
+ * The ceiling is applied to the unrounded raw price in one step — rounding to
+ * cents first and then to the nickel would round a raw price of e.g. `0.251`
+ * *down* to `0.25`. A margin outside `0 <= margin < 100` prices at cost, then
+ * ceils that to the nickel, matching `products.pricing.price_from_cost` plus
+ * the spec's nickel-ceiling step.
+ *
+ * Returns `'0.00'` for an unusable cost, mirroring `deriveRetailPrice`.
+ */
+export function deriveNickelPrice(
+  unitCost: string,
+  markupMargin: string,
+): string {
+  const costCents = toScaledInteger(unitCost, 2);
+  if (costCents === null) return '0.00';
+
+  const marginBasisPoints = toScaledInteger(markupMargin, 2);
+  if (
+    marginBasisPoints === null ||
+    marginBasisPoints < 0n ||
+    marginBasisPoints >= 10_000n
+  ) {
+    return formatCents(ceilToNickel(costCents));
+  }
+
+  // raw = cost / (1 - margin/100); ceil(raw / 0.05) * 0.05 in integer cents:
+  //   steps = ceil(numerator / (5 * denominator))
+  const numerator = costCents * 10_000n;
+  const denominator = 10_000n - marginBasisPoints;
+  const steps = (numerator + 5n * denominator - 1n) / (5n * denominator);
+  return formatCents(steps * 5n);
+}
+
+/** Ceil non-negative integer cents up to the next multiple of 5 (nickel). */
+function ceilToNickel(cents: bigint): bigint {
+  const steps = (cents + 4n) / 5n;
+  return steps * 5n;
 }
 
 /** Format a derived price for display: USD, en-US, 2 decimal places. */

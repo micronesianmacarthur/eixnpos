@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  deriveNickelPrice,
   deriveRetailPrice,
   formatRetailPrice,
+  parseOptionalMoney,
   parseRetailPrice,
   parseUnitCost,
   RETAIL_PRICE_DECIMALS_ERROR,
@@ -137,5 +139,85 @@ describe('formatRetailPrice', () => {
 
   it('falls back to $0.00 for a non-numeric value', () => {
     expect(formatRetailPrice('not-a-price')).toBe('$0.00');
+  });
+});
+
+describe('deriveNickelPrice (repack suggested selling price)', () => {
+  it('applies the margin, then ceils up to the next nickel (spec AC-3)', () => {
+    // 0.21 / 0.85 = 0.24705... -> 0.25
+    expect(deriveNickelPrice('0.21', '15')).toBe('0.25');
+    // 3.08 / 0.9 = 3.4222... -> 3.45
+    expect(deriveNickelPrice('3.08', '10')).toBe('3.45');
+    // 1.00 / 0.85 = 1.1764... -> 1.20
+    expect(deriveNickelPrice('1.00', '15')).toBe('1.20');
+  });
+
+  it('leaves an exact nickel alone and ceils anything above it', () => {
+    expect(deriveNickelPrice('0.25', '0')).toBe('0.25');
+    expect(deriveNickelPrice('0.20', '0')).toBe('0.20');
+    // A single cent above a nickel must reach the next one, not round down.
+    expect(deriveNickelPrice('0.21', '0')).toBe('0.25');
+    expect(deriveNickelPrice('0.01', '0')).toBe('0.05');
+  });
+
+  it('ceils the unrounded price in one step (no half-up-then-ceil double rounding)', () => {
+    // raw = 0.25 / 0.99 = 0.252525..., i.e. above the nickel 0.25 but below
+    // 0.255: rounding to cents first would stop at 0.25.
+    expect(deriveNickelPrice('0.25', '1')).toBe('0.30');
+  });
+
+  it('prices at cost when the margin is outside 0 <= m < 100, then ceils', () => {
+    expect(deriveNickelPrice('1.23', '100')).toBe('1.25');
+    expect(deriveNickelPrice('1.20', '-5')).toBe('1.20');
+    expect(deriveNickelPrice('12.34', '150')).toBe('12.35');
+  });
+
+  it('returns 0.00 for a zero or unusable cost instead of NaN', () => {
+    expect(deriveNickelPrice('0', '20')).toBe('0.00');
+    expect(deriveNickelPrice('', '15')).toBe('0.00');
+    expect(deriveNickelPrice('abc', '15')).toBe('0.00');
+  });
+});
+
+describe('parseOptionalMoney', () => {
+  it('treats a blank field as "let the server derive it" (null)', () => {
+    expect(parseOptionalMoney('', 'child unit cost')).toEqual({ ok: true, value: null });
+    expect(parseOptionalMoney('   ', 'child selling price')).toEqual({ ok: true, value: null });
+  });
+
+  it('accepts a plain 2dp decimal and returns the typed text unchanged', () => {
+    expect(parseOptionalMoney('0', 'child unit cost')).toEqual({ ok: true, value: '0' });
+    expect(parseOptionalMoney(' 1.20 ', 'child unit cost')).toEqual({
+      ok: true,
+      value: '1.20',
+    });
+    expect(parseOptionalMoney('9999999999.99', 'child selling price')).toEqual({
+      ok: true,
+      value: '9999999999.99',
+    });
+  });
+
+  it('names the field in each error and rejects negatives, junk and 3dp values', () => {
+    const label = 'child unit cost';
+    expect(parseOptionalMoney('-1', label)).toEqual({
+      ok: false,
+      error: 'Enter a child unit cost (0 or greater), or leave it blank.',
+    });
+    for (const raw of ['1e3', '0x10', '15%', 'abc', '1,50', '-0.01']) {
+      expect(parseOptionalMoney(raw, label)).toEqual({
+        ok: false,
+        error: 'Enter a child unit cost (0 or greater), or leave it blank.',
+      });
+    }
+    for (const raw of ['1.005', '1.230']) {
+      expect(parseOptionalMoney(raw, label)).toEqual({
+        ok: false,
+        error: 'Enter a child unit cost with at most 2 decimal places, or leave it blank.',
+      });
+    }
+    expect(parseOptionalMoney('10000000000', label)).toEqual({
+      ok: false,
+      error: 'Enter a child unit cost of 9,999,999,999.99 or less.',
+    });
   });
 });

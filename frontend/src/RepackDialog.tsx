@@ -4,9 +4,14 @@ import { Icon } from './Icon';
 import {
   buildCandidates,
   repackPreview,
+  repackValuation,
   type PackCandidate,
   type RepackProduct,
 } from './repackMath';
+import { deriveNickelPrice, formatRetailPrice, parseOptionalMoney } from './retailPrice';
+
+const CHILD_UNIT_COST_LABEL = 'child unit cost';
+const CHILD_SELLING_PRICE_LABEL = 'child selling price';
 
 interface RepackDialogProps {
   product: RepackProduct;
@@ -28,39 +33,111 @@ export default function RepackDialog({
   );
   const [quantity, setQuantity] = useState('');
   const [note, setNote] = useState('');
+  // null = follow the suggestion; a string is an explicit operator value, and an
+  // empty string means "leave it blank" (the field is then omitted from the
+  // POST so the server derives it from the consumed FIFO lots).
+  const [childCostOverride, setChildCostOverride] = useState<string | null>(null);
+  const [childPriceOverride, setChildPriceOverride] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const selectedCandidate: PackCandidate | undefined = candidates.find(
     (c) => String(c.targetId) === candidateId,
   );
+  const targetProduct = selectedCandidate
+    ? productsById.get(selectedCandidate.targetId)
+    : undefined;
 
   const qty = quantity.trim() === '' ? 0 : Number(quantity);
 
   const preview = useMemo(() => {
     if (!selectedCandidate || !Number.isInteger(qty) || qty < 1) return null;
-    const target = productsById.get(selectedCandidate.targetId);
-    if (!target) return null;
-    return repackPreview(product, selectedCandidate, qty, target.quantity);
-  }, [selectedCandidate, qty, product, productsById]);
+    if (!targetProduct) return null;
+    return repackPreview(product, selectedCandidate, qty, targetProduct.quantity);
+  }, [selectedCandidate, qty, product, targetProduct]);
 
-  const canSubmit = !!selectedCandidate && preview?.valid === true && !saving;
+  // Auto-population (R1/R2): the consumed source value per produced target
+  // unit, and the target product's own margin applied to it, rounded up to the
+  // nearest nickel.
+  const suggested = useMemo(
+    () =>
+      selectedCandidate
+        ? repackValuation(product, selectedCandidate, targetProduct)
+        : { childUnitCost: null, childSellingPrice: null },
+    [selectedCandidate, product, targetProduct],
+  );
+
+  const targetMargin = String(targetProduct?.markup_margin ?? '0');
+  const marginPercent = Number(targetMargin) || 0;
+
+  const childCostText = childCostOverride ?? suggested.childUnitCost ?? '';
+  const childCostParse = parseOptionalMoney(childCostText, CHILD_UNIT_COST_LABEL);
+
+  // The price follows the *current* cost (R2.4) unless an explicit price wins.
+  const derivedPrice =
+    childCostParse.ok && childCostParse.value !== null
+      ? deriveNickelPrice(childCostParse.value, targetMargin)
+      : '';
+  const childPriceText = childPriceOverride ?? derivedPrice;
+  const childPriceParse = parseOptionalMoney(
+    childPriceText,
+    CHILD_SELLING_PRICE_LABEL,
+  );
+
+  const childCostError = childCostParse.ok ? '' : childCostParse.error;
+  const childPriceError = childPriceParse.ok ? '' : childPriceParse.error;
+  const hasOverride =
+    childCostOverride !== null || childPriceOverride !== null;
+
+  const resetSuggestions = () => {
+    setChildCostOverride(null);
+    setChildPriceOverride(null);
+  };
+
+  const childCostHint = suggested.childUnitCost
+    ? `Suggested ${formatRetailPrice(suggested.childUnitCost)}: ${formatRetailPrice(
+        String(product.cost ?? 0),
+      )} ${selectedCandidate?.direction === 'split' ? '÷' : '×'} ${
+        selectedCandidate?.ratio
+      } units per pack.`
+    : 'No source cost on record — leave blank to use the server default.';
+  const childPriceHint = derivedPrice
+    ? `Suggested ${formatRetailPrice(derivedPrice)} (${marginPercent}% margin, rounded up to the nearest 5¢).`
+    : 'Enter a cost to see the suggested price.';
+
+  const canSubmit =
+    !!selectedCandidate &&
+    preview?.valid === true &&
+    childCostParse.ok &&
+    childPriceParse.ok &&
+    !saving;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSubmit || !selectedCandidate) return;
+    if (!canSubmit || !selectedCandidate || !childCostParse.ok || !childPriceParse.ok) {
+      return;
+    }
 
     setSaving(true);
     setError('');
     try {
+      const body: Record<string, unknown> = {
+        source_product: product.id,
+        target_product: selectedCandidate.targetId,
+        source_quantity: qty,
+        ...(note.trim() ? { note: note.trim() } : {}),
+      };
+      // A blank field is omitted so the server derives its default from the
+      // FIFO lots it actually consumes.
+      if (childCostParse.value !== null) {
+        body.child_unit_cost = childCostParse.value;
+      }
+      if (childPriceParse.value !== null) {
+        body.child_selling_price = childPriceParse.value;
+      }
       const created = await apiFetch<{ reference: string }>('/api/inventory/repack/', {
         method: 'POST',
-        body: JSON.stringify({
-          source_product: product.id,
-          target_product: selectedCandidate.targetId,
-          source_quantity: qty,
-          ...(note.trim() ? { note: note.trim() } : {}),
-        }),
+        body: JSON.stringify(body),
       });
       onSuccess(created.reference);
     } catch (err) {
@@ -143,7 +220,12 @@ export default function RepackDialog({
                 <select
                   className="mm-select"
                   value={candidateId}
-                  onChange={(e) => setCandidateId(e.target.value)}
+                  onChange={(e) => {
+                    setCandidateId(e.target.value);
+                    // The suggestion is per target product; do not carry an
+                    // override typed for a different pack across.
+                    resetSuggestions();
+                  }}
                   aria-label="Target pack"
                 >
                   <option value="">— Select target —</option>
@@ -196,6 +278,88 @@ export default function RepackDialog({
               <div className="mm-alert mm-alert--warning" role="alert">
                 {preview.reason}
               </div>
+            )}
+
+            {selectedCandidate && (
+              <>
+                <div className="field-row repack-valuation-row">
+                  <div className="mm-field">
+                    <label className="mm-label" htmlFor="repack-child-cost">
+                      Child unit cost
+                    </label>
+                    <input
+                      className="mm-input repack-money-input"
+                      type="text"
+                      inputMode="decimal"
+                      id="repack-child-cost"
+                      value={childCostText}
+                      onChange={(e) => setChildCostOverride(e.target.value)}
+                      placeholder="0.00"
+                      aria-invalid={childCostError ? true : undefined}
+                      aria-describedby={
+                        childCostError
+                          ? 'repack-child-cost-hint repack-child-cost-error'
+                          : 'repack-child-cost-hint'
+                      }
+                    />
+                    <span className="mm-hint" id="repack-child-cost-hint">
+                      {childCostHint}
+                    </span>
+                    {childCostError && (
+                      <span
+                        className="mm-error-text"
+                        id="repack-child-cost-error"
+                        role="alert"
+                      >
+                        {childCostError}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mm-field">
+                    <label className="mm-label" htmlFor="repack-child-price">
+                      Child selling price
+                    </label>
+                    <input
+                      className="mm-input repack-money-input"
+                      type="text"
+                      inputMode="decimal"
+                      id="repack-child-price"
+                      value={childPriceText}
+                      onChange={(e) => setChildPriceOverride(e.target.value)}
+                      placeholder="0.00"
+                      aria-invalid={childPriceError ? true : undefined}
+                      aria-describedby={
+                        childPriceError
+                          ? 'repack-child-price-hint repack-child-price-error'
+                          : 'repack-child-price-hint'
+                      }
+                    />
+                    <span className="mm-hint" id="repack-child-price-hint">
+                      {childPriceHint}
+                    </span>
+                    {childPriceError && (
+                      <span
+                        className="mm-error-text"
+                        id="repack-child-price-error"
+                        role="alert"
+                      >
+                        {childPriceError}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {hasOverride && (
+                  <button
+                    type="button"
+                    className="mm-btn mm-btn--ghost mm-btn--sm repack-restore-suggested"
+                    onClick={resetSuggestions}
+                  >
+                    Restore suggested values
+                  </button>
+                )}
+              </>
             )}
 
             <label className="mm-field">
