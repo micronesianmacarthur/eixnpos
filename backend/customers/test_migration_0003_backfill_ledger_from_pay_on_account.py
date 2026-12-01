@@ -39,7 +39,7 @@ def _ledger_sum(entries):
 class BackfillLedgerMigrationTests(TransactionTestCase):
 
     migrate_from = [('customers', '0002_ledgerentry')]
-    migrate_to = [('customers', '0003_backfill_ledger_from_pay_on_account')]
+    migrate_to = [('customers', '0005_on_account_controls')]
 
     def setUp(self):
         super().setUp()

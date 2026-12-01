@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import transaction as db_transaction
 from rest_framework import serializers, viewsets, status
 from rest_framework.decorators import action
@@ -51,10 +53,63 @@ class LedgerEntrySerializer(serializers.ModelSerializer):
 
 
 class CustomerSerializer(serializers.ModelSerializer):
+    """Customer record including the on-account charging controls.
+
+    ``balance`` is derived from the append-only ledger (``LedgerService``) and
+    stays read-only: it is returned by the API but never accepted on write, so a
+    customer can no longer be created already in debt.
+
+    The two policy fields are admin-writable (the viewset gates writes):
+
+    * ``allow_on_account_charge`` — may this customer be invoiced on account.
+    * ``on_account_limit`` — numeric ceiling; non-negative, required when
+      charging is allowed, and ignored/cleared to zero when it is not.
+    """
+
     class Meta:
         model = Customer
-        fields = ['id', 'name', 'phone', 'balance', 'credit_limit', 'notes', 'created_at', 'updated_at']
+        fields = [
+            'id', 'name', 'phone', 'balance',
+            'allow_on_account_charge', 'on_account_limit',
+            'notes', 'created_at', 'updated_at',
+        ]
         read_only_fields = ['balance']
+
+    def validate(self, attrs):
+        instance = self.instance
+        # Resolve the resulting state so partial PATCHes are validated against
+        # what the customer will actually hold after the write.
+        if 'allow_on_account_charge' in attrs:
+            allowed = attrs['allow_on_account_charge']
+        elif instance is not None:
+            allowed = instance.allow_on_account_charge
+        else:
+            allowed = False
+
+        if 'on_account_limit' in attrs:
+            limit = attrs['on_account_limit']
+        elif instance is not None:
+            limit = instance.on_account_limit
+        else:
+            limit = None
+
+        if limit is not None and limit < Decimal('0'):
+            raise serializers.ValidationError({
+                'on_account_limit': ['On account limit cannot be negative.'],
+            })
+
+        if not allowed:
+            # Charging disabled: any supplied limit is ignored and the stored
+            # value cleared, so "limit but no permission" cannot be persisted.
+            attrs['on_account_limit'] = Decimal('0')
+        elif limit is None:
+            raise serializers.ValidationError({
+                'on_account_limit': [
+                    'On account limit is required when on-account charging is allowed.'
+                ],
+            })
+
+        return attrs
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
@@ -67,12 +122,13 @@ class CustomerViewSet(viewsets.ModelViewSet):
 
         Balance is never directly writable through the API (it is read-only in
         the serializer and every real change routes through LedgerService), and
-        ``credit_limit`` is a privileged policy field that only admins set.
+        ``allow_on_account_charge``/``on_account_limit`` are privileged policy
+        fields that only admins set.
         """
         if not has_admin_role(self.request.user):
             raise PermissionDenied(
                 'Managing customers (create/update/delete) and setting the '
-                'credit limit requires admin authority.'
+                'on-account limit requires admin authority.'
             )
 
     def perform_create(self, serializer):

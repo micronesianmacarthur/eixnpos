@@ -435,8 +435,8 @@ class InvoiceProcessor(PaymentProcessor):
         if not customer_id:
             return PaymentResult.failure("Customer ID is required for invoice payments")
 
-        # In a real implementation, this would verify customer credit limit,
-        # update customer balance, etc.
+        # In a real implementation, this would verify the customer's on-account
+        # limit, update customer balance, etc.
         # For now, we just record the transaction.
         import uuid
         transaction_id = f"INV-{uuid.uuid4().hex[:12].upper()}"
@@ -444,7 +444,7 @@ class InvoiceProcessor(PaymentProcessor):
         if meta.get("force_failure"):
             return PaymentResult.failure(
                 "Simulated invoice payment failure",
-                metadata={"decline_code": "credit_limit_exceeded"},
+                metadata={"decline_code": "on_account_limit_exceeded"},
             )
 
         return PaymentResult.success_result(

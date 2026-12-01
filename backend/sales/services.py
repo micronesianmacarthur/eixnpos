@@ -21,7 +21,7 @@ from inventory.fifo import FIFOError, add_lot, allocate_fifo, apply_fifo
 from products.models import Product
 from customers.models import Customer
 from customers.services import LedgerService, LedgerError, can_override_credit
-from .policies import can_invoice_on_account
+from .policies import can_invoice_on_account, customer_allows_on_account_charge
 
 from .models import Sale, SaleLine, Payment, Refund, ImmutableSaleError
 from .payments import (
@@ -644,6 +644,13 @@ class TransactionService:
             # (cashier/manager/admin). Walk-in is rejected above; an
             # unauthorized/ineligible actor is rejected here. The operator is
             # the sale's recorded cashier on this service path.
+            # The customer-level toggle is authoritative for every role: a
+            # customer whose on-account charging is disabled can never be
+            # invoiced, even by a role the policy would otherwise admit.
+            if not customer_allows_on_account_charge(target_customer):
+                raise TransactionError(
+                    'This customer is not allowed to be charged on account.'
+                )
             if not can_invoice_on_account(sale.cashier, target_customer):
                 raise TransactionError(
                     'Your account may not invoice to an account.'
@@ -652,7 +659,7 @@ class TransactionService:
             # B6 mirror: policy-invoiced (no explicit manager approval).
             policy_authorized = not effective_manager_approved
 
-            # Credit-limit semantics: policy authorization stamps the invoice
+            # On-account limit semantics: policy authorization stamps the invoice
             # sale itself; the credit ceiling is a separate, hard policy on the
             # running ledger balance and is enforced even for policy-invoiced
             # customers. Breaching it requires a separate account exception

@@ -358,26 +358,26 @@ class TestTransactionServiceCompleteSale:
         customer.refresh_from_db()
         assert customer.balance == Decimal('10.00')
 
-    def test_complete_sale_invoice_rejects_credit_limit(self, cashier_user, customer_low_credit_limit, product):
+    def test_complete_sale_invoice_rejects_on_account_limit(self, cashier_user, customer_low_on_account_limit, product):
         """A cashier may policy-invoice a registered customer, but the credit
         ceiling is a separate hard guard and is still enforced without a
         manager — an over-limit invoice is refused (no ledger write)."""
         service = TransactionService()
-        service.start_sale(cashier_user, customer=customer_low_credit_limit)
+        service.start_sale(cashier_user, customer=customer_low_on_account_limit)
         service.add_item(product, quantity=1)  # 10.00 line
 
         # Policy authorizes the invoice itself; the credit ceiling still
         # rejects the over-limit amount with a TransactionError.
-        with pytest.raises(TransactionError, match='credit limit'):
+        with pytest.raises(TransactionError, match='on-account limit'):
             service.complete_sale('invoice', Decimal('20.00'))
-        customer_low_credit_limit.refresh_from_db()
-        assert customer_low_credit_limit.balance == Decimal('0.00')
+        customer_low_on_account_limit.refresh_from_db()
+        assert customer_low_on_account_limit.balance == Decimal('0.00')
 
-    def test_complete_sale_invoice_allows_manager_override(self, cashier_user, customer_low_credit_limit, product):
+    def test_complete_sale_invoice_allows_manager_override(self, cashier_user, customer_low_on_account_limit, product):
         """A cashier can policy-invoice a registered customer within their
-        credit limit with no manager approval recorded."""
+        on-account limit with no manager approval recorded."""
         service = TransactionService()
-        service.start_sale(cashier_user, customer=customer_low_credit_limit)
+        service.start_sale(cashier_user, customer=customer_low_on_account_limit)
         service.add_item(product, quantity=1)  # 10.00, limit 10.00 -> at ceiling, allowed
         StockMovement.objects.create(product=product, quantity=10, movement_type='receive')
 

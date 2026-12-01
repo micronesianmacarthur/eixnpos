@@ -66,11 +66,12 @@ def cheap_product(supplier):
 
 @pytest.fixture
 def customer():
-    """Create a standard test customer with credit limit."""
+    """Create a standard on-account customer."""
     return Customer.objects.create(
         name='Test Customer',
         balance=Decimal('0.00'),
-        credit_limit=Decimal('100.00'),
+        allow_on_account_charge=True,
+        on_account_limit=Decimal('100.00'),
     )
 
 
@@ -83,12 +84,13 @@ def customer_with_balance(customer):
 
 
 @pytest.fixture
-def customer_low_credit_limit():
-    """Create a customer with low credit limit."""
+def customer_low_on_account_limit():
+    """Create a customer with a low on-account limit."""
     return Customer.objects.create(
-        name='Low Credit Customer',
+        name='Low Limit Customer',
         balance=Decimal('0.00'),
-        credit_limit=Decimal('10.00'),
+        allow_on_account_charge=True,
+        on_account_limit=Decimal('10.00'),
     )
 
 

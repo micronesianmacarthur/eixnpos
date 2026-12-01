@@ -116,7 +116,8 @@ class SaleApiTests(TestCase):
         self.customer = Customer.objects.create(
             name='Account Customer',
             balance=Decimal('0.00'),
-            credit_limit=Decimal('25.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('25.00'),
         )
 
     def make_sale(self, **kwargs):
@@ -772,8 +773,9 @@ class SaleApiTests(TestCase):
             format='json',
         )
         self.assertEqual(resp.status_code, 201)
-        other = Customer.objects.create(name='Other', balance=Decimal('0.00'),
-                                        credit_limit=Decimal('25.00'))
+        other = Customer.objects.create(
+            name='Other', balance=Decimal('0.00'),
+            allow_on_account_charge=True, on_account_limit=Decimal('25.00'))
 
         resp2 = self.client.patch(
             f'/api/sales/{sale.id}/',
@@ -809,13 +811,13 @@ class SaleApiTests(TestCase):
         self.assertEqual(self.customer.balance, Decimal('20.00'))
         self.assertTrue(Payment.objects.get(sale=sale).manager_approved)
 
-    def test_manager_approval_does_not_override_credit_limit(self):
+    def test_manager_approval_does_not_override_on_account_limit(self):
         """Manager approval authorizes the invoice sale itself; breaching the
         customer's credit ceiling requires a separate account exception
         (can_override_credit), which a manager does not hold."""
         sale = self.make_sale_with_line(quantity=2)
-        self.customer.credit_limit = Decimal('5.00')
-        self.customer.save(update_fields=['credit_limit'])
+        self.customer.on_account_limit = Decimal('5.00')
+        self.customer.save(update_fields=['on_account_limit'])
         self.client.force_authenticate(self.manager)
 
         response = self.client.post(
@@ -829,10 +831,10 @@ class SaleApiTests(TestCase):
         self.assertEqual(self.customer.balance, Decimal('0.00'))
         self.assertEqual(self.customer.ledger_entries.count(), 0)
 
-    def test_admin_account_exception_overrides_credit_limit(self):
+    def test_admin_account_exception_overrides_on_account_limit(self):
         sale = self.make_sale_with_line(quantity=2)
-        self.customer.credit_limit = Decimal('5.00')
-        self.customer.save(update_fields=['credit_limit'])
+        self.customer.on_account_limit = Decimal('5.00')
+        self.customer.save(update_fields=['on_account_limit'])
         admin = User.objects.create_user(username='adm-cred', password='pw',
                                          role='admin', is_superuser=True)
         self.client.force_authenticate(admin)
@@ -1276,7 +1278,8 @@ class CompleteSaleAtomicTests(TestCase):
             product=self.product, quantity=100, movement_type='receive'
         )
         self.customer = Customer.objects.create(
-            name='AtomicCust', balance=Decimal('0.00'), credit_limit=Decimal('50.00')
+            name='AtomicCust', balance=Decimal('0.00'),
+            allow_on_account_charge=True, on_account_limit=Decimal('50.00')
         )
 
     def test_failed_invoice_sale_rolls_back_payment_and_sale(self):

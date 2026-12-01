@@ -6,7 +6,8 @@ from accounts.admin_base import RoleAwareModelAdmin
 
 @admin.register(Customer)
 class CustomerAdmin(RoleAwareModelAdmin):
-    list_display = ['name', 'phone', 'balance', 'credit_limit', 'created_at', 'updated_at']
+    list_display = ['name', 'phone', 'balance', 'allow_on_account_charge', 'on_account_limit', 'created_at', 'updated_at']
+    list_filter = ['allow_on_account_charge']
     search_fields = ['name', 'phone', 'notes']
     ordering = ['-created_at']
     # ``balance`` is derived from the append-only ledger. It must not be edited

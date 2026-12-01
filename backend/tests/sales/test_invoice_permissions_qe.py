@@ -33,7 +33,10 @@ class InvoicePolicyPredicateTests(TestCase):
     """Unit tests for sales.policies.can_invoice_on_account."""
 
     def setUp(self):
-        self.customer = Customer(name='Alice', balance=Decimal('0.00'))
+        self.customer = Customer(
+            name='Alice', balance=Decimal('0.00'),
+            allow_on_account_charge=True, on_account_limit=Decimal('100.00'),
+        )
 
     def _user(self, **kwargs):
         defaults = {'username': 'u', 'password': 'pw', 'role': 'cashier'}
@@ -80,6 +83,22 @@ class InvoicePolicyPredicateTests(TestCase):
         user.is_superuser = True
         self.assertFalse(can_invoice_on_account(user, self.customer))
 
+    def test_customer_with_on_account_charge_disabled_is_denied_for_every_role(self):
+        # The per-customer toggle is authoritative: even a superuser may not
+        # invoice a customer whose on-account charging is disabled.
+        disabled = Customer(
+            name='No Credit', balance=Decimal('0.00'),
+            allow_on_account_charge=False, on_account_limit=Decimal('100.00'),
+        )
+        for role in ('cashier', 'manager', 'admin'):
+            with self.subTest(role=role):
+                self.assertFalse(
+                    can_invoice_on_account(self._user(role=role), disabled)
+                )
+        superuser = self._user(role='')
+        superuser.is_superuser = True
+        self.assertFalse(can_invoice_on_account(superuser, disabled))
+
 
 class InvoicePermissionApiTests(TestCase):
     """Integration tests through the set_payment endpoint."""
@@ -99,7 +118,8 @@ class InvoicePermissionApiTests(TestCase):
         self.customer = Customer.objects.create(
             name='Account Customer',
             balance=Decimal('0.00'),
-            credit_limit=Decimal('100.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('100.00'),
         )
 
     def make_sale_with_line(self, quantity=2):
@@ -205,4 +225,25 @@ class InvoicePermissionApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['detail'], 'customer required')
         self.assertFalse(Payment.objects.filter(sale=sale).exists())
+        self.assertEqual(self.customer.ledger_entries.count(), 0)
+
+    def test_customer_with_charging_disabled_gets_403_and_no_writes(self):
+        self.customer.allow_on_account_charge = False
+        self.customer.save(update_fields=['allow_on_account_charge'])
+        sale = self.make_sale_with_line()
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/',
+            {'method': 'invoice', 'amount': '20.00', 'customer': self.customer.id},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.data['detail'],
+            'This customer is not allowed to be charged on account.',
+        )
+        self.assertFalse(Payment.objects.filter(sale=sale).exists())
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('0.00'))
         self.assertEqual(self.customer.ledger_entries.count(), 0)
