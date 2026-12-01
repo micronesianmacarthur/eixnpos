@@ -127,3 +127,88 @@ def set_default_target_margin_percent(raw):
         defaults={'value': _canonical(value)},
     )
     return value
+
+
+#: Key under which the global On Account Limit default is stored.
+DEFAULT_ON_ACCOUNT_LIMIT_KEY = 'default_on_account_limit'
+
+#: Used on a fresh install (and whenever a stored value is missing/corrupt).
+DEFAULT_ON_ACCOUNT_LIMIT = Decimal('0')
+
+#: Inclusive bounds for the default credit ceiling. The maximum matches
+#: ``Customer.credit_limit`` (``DecimalField(max_digits=12, decimal_places=2)``)
+#: so a stored default can always be copied onto a customer row.
+MIN_ON_ACCOUNT_LIMIT = Decimal('0')
+MAX_ON_ACCOUNT_LIMIT = Decimal('9999999999.99')
+
+#: Maximum fraction digits accepted for a currency amount.
+ON_ACCOUNT_LIMIT_DECIMAL_PLACES = 2
+
+_ACCOUNT_LIMIT_ERROR = 'Enter an amount between 0 and 9999999999.99.'
+
+_ACCOUNT_LIMIT_PRECISION_ERROR = 'Enter an amount with at most 2 decimal places.'
+
+
+def normalize_on_account_limit(raw):
+    """Validate *raw* as a currency amount and return it as a Decimal.
+
+    Accepts ints, finite floats and numeric strings. Rejects booleans,
+    ``None``, blank/non-numeric text, NaN/Infinity, negative values, more
+    than two fraction digits and values above the customer credit-limit
+    maximum. Raises ``ValueError`` with a user-facing message.
+    """
+    if raw is None or isinstance(raw, bool):
+        raise ValueError(_ACCOUNT_LIMIT_ERROR)
+
+    # Reject blank/whitespace strings explicitly: Decimal('') would raise, but
+    # the message should be about the value, not a parsing detail.
+    if isinstance(raw, str) and not raw.strip():
+        raise ValueError(_ACCOUNT_LIMIT_ERROR)
+
+    try:
+        value = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        raise ValueError(_ACCOUNT_LIMIT_ERROR)
+
+    if not value.is_finite():
+        raise ValueError(_ACCOUNT_LIMIT_ERROR)
+    if value < MIN_ON_ACCOUNT_LIMIT or value > MAX_ON_ACCOUNT_LIMIT:
+        raise ValueError(_ACCOUNT_LIMIT_ERROR)
+    if value != value.quantize(Decimal('0.01')):
+        raise ValueError(_ACCOUNT_LIMIT_PRECISION_ERROR)
+
+    return value
+
+
+def get_default_on_account_limit():
+    """Return the configured On Account Limit default, falling back to 0.
+
+    A missing row and a corrupt row both yield the documented default of 0
+    (new customers get no credit until the store raises the limit), matching
+    the margin setting's fallback behaviour.
+    """
+    stored = (
+        AppSetting.objects
+        .filter(key=DEFAULT_ON_ACCOUNT_LIMIT_KEY)
+        .values_list('value', flat=True)
+        .first()
+    )
+    if stored is None:
+        return DEFAULT_ON_ACCOUNT_LIMIT
+    try:
+        return normalize_on_account_limit(stored)
+    except ValueError:
+        # A corrupt row (for example hand-edited in the DB) must not break
+        # customer creation; the documented fallback is the fresh-install
+        # default.
+        return DEFAULT_ON_ACCOUNT_LIMIT
+
+
+def set_default_on_account_limit(raw):
+    """Validate and persist *raw*, returning the stored Decimal value."""
+    value = normalize_on_account_limit(raw)
+    AppSetting.objects.update_or_create(
+        key=DEFAULT_ON_ACCOUNT_LIMIT_KEY,
+        defaults={'value': _canonical(value)},
+    )
+    return value
