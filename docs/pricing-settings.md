@@ -80,6 +80,9 @@ arrive with the stock:
    - `Product.price` = `unit_cost / (1 - markup_margin / 100)`.
 3. The retail price shown on the Inventory table and used to default sale
    prices is that derived value. It is read-only through the product API.
+   The Receive dialog also shows a read-only preview that updates as you type a
+   unit cost; see
+   [New suppliers and the derived retail price when receiving stock](receive-supplier-and-price.md).
 
 Changing a product's **Markup margin (%)** later re-derives the price from the
 last received cost immediately.

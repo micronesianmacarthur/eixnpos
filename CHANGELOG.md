@@ -34,6 +34,17 @@ Changes are listed under `Unreleased` until a release is cut.
   `products.0008` and `inventory.0009` (the latter backfills every existing
   cost layer to `remaining = quantity` and links it to its receipt line where
   unambiguous). See [the pricing guide](docs/pricing-settings.md).
+- **Inline supplier creation and derived-price control on receiving.** The
+  **Receive stock** dialog has a **+ New** button that opens a create-only
+  **New supplier** modal (name required, trimmed and case-insensitively
+  unique). The new supplier is added to the dropdown and auto-selected without
+  losing the receipt form; a failed supplier list load shows **Try again** and
+  blocks receiving until it succeeds. The dialog also shows **Retail price
+  (derived)** as a read-only USD preview: the receipt stores the price derived
+  from the received unit cost and the product's margin, ignores any submitted
+  price, and returns the persisted `cost`/`price`/`markup_margin` in its 201
+  response. Applying the update adds migration `suppliers.0002`. See
+  [the guide](docs/receive-supplier-and-price.md).
 - **Default target margin.** Managers and admins can set a store-wide
   **Default target margin (%)** in the new **Pricing** tab of Settings; fresh
   installs start at 15 and valid values are 0–100 with up to 2 decimal places.

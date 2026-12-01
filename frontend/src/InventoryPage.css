@@ -127,6 +127,63 @@
   color: var(--mm-text);
 }
 
+/* Inline supplier create on the receive dialog */
+.receive-supplier-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.receive-supplier-row .mm-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.receive-supplier-row .mm-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.receive-supplier-status {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0;
+  font-size: 13px;
+}
+
+.receive-supplier-error {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Read-only derived retail price preview */
+.receive-price-value {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--mm-text);
+  font-variant-numeric: tabular-nums;
+  background: var(--mm-surface-muted);
+  border: 1px solid var(--mm-border);
+  border-radius: var(--mm-radius-sm);
+}
+
+.receive-price-hint {
+  color: var(--mm-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.new-supplier-form {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
 @media (max-width: 768px) {
   .inventory-toolbar {
     align-items: stretch;

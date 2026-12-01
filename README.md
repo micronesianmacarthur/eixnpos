@@ -74,6 +74,9 @@ especially §7.
   — which fields belong on a product and which belong on a receipt, how to
   record a delivery, FIFO consumption and COGS, worked receive/sale examples,
   API changes and migration notes.
+- [New suppliers and the derived retail price when receiving stock](docs/receive-supplier-and-price.md)
+  — the inline **+ New** supplier modal on the Receive dialog, name validation,
+  auto-selection, and the read-only derived price control.
 - [Requirements summary: catalog, receiving and FIFO](docs/requirements-summary-catalog-receiving-fifo.md)
   — the T15 requirements and where each is satisfied.
 - [Register session lifecycle: manual close only](docs/register-session-lifecycle.md)
