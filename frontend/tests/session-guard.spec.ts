@@ -56,6 +56,9 @@ function json(data: unknown, status = 200) {
 /**
  * Installs mocks for the endpoints the guard path touches. `sessions` controls
  * what GET /api/sessions/ returns; a created session is echoed back on POST.
+ * GET /api/sessions/current/ is the guard's own question and is derived from
+ * the same `sessions` option, so the guard and the list agree — exactly as the
+ * backend does.
  */
 async function installApiMocks(
   page: Page,
@@ -63,6 +66,17 @@ async function installApiMocks(
 ): Promise<NetworkMonitor> {
   const monitor: NetworkMonitor = { external: [], failed: [], createSessionBodies: [] };
   const sessionList = options.sessions ?? [OPEN_SESSION];
+  const currentSession = sessionList.length > 0
+    ? {
+        open: true,
+        sessionId: String(OPEN_SESSION.id),
+        startedAt: OPEN_SESSION.opened_at,
+        startingCash: OPEN_SESSION.starting_cash,
+        register: 1,
+        day: '2026-11-06',
+        carriedOver: false,
+      }
+    : { open: false };
 
   page.on('requestfailed', (request) => {
     const url = new URL(request.url());
@@ -106,6 +120,10 @@ async function installApiMocks(
       await route.fulfill(json({ ...OPEN_SESSION, ...payload }, 201));
       return;
     }
+    if (path === '/api/sessions/current/') {
+      await route.fulfill(json(currentSession));
+      return;
+    }
     if (path === '/api/sessions/') {
       await route.fulfill(json(sessionList));
       return;
@@ -140,7 +158,7 @@ async function clickNav(page: Page, label: string) {
 }
 
 /**
- * With no open session the guard must show the StartSessionModal instead of
+ * With no open session the guard must show the start-shift dialog instead of
  * opening the requested transaction screen.
  */
 test('no open session: clicking Sales opens the modal and not the sales screen', async ({
@@ -155,7 +173,7 @@ test('no open session: clicking Sales opens the modal and not the sales screen',
   // The guard mounts on /sales, finds no session, and renders the modal in
   // place of the target screen — the sales page never opens.
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('dialog')).toContainText('Start session');
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Start your shift' })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toHaveCount(0);
 
   expectNoNetworkIssues(monitor);
@@ -169,9 +187,9 @@ test('no open session: dismissing the modal stays on the current screen', async 
   await clickNav(page, 'Sales');
   await expect(page.getByRole('dialog')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
-  // Cancel returns to the dashboard (the screen we came from); the sales
+  // Dismissing returns to the dashboard (the screen we came from); the sales
   // screen stays closed.
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
@@ -192,7 +210,7 @@ test('no open session: starting a session continues the requested navigation', a
   await expect(page.getByRole('dialog')).toBeVisible();
 
   await page.getByLabel('Starting cash').fill('25.00');
-  await page.getByRole('button', { name: 'Start Session' }).click();
+  await page.getByRole('button', { name: 'Start shift' }).click();
 
   // Starting the session creates it and proceeds to the originally requested
   // screen (Sales), now that a session is open.
@@ -230,24 +248,21 @@ test('starting cash validation: empty and negative amounts are rejected without 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   const cash = page.getByLabel('Starting cash');
-  const startButton = page.getByRole('button', { name: 'Start Session' });
+  const startButton = page.getByRole('button', { name: 'Start shift' });
 
-  // Empty input: the submit stays disabled and no session is created.
-  await expect(startButton).toBeDisabled();
+  // Empty input: the submit surfaces the validation message and never POSTs.
+  await startButton.click();
+  await expect(dialog.getByText('Enter a starting cash amount.')).toBeVisible();
   await expect(monitor.createSessionBodies).toEqual([]);
 
   // Negative amount: rejected with an inline error, still no POST.
   await cash.fill('-5');
+  await startButton.click();
   await expect(dialog.getByText('Starting cash cannot be negative.')).toBeVisible();
-  await expect(cash).toHaveAttribute('aria-invalid', 'true');
-  await expect(startButton).toBeDisabled();
   await expect(monitor.createSessionBodies).toEqual([]);
 
-  // Correcting to a valid amount clears the error and enables the submit
-  // (and the user is no longer blocked).
+  // Correcting to a valid amount and submitting starts the session.
   await cash.fill('40');
-  await expect(dialog.getByText('Starting cash cannot be negative.')).toHaveCount(0);
-  await expect(startButton).toBeEnabled();
   await startButton.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toBeVisible();
   expect(monitor.createSessionBodies).toEqual([{ starting_cash: '40.00' }]);
@@ -290,7 +305,7 @@ test('no open session: Sales Manager and Close are gated too', async ({ page }) 
   for (const label of ['Sales Manager', 'Close']) {
     await clickNav(page, label);
     await expect(page.getByRole('dialog')).toBeVisible();
-    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   }
 

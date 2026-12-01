@@ -247,10 +247,11 @@ class DashboardPromptNeverClosesTests(CarryoverTestBase):
             session_payload = self.api.get('/api/dashboard/sessions/current/')
             self.assertEqual(session_payload.status_code, 200, session_payload.data)
             data = session_payload.json()
-            # Today's list is empty (the shift started yesterday) — this is
-            # the state that historically produced the "close it for you"
-            # prompt; it must remain informational only.
-            self.assertIs(data['open'], False)
+            # Today's list is empty (the shift started yesterday), but the
+            # shift is still OPEN — the same answer Sales and Close get from
+            # /api/sessions/current/. This state historically produced the
+            # contradictory "No open shift" + close-link dashboard card.
+            self.assertIs(data['open'], True)
             self.assertEqual(data['previous_day_count'], 1)
             carried = data['previous_day_sessions'][0]
             self.assertEqual(carried['session_id'], session.id)

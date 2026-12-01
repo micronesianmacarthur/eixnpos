@@ -62,10 +62,15 @@ export interface DashboardOpenSession {
 }
 
 /**
- * Current-session payload (contract §5.5). ``open`` is false when there are
- * no open shifts; ``sessions`` is empty then. ``session`` is a backward-
- * compatible single-session accessor (the first open shift, same shape as the
- * pre-B2 response) or ``{open: false}``.
+ * Current-session payload (contract §5.5). ``open`` is true when ANY unclosed
+ * shift is visible to the caller — today's or one carried over from an earlier
+ * business day — which is the same answer ``GET /api/sessions/current/`` gives
+ * the Sales and Close screens. ``count`` counts today's shifts only
+ * (``sessions``); carryovers live in ``previous_day_sessions``.
+ *
+ * ``session`` is a backward-compatible single-session accessor using the same
+ * fallback order as ``/api/sessions/current/``: today's first open shift, else
+ * the earliest earlier-day open shift tagged ``open: true``, or ``{open: false}``.
  *
  * ``previous_day_sessions`` lists open shifts from an EARLIER business day.
  * Sessions never close automatically, so a shift left open at midnight is
@@ -76,7 +81,7 @@ export interface DashboardSession {
   count: number;
   business_day: string;
   sessions: DashboardOpenSession[];
-  session?: DashboardOpenSession | { open: boolean };
+  session?: (DashboardOpenSession & { open?: true }) | { open: false };
   /** Open shifts opened on a business day before `business_day`. */
   previous_day_sessions?: DashboardOpenSession[];
   previous_day_count?: number;
