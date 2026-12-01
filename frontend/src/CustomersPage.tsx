@@ -2,11 +2,17 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import {
+  DEFAULT_ON_ACCOUNT_LIMIT,
+  formatOnAccountLimit,
+  onAccountLimitFromSettings,
+} from './customerSettings';
 import { formatDateTime } from './datetime';
 import './CustomersPage.css';
 
@@ -111,6 +117,13 @@ function CustomersPage() {
   const [form, setForm] = useState<CustomerForm>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [formSaving, setFormSaving] = useState(false);
+  // The On Account Limit on a NEW customer starts from the store-wide default.
+  // The limit field stays empty and disabled until that default arrives so a
+  // value the user typed is never overwritten by the fetch.
+  const [defaultLimitStatus, setDefaultLimitStatus] = useState<
+    'idle' | 'loading' | 'loaded' | 'failed'
+  >('idle');
+  const defaultLimitRequest = useRef(0);
 
   const [payOpen, setPayOpen] = useState(false);
   const [payAmount, setPayAmount] = useState('');
@@ -263,13 +276,57 @@ function CustomersPage() {
     );
   }, [selectedTransactions]);
 
+  /** Ignore any default-limit fetch still in flight (form closed or replaced). */
+  const cancelDefaultLimitRequest = () => {
+    defaultLimitRequest.current += 1;
+  };
+
+  /**
+   * Read the store-wide On Account Limit and use it as the starting value for
+   * the New Customer form. The default is advisory: when it cannot be read the
+   * form starts from 0 and stays usable, and the field is left alone if the
+   * user already has a value in it.
+   */
+  const loadDefaultOnAccountLimit = async () => {
+    const requestId = defaultLimitRequest.current + 1;
+    defaultLimitRequest.current = requestId;
+    setDefaultLimitStatus('loading');
+
+    const applyDefault = (value: number) => {
+      setForm((current) =>
+        current.credit_limit === ''
+          ? { ...current, credit_limit: formatOnAccountLimit(value) }
+          : current,
+      );
+    };
+
+    try {
+      const data = await apiFetch<unknown>('/api/settings/customers/');
+      if (defaultLimitRequest.current !== requestId) {
+        return;
+      }
+      applyDefault(onAccountLimitFromSettings(data));
+      setDefaultLimitStatus('loaded');
+    } catch {
+      if (defaultLimitRequest.current !== requestId) {
+        return;
+      }
+      applyDefault(DEFAULT_ON_ACCOUNT_LIMIT);
+      setDefaultLimitStatus('failed');
+    }
+  };
+
   const openCreate = () => {
-    setForm(EMPTY_FORM);
+    cancelDefaultLimitRequest();
+    setForm({ ...EMPTY_FORM, credit_limit: '' });
     setFormError('');
     setFormMode('create');
+    void loadDefaultOnAccountLimit();
   };
 
   const openEdit = (customer: Customer) => {
+    cancelDefaultLimitRequest();
+    setDefaultLimitStatus('idle');
     setForm({
       name: customer.name,
       phone: customer.phone,
@@ -285,6 +342,8 @@ function CustomersPage() {
     if (formSaving) {
       return;
     }
+    cancelDefaultLimitRequest();
+    setDefaultLimitStatus('idle');
     setFormMode('closed');
   };
 
@@ -776,7 +835,33 @@ function CustomersPage() {
                         credit_limit: event.target.value,
                       }))
                     }
+                    disabled={
+                      formMode === 'create' && defaultLimitStatus === 'loading'
+                    }
+                    aria-describedby={
+                      formMode === 'create' && defaultLimitStatus !== 'idle'
+                        ? 'customer-credit-limit-default-hint'
+                        : undefined
+                    }
                   />
+                  {formMode === 'create' &&
+                    defaultLimitStatus === 'loading' && (
+                      <small
+                        className="field-hint"
+                        id="customer-credit-limit-default-hint"
+                      >
+                        Loading the store default…
+                      </small>
+                    )}
+                  {formMode === 'create' &&
+                    defaultLimitStatus === 'failed' && (
+                      <small
+                        className="field-hint"
+                        id="customer-credit-limit-default-hint"
+                      >
+                        Could not load the store default; starting from 0.
+                      </small>
+                    )}
                 </label>
               </div>
 
