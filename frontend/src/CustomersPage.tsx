@@ -2,11 +2,17 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react';
 import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
+import {
+  DEFAULT_ON_ACCOUNT_LIMIT,
+  formatOnAccountLimit,
+  onAccountLimitFromSettings,
+} from './customerSettings';
 import { formatDateTime } from './datetime';
 import './CustomersPage.css';
 
@@ -60,13 +66,6 @@ interface TransactionRow {
   status: string;
 }
 
-/**
- * On Account Limit used when a customer is first allowed to charge on account
- * and no limit has been entered yet. A fresh customer starts at 0 — no credit —
- * until a manager enters an explicit ceiling.
- */
-const DEFAULT_ON_ACCOUNT_LIMIT = '0';
-
 const EMPTY_FORM: CustomerForm = {
   name: '',
   phone: '',
@@ -119,6 +118,17 @@ function CustomersPage() {
   const [form, setForm] = useState<CustomerForm>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [formSaving, setFormSaving] = useState(false);
+  // The On Account Limit on a NEW customer starts from the store-wide default.
+  // The limit field stays empty and disabled until that default arrives so a
+  // value the user typed is never overwritten by the fetch.
+  const [defaultLimitStatus, setDefaultLimitStatus] = useState<
+    'idle' | 'loading' | 'loaded' | 'failed'
+  >('idle');
+  const defaultLimitRequest = useRef(0);
+  // Latest store-wide default as input text. It is applied to the form only
+  // when the user turns Allow On Account Charge on, so the disabled limit field
+  // never shows a value the customer is not allowed to use.
+  const defaultLimitValue = useRef<string | null>(null);
 
   const [payOpen, setPayOpen] = useState(false);
   const [payAmount, setPayAmount] = useState('');
@@ -273,13 +283,61 @@ function CustomersPage() {
     );
   }, [selectedTransactions]);
 
+  /** Ignore any default-limit fetch still in flight (form closed or replaced). */
+  const cancelDefaultLimitRequest = () => {
+    defaultLimitRequest.current += 1;
+  };
+
+  /**
+   * Read the store-wide On Account Limit and use it as the starting value for
+   * the New Customer form. The default is advisory: when it cannot be read the
+   * form starts from 0 and stays usable, and the field is left alone if the
+   * user already has a value in it.
+   */
+  const loadDefaultOnAccountLimit = async () => {
+    const requestId = defaultLimitRequest.current + 1;
+    defaultLimitRequest.current = requestId;
+    setDefaultLimitStatus('loading');
+
+    const applyDefault = (value: number) => {
+      const text = formatOnAccountLimit(value);
+      defaultLimitValue.current = text;
+      setForm((current) =>
+        current.allow_on_account_charge && current.on_account_limit === ''
+          ? { ...current, on_account_limit: text }
+          : current,
+      );
+    };
+
+    try {
+      const data = await apiFetch<unknown>('/api/settings/customers/');
+      if (defaultLimitRequest.current !== requestId) {
+        return;
+      }
+      applyDefault(onAccountLimitFromSettings(data));
+      setDefaultLimitStatus('loaded');
+    } catch {
+      if (defaultLimitRequest.current !== requestId) {
+        return;
+      }
+      applyDefault(DEFAULT_ON_ACCOUNT_LIMIT);
+      setDefaultLimitStatus('failed');
+    }
+  };
+
   const openCreate = () => {
-    setForm(EMPTY_FORM);
+    cancelDefaultLimitRequest();
+    defaultLimitValue.current = null;
+    setForm({ ...EMPTY_FORM });
     setFormError('');
     setFormMode('create');
+    void loadDefaultOnAccountLimit();
   };
 
   const openEdit = (customer: Customer) => {
+    cancelDefaultLimitRequest();
+    defaultLimitValue.current = null;
+    setDefaultLimitStatus('idle');
     setForm({
       name: customer.name,
       phone: customer.phone,
@@ -299,22 +357,42 @@ function CustomersPage() {
     if (formSaving) {
       return;
     }
+    cancelDefaultLimitRequest();
+    setDefaultLimitStatus('idle');
     setFormMode('closed');
   };
 
   /**
    * Toggling on-account charging on enables the limit input and seeds it with a
-   * usable value; toggling it off disables the input and clears the value so a
-   * stale limit is never submitted.
+   * usable value: the customer's existing limit first, then the store-wide
+   * default, then 0. Toggling it off disables the input and clears the value so
+   * a stale limit is never submitted.
    */
   const handleOnAccountToggle = (checked: boolean) => {
-    setForm((current) => ({
-      ...current,
-      allow_on_account_charge: checked,
-      on_account_limit: checked
-        ? current.on_account_limit || DEFAULT_ON_ACCOUNT_LIMIT
-        : '',
-    }));
+    setForm((current) => {
+      if (!checked) {
+        return {
+          ...current,
+          allow_on_account_charge: false,
+          on_account_limit: '',
+        };
+      }
+
+      // While the store default is still loading the field stays empty so the
+      // fetched value can seed it without overwriting a user-entered limit.
+      const seeded =
+        current.on_account_limit ||
+        (defaultLimitStatus === 'loading'
+          ? ''
+          : (defaultLimitValue.current ??
+            formatOnAccountLimit(DEFAULT_ON_ACCOUNT_LIMIT)));
+
+      return {
+        ...current,
+        allow_on_account_charge: true,
+        on_account_limit: seeded,
+      };
+    });
   };
 
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -360,7 +438,7 @@ function CustomersPage() {
       // manager turns charging on and enters one.
       on_account_limit: allowOnAccountCharge
         ? String(onAccountLimitValue)
-        : DEFAULT_ON_ACCOUNT_LIMIT,
+        : formatOnAccountLimit(DEFAULT_ON_ACCOUNT_LIMIT),
       notes: form.notes,
     };
 
@@ -831,9 +909,18 @@ function CustomersPage() {
                       on_account_limit: event.target.value,
                     }))
                   }
-                  disabled={!form.allow_on_account_charge}
+                  disabled={
+                    !form.allow_on_account_charge ||
+                    (formMode === 'create' && defaultLimitStatus === 'loading')
+                  }
                   required={form.allow_on_account_charge}
-                  aria-describedby="customer-on-account-limit-hint"
+                  aria-describedby={
+                    formMode === 'create' &&
+                    (defaultLimitStatus === 'loading' ||
+                      defaultLimitStatus === 'failed')
+                      ? 'customer-on-account-limit-hint customer-on-account-limit-default-hint'
+                      : 'customer-on-account-limit-hint'
+                  }
                 />
               </label>
               <p className="customer-on-account-hint" id="customer-on-account-limit-hint">
@@ -841,6 +928,22 @@ function CustomersPage() {
                   ? 'Maximum this customer may owe on account at one time.'
                   : 'Turn on Allow On Account Charge to set a limit.'}
               </p>
+              {formMode === 'create' && defaultLimitStatus === 'loading' && (
+                <small
+                  className="field-hint"
+                  id="customer-on-account-limit-default-hint"
+                >
+                  Loading the store default…
+                </small>
+              )}
+              {formMode === 'create' && defaultLimitStatus === 'failed' && (
+                <small
+                  className="field-hint"
+                  id="customer-on-account-limit-default-hint"
+                >
+                  Could not load the store default; starting from 0.
+                </small>
+              )}
 
               <label className="field">
                 <span>Notes</span>

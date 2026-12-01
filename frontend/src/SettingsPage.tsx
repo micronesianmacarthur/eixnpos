@@ -22,6 +22,15 @@ import {
   type PricingSettings,
 } from './pricingSettings';
 import {
+  DEFAULT_ON_ACCOUNT_LIMIT,
+  MAX_ON_ACCOUNT_LIMIT,
+  MIN_ON_ACCOUNT_LIMIT,
+  formatOnAccountLimit,
+  onAccountLimitFromSettings,
+  parseOnAccountLimit,
+  type CustomerSettings,
+} from './customerSettings';
+import {
   UTC_TIMEZONE,
   getTimeZoneOptions,
   timeZoneForApi,
@@ -29,16 +38,18 @@ import {
 } from './timezones';
 import './SettingsPage.css';
 
-type TabId = 'store' | 'pricing' | 'backup' | 'appearance';
+type TabId = 'store' | 'pricing' | 'customers' | 'backup' | 'appearance';
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'store', label: 'Store' },
   { id: 'pricing', label: 'Pricing' },
+  { id: 'customers', label: 'Customers' },
   { id: 'backup', label: 'Backup' },
   { id: 'appearance', label: 'Appearance' },
 ];
 
 const DEFAULT_MARGIN_TEXT = formatTargetMarginPercent(DEFAULT_TARGET_MARGIN_PERCENT);
+const DEFAULT_LIMIT_TEXT = formatOnAccountLimit(DEFAULT_ON_ACCOUNT_LIMIT);
 
 /** The Django admin site lives on the backend origin. In dev and e2e the SPA is
  *  served from a different origin than the API (only `/api` is proxied), so a
@@ -349,9 +360,102 @@ export default function SettingsPage() {
   const isPricingDirty =
     !parsedMarginInput.ok || parsedMarginInput.value !== savedMargin;
 
+  // Customers -------------------------------------------------------------
+  /** The on-account limit input as typed; starts at the fresh-install default
+   *  (0 = no credit allowed) so the tab shows something sane before the
+   *  settings request resolves. */
+  const [limitInput, setLimitInput] = useState(DEFAULT_LIMIT_TEXT);
+  /** The limit as last confirmed by the server, used for dirty detection. */
+  const [savedLimit, setSavedLimit] = useState(DEFAULT_ON_ACCOUNT_LIMIT);
+  const [customersLoading, setCustomersLoading] = useState(true);
+  const [customersLoadFailed, setCustomersLoadFailed] = useState(false);
+  const [customersSaving, setCustomersSaving] = useState(false);
+  const [customersError, setCustomersError] = useState('');
+  const [customersSaved, setCustomersSaved] = useState('');
+
+  const loadCustomers = useCallback(async () => {
+    try {
+      const data = await apiFetch<CustomerSettings>('/api/settings/customers/');
+      const limit = onAccountLimitFromSettings(data);
+      setLimitInput(formatOnAccountLimit(limit));
+      setSavedLimit(limit);
+      setCustomersLoadFailed(false);
+      setCustomersError('');
+      setCustomersSaved('');
+    } catch {
+      // The saved value is unknown, so do not show an editable form: the user
+      // could otherwise overwrite a limit they never saw.
+      setCustomersLoadFailed(true);
+      setLimitInput(DEFAULT_LIMIT_TEXT);
+      setSavedLimit(DEFAULT_ON_ACCOUNT_LIMIT);
+      setCustomersError(
+        `Failed to load customer settings. The default of ${DEFAULT_ON_ACCOUNT_LIMIT} is used until they load.`,
+      );
+    } finally {
+      setCustomersLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCustomers();
+  }, [loadCustomers]);
+
+  /** Re-run the load after a failure, showing the spinner meanwhile. */
+  const handleCustomersRetry = () => {
+    setCustomersLoading(true);
+    setCustomersError('');
+    setCustomersSaved('');
+    void loadCustomers();
+  };
+
+  const handleLimitField = (value: string) => {
+    setLimitInput(value);
+    setCustomersError('');
+    setCustomersSaved('');
+  };
+
+  const handleCustomersSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const parsed = parseOnAccountLimit(limitInput);
+    if (!parsed.ok) {
+      setCustomersError(parsed.error);
+      setCustomersSaved('');
+      return;
+    }
+    setCustomersSaving(true);
+    setCustomersError('');
+    setCustomersSaved('');
+    try {
+      const data = await apiFetch<CustomerSettings>('/api/settings/customers/', {
+        method: 'PATCH',
+        body: JSON.stringify({ default_on_account_limit: parsed.value }),
+      });
+      // Trust the server's echo: it is the value that will be used next load.
+      const limit = onAccountLimitFromSettings(data);
+      setLimitInput(formatOnAccountLimit(limit));
+      setSavedLimit(limit);
+      setCustomersSaved('Customer settings saved.');
+    } catch (err) {
+      setCustomersError(err instanceof ApiError ? err.message : 'Failed to save customer settings');
+    } finally {
+      setCustomersSaving(false);
+    }
+  };
+
+  /** Discard an unsaved limit edit by restoring the last server-confirmed value. */
+  const handleCustomersCancel = () => {
+    setLimitInput(formatOnAccountLimit(savedLimit));
+    setCustomersError('');
+    setCustomersSaved('');
+  };
+
+  const parsedLimitInput = parseOnAccountLimit(limitInput);
+  const isCustomersDirty =
+    !parsedLimitInput.ok || parsedLimitInput.value !== savedLimit;
+
   // Dirty-state guard: warn on browser-level close/reload when the Store,
-  // Pricing, or Backup section has unsaved edits.
-  const dirty = isStoreDirty || isBackupDirty || isPricingDirty;
+  // Pricing, Customers, or Backup section has unsaved edits.
+  const dirty = isStoreDirty || isBackupDirty || isPricingDirty || isCustomersDirty;
   useEffect(() => {
     if (!dirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -548,7 +652,7 @@ export default function SettingsPage() {
         <div>
           <h1 className="mm-page-title">Settings</h1>
           <p className="mm-page-subtitle">
-            Configure store details, pricing, backup path, and preferences.
+            Configure store details, pricing, customer defaults, backup path, and preferences.
           </p>
         </div>
       </header>
@@ -689,6 +793,99 @@ export default function SettingsPage() {
                 </button>
                 <button type="submit" className="mm-btn mm-btn--primary" disabled={pricingSaving}>
                   {pricingSaving ? 'Saving...' : 'Save'}
+                </button>
+              </footer>
+            </form>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="settings-panel"
+        role="tabpanel"
+        id="settings-panel-customers"
+        aria-labelledby="settings-tab-customers"
+        hidden={activeTab !== 'customers'}
+      >
+        <div className="mm-card">
+          <div className="mm-card-header">
+            <div>
+              <h2 className="mm-card-title">Customers</h2>
+              <p className="mm-card-subtitle">
+                Default on account limit used for new customers.
+              </p>
+            </div>
+          </div>
+          {customersLoading ? (
+            <p className="mm-loading">
+              <span className="mm-spinner" aria-hidden="true" />
+              Loading customer settings...
+            </p>
+          ) : customersLoadFailed ? (
+            <div className="settings-form">
+              <p className="mm-alert mm-alert--danger settings-notice" role="alert">
+                {customersError}
+              </p>
+              <div className="settings-row">
+                <button
+                  type="button"
+                  className="mm-btn mm-btn--outline"
+                  onClick={handleCustomersRetry}
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form className="settings-form" onSubmit={handleCustomersSubmit} noValidate>
+              <div className="mm-field">
+                <label className="mm-label" htmlFor="settings-on-account-limit">
+                  On Account Limit
+                </label>
+                <input
+                  id="settings-on-account-limit"
+                  className="mm-input settings-limit-input"
+                  type="number"
+                  name="default_on_account_limit"
+                  value={limitInput}
+                  onChange={(event) => handleLimitField(event.target.value)}
+                  min={MIN_ON_ACCOUNT_LIMIT}
+                  max={MAX_ON_ACCOUNT_LIMIT}
+                  step="0.01"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  aria-describedby="settings-on-account-limit-hint"
+                  aria-invalid={customersError ? true : undefined}
+                  required
+                  aria-required="true"
+                />
+              </div>
+              <p className="mm-hint settings-hint" id="settings-on-account-limit-hint">
+                Pre-fills the On Account Limit on the New Customer form. Enter an amount between{' '}
+                {MIN_ON_ACCOUNT_LIMIT} and {MAX_ON_ACCOUNT_LIMIT}, with up to 2 decimal places. 0
+                means no credit allowed.
+              </p>
+              {customersError && (
+                <p className="mm-alert mm-alert--danger settings-notice" role="alert">
+                  {customersError}
+                </p>
+              )}
+              {customersSaved && (
+                <p className="mm-alert mm-alert--success settings-notice" role="status">
+                  {customersSaved}
+                </p>
+              )}
+              <footer className="mm-card-footer">
+                <button
+                  type="button"
+                  className="mm-btn mm-btn--ghost"
+                  onClick={handleCustomersCancel}
+                  disabled={customersSaving}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="mm-btn mm-btn--primary" disabled={customersSaving}>
+                  {customersSaving ? 'Saving...' : 'Save'}
                 </button>
               </footer>
             </form>

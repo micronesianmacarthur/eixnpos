@@ -7,9 +7,12 @@ from rest_framework import serializers
 from accounts.permissions import IsManagerOrAdmin
 from .models import BusinessInfo
 from .services import (
+    DEFAULT_ON_ACCOUNT_LIMIT_KEY,
     DEFAULT_TARGET_MARGIN_PERCENT_KEY,
+    get_default_on_account_limit,
     get_default_target_margin_percent,
     normalize_timezone,
+    set_default_on_account_limit,
     set_default_target_margin_percent,
 )
 
@@ -98,4 +101,45 @@ def pricing_settings_view(request):
     except ValueError as exc:
         raise ValidationError({DEFAULT_TARGET_MARGIN_PERCENT_KEY: [str(exc)]})
     return Response(_pricing_settings_payload(value))
+
+
+def _customer_settings_payload(value):
+    """Render the On Account Limit as a JSON number (500 rather than "500.00")."""
+    number = int(value) if value == value.to_integral_value() else float(value)
+    return {DEFAULT_ON_ACCOUNT_LIMIT_KEY: number}
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def customer_settings_view(request):
+    """Read or update the store-wide customer defaults.
+
+    GET is available to every authenticated role (the New Customer form needs
+    the default On Account Limit for cashiers too); changing a setting is
+    manager/admin-only, matching the rest of the settings surface.
+    """
+    if request.method != 'GET' and not IsManagerOrAdmin().has_permission(request, view=None):
+        raise PermissionDenied(IsManagerOrAdmin.message)
+
+    if request.method == 'GET':
+        return Response(_customer_settings_payload(get_default_on_account_limit()))
+
+    data = request.data
+    if not hasattr(data, 'keys'):
+        raise ValidationError({'detail': 'Request body must be a JSON object.'})
+    unknown = sorted(set(data.keys()) - {DEFAULT_ON_ACCOUNT_LIMIT_KEY})
+    if unknown:
+        raise ValidationError({
+            'detail': 'Unknown setting(s): {}.'.format(', '.join(unknown)),
+        })
+    if DEFAULT_ON_ACCOUNT_LIMIT_KEY not in data:
+        raise ValidationError({
+            DEFAULT_ON_ACCOUNT_LIMIT_KEY: ['This field is required.'],
+        })
+
+    try:
+        value = set_default_on_account_limit(data[DEFAULT_ON_ACCOUNT_LIMIT_KEY])
+    except ValueError as exc:
+        raise ValidationError({DEFAULT_ON_ACCOUNT_LIMIT_KEY: [str(exc)]})
+    return Response(_customer_settings_payload(value))
 
