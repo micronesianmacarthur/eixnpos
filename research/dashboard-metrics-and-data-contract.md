@@ -105,15 +105,16 @@ Returns **all open shifts for the business day**, scoped by caller tier:
 - **Cashier callers** see only sessions on registers they may operate (a register with an empty `cashiers` M2M is accessible by everyone, or the register lists the caller) — the same register-resolution rule the sessions API uses. The cashier tier resolves the accessible registers with a **single query** — `Q(register__cashiers__isnull=True) | Q(register__cashiers=user)` + `distinct()` (S4), so the query count is constant regardless of register count.
 - All seven dashboard read endpoints, including this one, require only authentication (`IsDashboardReader`): cashiers receive 200 and see the register-scoped sessions above. The backup-status endpoint is the sole manager-tier exception (§5.8).
 
-If there is none open, `open` is false and `sessions` is empty. When open, the envelope is:
+If there is no unclosed session at all (today or earlier), `open` is false and
+both lists are empty. When open, the envelope is:
 
 | Field | Definition |
 |---|---|
-| `open` | true when at least one session is open |
-| `count` | number of open sessions |
-| `business_day` | `"YYYY-MM-DD"` (business-local day shared by all returned sessions) |
-| `sessions` | array of open-session objects (below) |
-| `session` | backward-compatible accessor: the first open-session object (same shape as the pre-B2 single response) or `{open: false}` |
+| `open` | true when at least one unclosed session is visible to the caller — today's **or** one carried over from an earlier business day. This is the same truth `GET /api/sessions/current/` (below, §5) gives the Sales and Close screens, so the dashboard card can never claim "No open shift" while a shift is listed for closing. |
+| `count` | number of open sessions in `sessions` (**today only**) |
+| `business_day` | `"YYYY-MM-DD"` (business-local day shared by `sessions`) |
+| `sessions` | array of open-session objects (below) opened on `business_day` |
+| `session` | backward-compatible single-session accessor, same fallback order as `/api/sessions/current/`: the first of `sessions`, else the earliest of `previous_day_sessions` tagged `open: true`, else `{open: false}` |
 | `previous_day_sessions` | open-session objects (same shape) whose `business_day` is **before** today — i.e. shifts left open on an earlier day. Nothing closes a session automatically, so these remain open until a user closes them. Scoped by **register access for every caller tier, managers included** — a register with an empty `cashiers` M2M, or one that lists the caller — because each row links into the register-scoped close API. Link visibility and closability therefore always agree; the wider manager visibility above applies to `sessions` (today) only. |
 | `previous_day_count` | `len(previous_day_sessions)` |
 
@@ -336,13 +337,13 @@ The dashboard page lives at `/` (the authenticated app landing; **see the S5 rou
 3. **Chart.** Monthly revenue bar chart (primary y). Optional secondary axis = `avg_basket`. M/M change shown as a small annotated table or a third series. Zero/negative revenue months render as a visible "0" axis tick, never as a missing bar.
 4. **Top items.** Tabs for `Today / Week / Month`. Table with `Rank | Product | Units | Revenue | Avg unit price`. "N more" affordance when `total_items > 5`. **Tabs use roving-tabindex with arrow/Home/End keyboard navigation; the tab panel is `aria-labelledby` the panel's section heading (`top-items-title`), not the active tab** (S9).
 5. **Low-stock panel.** List of `Product | Stock | Min` rows, sorted ascending by stock. Header shows count. Empty state: `"No items below threshold"`. The 5th `Low stock` KPI tile scrolls to the low-stock panel on drill-down (S9).
-6. **Session card.** Shows the current open shift(s) for the business day, scoped by caller tier (§4.5). When `open:false`: `"No open shift — open a register to start selling"`. When exactly one shift is open: `"Open since <opened_at_local> · Register <register_name> · Opener <opened_by.username> · Starting cash $X"`. When multiple shifts are open (manager sees all registers): a summary header `"<N> open shifts · Across <N> registers"` plus one row per register — `"Open since <opened_at_local> · Register <register_name> · Opener <opened_by.username> · Starting cash $X"`. Each row may also list the register's `cashiers` (assigned user names). All `opened_at_local` rendering passes `businessTimezone` to `formatDateTime(value, businessTimezone)` (S2).
+6. **Session card.** Shows the current open shift(s), scoped by caller tier (§4.5), and derives both its status label and its call-to-action from ONE state (today's list + the earlier-day list): no shift at all → `"No open shift"` with a **Start shift** CTA (which enters the Sales guard's starting-cash dialog); only earlier-day shifts open → `"Open shift from an earlier day"` (or `"<N> open shifts from earlier days"`) with a **Close & reconcile** link per row — never `"No open shift"`; exactly one shift open today → `"Open since <opened_at_local> · Register <register_name> · Opener <opened_by.username> · Starting cash $X"`; multiple shifts open (manager sees all registers) → a summary header `"<N> open shifts · Across <N> registers"` plus one row per register — `"Open since <opened_at_local> · Register <register_name> · Opener <opened_by.username> · Starting cash $X"`. Each row may also list the register's `cashiers` (assigned user names). All `opened_at_local` rendering passes `businessTimezone` to `formatDateTime(value, businessTimezone)` (S2).
 7. **Empty states (by view).**
    - No sales today → KPI tiles `0` and a banner `"No completed sales today"` under the KPI row.
    - No monthly data → chart area shows axes with a placeholder `"No sales data yet"`.
    - No top items → `"No items sold in this period"`.
    - No low stock → `"No items below threshold"`.
-   - No open session → `"No open shift"`.
+   - No open session at all → `"No open shift"` plus the **Start shift** CTA. An unclosed earlier-day shift is NOT this state: the card reads `"Open shift from an earlier day"` and offers **Close & reconcile**.
    All empty states use the `mm-empty` / `mm-muted` design tokens (consistent with the existing `SalesManagerEmpty`).
 8. **Formatting.** All money via `Intl.NumberFormat('en-US', {style:'currency', currency:'USD'})`. All dates via the business-local timezone passed to `formatDateTime(value, businessTimeZone)` (S2). The client must never round a money value; it only formats it.
 9. **Stale data.** `DashboardPage` auto-refreshes every 30s and shows a "Data from <time>" pill — always the server's `generated_at` from the last successful composite payload — plus a separate manual Refresh button (S6). Until the first successful load the pill reads "Data not yet loaded"; it does **not** ever show a client-clock timestamp, and there is no stale-transition copy or clickable pill (the server timestamp is simply kept across a later failed refresh).

@@ -21,8 +21,10 @@ The API contract is in [Session API reference](../api/sessions-api.md).
 
 ## Start or resume a shift
 
-1. Open **Sales**. If there is no open session, the **Start session** modal asks
-   for starting cash; enter the drawer float and choose **Start Session**.
+1. Open **Sales**. If there is no open session, the **Start your shift** dialog
+   asks for starting cash; enter the drawer float and choose **Start shift**. (The
+   dashboard's Session card offers the same **Start shift** action when no shift
+   is open — it enters this dialog on the Sales screen.)
 2. If a shift from an earlier day is still open, no modal appears: you are
    already inside the carried shift. Cash sales from today are recorded against
    it. Nothing was auto-closed overnight, and nothing forced a restart.
@@ -52,7 +54,7 @@ capture the summary snapshot rolls the close back and the shift stays open.
 
 ## When an earlier-day shift is carried over
 
-- The dashboard's **Unclosed shift from an earlier day** section lists still-open
+- The dashboard's **Open shift from an earlier day** section lists still-open
   shifts from previous business days with their day and age. Use its **Close &
   reconcile** link to go straight to `/close?session=<id>` for that shift.
 - `GET /api/sessions/current/` (no `day` parameter) returns the carried shift as
@@ -90,7 +92,7 @@ capture the summary snapshot rolls the close back and the shift stays open.
 
 | What you see | Likely cause | What to do |
 | --- | --- | --- |
-| **Start session** modal although a shift is still open | Looking at a register/day with no matching open session, or an explicit `day` was used | Use the dashboard's **Close & reconcile** link, or query `current/` without `day` to resume the carried shift, before starting a new one |
+| **Start your shift** dialog although a shift is still open | Looking at a register/day with no matching open session, or an explicit `day` was used | Use the dashboard's **Close & reconcile** link, or query `current/` without `day` to resume the carried shift, before starting a new one |
 | `409 ... A shift opened on an earlier business day is still open on this register (business day YYYY-MM-DD)` | A start was attempted while an earlier shift is open | Close and reconcile that shift from its **Close & reconcile** link, then start the new shift |
 | `409 A session is already open on this register for this business day` | A start was attempted on a register/day that already has an open session | Close that session first or use a different register |
 | `403 You do not have access to this register` | Account is not in the register's `cashiers` list | Ask an admin to add you to that register |

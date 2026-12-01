@@ -59,8 +59,8 @@ as the shift stays unclosed and unreconciled.
 
 Because the shift is still open, the app's "current session" lookup returns it
 on Tuesday with `carriedOver: true`, so the Sales / Sales Manager / Close screens
-resume it and **no "Start a New Session" modal appears**. The dashboard also
-lists still-open older shifts under **Unclosed shift from an earlier day** with
+resume it and **no "Start your shift" dialog appears**. The dashboard also
+lists still-open older shifts under **Open shift from an earlier day** with
 their business day and age, plus a **Close & reconcile** link that takes you
 straight to `/close?session=<id>` to count and close that shift. The Close screen
 states that closing is always manual — nothing closes a shift automatically.
@@ -120,7 +120,7 @@ closed it for you.
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| **No session to close** on the Close screen | No open session on that register, or an explicit `day` was supplied that has none | On the dashboard, check **Unclosed shift from an earlier day** and use its **Close & reconcile** link; API callers can query `/api/sessions/current/?register=<id>` with no `day` to resume a carried shift and close it by ID |
+| **No session to close** on the Close screen | No open session on that register, or an explicit `day` was supplied that has none | On the dashboard, check **Open shift from an earlier day** and use its **Close & reconcile** link; API callers can query `/api/sessions/current/?register=<id>` with no `day` to resume a carried shift and close it by ID |
 | `409 ... A shift opened on an earlier business day is still open on this register (business day YYYY-MM-DD)` | A start was attempted on a register whose previous shift was carried over and is still open | Close and reconcile that shift from its **Close & reconcile** link, then start a new session |
 | `409 A session is already open on this register for this business day` | A start was attempted on a register/day that already has an open session | Close that session first, or start on a different register |
 | `403 You do not have access to this register` | Your account is not in the register's `cashiers` list | Ask an admin to add you to that register |
