@@ -780,7 +780,30 @@ class SaleViewSet(viewsets.ModelViewSet):
         note = request.data.get('note', '')
 
         if sale.total > 0 and not sale.payments.filter(voided=False).exists():
-            # Backward-compatible single cash payment for older clients.
+            # Guard the removal-created zero-tender case: every recorded tender
+            # was removed, so silently taking the backward-compatible cash path
+            # would record money that was never collected. The cart UI already
+            # disables Complete here; a direct/older client must say explicitly
+            # that it wants the full total recorded as cash.
+            removed_tenders = sale.payments.filter(voided=True).exists()
+            confirm_zero_tender = str(
+                request.data.get('confirm_zero_tender', '')
+            ).lower() in {'1', 'true', 'yes'}
+            if removed_tenders and not confirm_zero_tender:
+                return Response(
+                    {
+                        'detail': (
+                            'No live payments remain; the recorded payments were '
+                            'removed. Record a payment again, or confirm '
+                            'zero-tender completion with '
+                            'confirm_zero_tender=true to record the full total '
+                            'as cash.'
+                        )
+                    },
+                    status=400,
+                )
+            # Backward-compatible single cash payment for older clients (and for
+            # an explicitly confirmed zero-tender completion).
             self._record_complete_cash_payment(sale)
 
         if note:

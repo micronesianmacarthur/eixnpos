@@ -109,6 +109,14 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Changed
 
+- **Completing a sale with no live payments after a removal now needs an
+  explicit confirmation.** If every recorded tender on an open sale was removed,
+  `POST /api/sales/<id>/complete/` refuses (400) instead of silently recording
+  the full total as one cash payment that was never collected. Retender in the
+  cart (Complete stays disabled while the positive balance is uncovered), or
+  pass `confirm_zero_tender=true` to accept the back-compatible cash tender
+  deliberately. Sales that never had a recorded tender keep the previous
+  automatic-cash completion.
 - **The product form asks for catalog facts only.** **Supplier**, **Cost**,
   **Retail price**, the **Suggested price** hint, and **Initial stock** are
   gone from **New product** / **Edit product**. Supplier and unit cost are

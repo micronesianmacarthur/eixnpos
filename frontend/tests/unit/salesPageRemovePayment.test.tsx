@@ -9,7 +9,7 @@
  * sale the backend returns. The network layer and auth context are mocked, so
  * these tests are deterministic and make no real requests.
  */
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -206,7 +206,17 @@ describe('SalesPage — recorded payment removal control', () => {
 
     await waitFor(() => expect(screen.queryByText('Recorded payments')).not.toBeInTheDocument())
     expect(screen.getByTestId('remaining-balance')).toHaveTextContent('$20.00')
-    expect(screen.getByRole('button', { name: 'Complete sale' })).toBeDisabled()
+    const complete = screen.getByRole('button', { name: 'Complete sale' })
+    expect(complete).toBeDisabled()
+    // Guards the zero-live-tender path: Complete stays disabled, so clicking it
+    // can never fire the auto-cash set_payment or the completion request.
+    fireEvent.click(complete)
+    const requests = mockedFetch.mock.calls.map(
+      ([url, init]) => `${(init?.method ?? 'GET').toUpperCase()} ${url}`,
+    )
+    expect(
+      requests.some((r) => r.includes('/set_payment/') || r.includes('/complete/')),
+    ).toBe(false)
   })
 
   it('hides payments the backend already neutralised and excludes them from totals', async () => {

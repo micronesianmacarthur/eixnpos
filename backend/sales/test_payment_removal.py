@@ -340,11 +340,12 @@ class RecordedPaymentRemovalTests(TestCase):
                 f'stale change printed on receipt: {line!r}',
             )
 
-    def test_remove_all_then_complete_backcompat_tender_stores_zero_change(self):
-        """The reviewer's second probe: DELETE the only tender, then complete.
+    def test_remove_all_then_complete_requires_explicit_confirmation(self):
+        """Zero live tenders after a removal must not silently become cash.
 
-        `complete` records a backward-compat full cash tender; the voided row
-        must not make that tender store (or print) its own full amount as change.
+        The cart disables Complete in this state, but a direct client could
+        still POST `complete`; the removed tenders must force an explicit
+        `confirm_zero_tender` rather than record money that was never collected.
         """
         sale = self.make_sale()  # total 20.00
         payment = self.record(sale, amount='20.00', tendered='20.00')
@@ -353,6 +354,56 @@ class RecordedPaymentRemovalTests(TestCase):
 
         response = self.client.post(
             f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn('confirm_zero_tender', response.data['detail'])
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, Sale.STATUS_OPEN)
+        self.assertFalse(
+            Payment.objects.filter(
+                sale=sale, source=Payment.SOURCE_COMPLETE_FLOW,
+            ).exists(),
+            'no phantom cash tender may be recorded without confirmation',
+        )
+
+    def test_complete_with_no_recorded_tender_keeps_legacy_auto_cash(self):
+        """Pre-existing backcompat: a sale that never had a tender still settles.
+
+        The guard is scoped to a removed tender history; an older client
+        completing a never-tendered sale keeps the old single-cash behaviour.
+        """
+        sale = self.make_sale()  # total 20.00, no payments ever recorded
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(Decimal(response.data['change_due']), Decimal('0.00'))
+        live = self.live_payments(sale)
+        self.assertEqual(
+            [(p.method, p.amount) for p in live],
+            [('cash', Decimal('20.00'))],
+        )
+
+    def test_remove_all_then_complete_backcompat_tender_stores_zero_change(self):
+        """The reviewer's second probe: DELETE the only tender, then complete.
+
+        Completion is explicit (confirm_zero_tender) here because the sale's
+        only tender was removed; the guard itself is covered above. `complete`
+        then records a backward-compat full cash tender, and the voided row must
+        not make that tender store (or print) its own full amount as change.
+        """
+        sale = self.make_sale()  # total 20.00
+        payment = self.record(sale, amount='20.00', tendered='20.00')
+        self.assertEqual(self.remove(sale, payment).status_code, 200)
+        self.assertEqual(self.live_payments(sale).count(), 0)
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/',
+            {'confirm_zero_tender': True},
+            format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(Decimal(response.data['change_due']), Decimal('0.00'))
