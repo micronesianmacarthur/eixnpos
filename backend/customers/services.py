@@ -89,7 +89,11 @@ class NegativeBalanceError(LedgerError):
 
 
 class OverLimitError(LedgerError):
-    """A credit would push the running balance above the credit ceiling."""
+    """A credit would push the running balance above the on-account ceiling."""
+
+
+class OnAccountChargeDisabledError(LedgerError):
+    """The customer is not permitted to be charged on account at all."""
 
 
 class LedgerAuthorizationError(LedgerError):
@@ -113,7 +117,7 @@ def can_override_credit(user):
     to authenticated users who are superusers/admins or hold the explicit
     ``customers.can_override_credit`` permission; ``is_manager`` alone is
     insufficient so that manager approval of a sale can never silently unlock
-    the credit ceiling. Legacy/backfill writes (which have no real operator)
+    the on-account ceiling. Legacy/backfill writes (which have no real operator)
     bypass the ledger service entirely and write entries directly, so they do
     not need this predicate to return True for a missing user.
     """
@@ -194,9 +198,9 @@ class LedgerService:
     def _assert_guards(customer, new_balance, approved, direction):
         if direction == 'debit':
             # A debit (pay-down) lowers the balance; only the negative-balance
-            # floor applies. The credit ceiling is never consulted for debits so
-            # an over-limit customer can still pay their debt down, and a
-            # legacy-balance customer with the default ``credit_limit=0`` is not
+            # floor applies. The on-account ceiling is never consulted for
+            # debits so an over-limit customer can still pay their debt down,
+            # and a legacy-balance customer with a zero on-account limit is not
             # locked out of settling.
             if new_balance < Decimal('0') and not approved:
                 raise NegativeBalanceError(
@@ -205,11 +209,19 @@ class LedgerService:
                 )
             return
         # direction == 'credit': a credit raises the balance, so only the
-        # credit ceiling applies (a credit can never drive the balance negative).
-        if new_balance > customer.credit_limit and not approved:
+        # on-account controls apply (a credit can never drive the balance
+        # negative).
+        # The permission toggle is authoritative: an account exception can
+        # authorize an over-limit invoice for an allowed customer, but it can
+        # never unlock a customer whose on-account charging is disabled.
+        if not customer.allow_on_account_charge:
+            raise OnAccountChargeDisabledError(
+                'This customer is not allowed to be charged on account.'
+            )
+        if new_balance > customer.on_account_limit and not approved:
             raise OverLimitError(
-                f'This invoice would exceed the credit limit of '
-                f'{customer.credit_limit:.2f} (new balance {new_balance:.2f}). '
+                f'This invoice would exceed the on-account limit of '
+                f'{customer.on_account_limit:.2f} (new balance {new_balance:.2f}). '
                 f'An approved account exception is required.'
             )
 
@@ -242,8 +254,9 @@ class LedgerService:
         outer transaction performs that serialisation itself. Guards:
 
         * a debit that would make the balance negative requires ``approved``
-        * a credit whose running balance would exceed ``credit_limit`` requires
-          ``approved``
+        * a credit for a customer with on-account charging disabled
+        * a credit whose running balance would exceed ``on_account_limit``
+          requires ``approved``
         * ``approved`` itself requires override authority (see
           :func:`can_override_credit`)
         """
@@ -297,9 +310,9 @@ class LedgerService:
 
         ``sale`` is recorded on the ledger row (method ``invoice``, reference
         the sale number). ``account_exception`` is the explicit, separate
-        sign-off needed when the invoice would breach the credit ceiling; it is
+        sign-off needed when the invoice would breach the on-account limit; it is
         distinct from the generic ``manager_approved`` flag that merely
-        authorizes creating the invoice. The credit ceiling is enforced even
+        authorizes creating the invoice. The on-account limit is enforced even
         for manager-approved invoices.
 
         An ``account_exception`` is an account-authorization event, not an
@@ -349,7 +362,7 @@ class LedgerService:
         """Validate a prospective entry without writing it.
 
         Intended to reject a doomed invoice before a payment is processed (so a
-        failing credit-limit check does not cost a payment round-trip). The
+        failing on-account-limit check does not cost a payment round-trip). The
         authoritative guard is re-applied in :meth:`append`, which is the only
         race-safe check.
 

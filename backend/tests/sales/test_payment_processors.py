@@ -491,7 +491,7 @@ class TestInvoiceProcessor:
 
         assert result.success is False
         assert 'Simulated invoice payment failure' in result.error_message
-        assert result.metadata.get('decline_code') == 'credit_limit_exceeded'
+        assert result.metadata.get('decline_code') == 'on_account_limit_exceeded'
 
 
 class TestGetProcessorFactory:

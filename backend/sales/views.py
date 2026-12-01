@@ -17,7 +17,7 @@ from customers.models import Customer
 from customers.services import LedgerService, LedgerError, can_override_credit
 from accounts.utils import is_manager
 from accounts.roles import has_admin_role
-from .policies import can_invoice_on_account
+from .policies import can_invoice_on_account, customer_allows_on_account_charge
 
 
 class PaymentProcessingRejected(Exception):
@@ -484,6 +484,14 @@ class SaleViewSet(viewsets.ModelViewSet):
             # customer may be invoiced on account by any authorized role
             # (cashier/manager/admin). Walk-in stays blocked above (400); an
             # unauthorized/ineligible actor gets a 403 here.
+            # The customer-level toggle is authoritative for every role: a
+            # customer whose on-account charging is disabled can never be
+            # invoiced, even by a role the policy would otherwise admit.
+            if not customer_allows_on_account_charge(customer):
+                return Response(
+                    {'detail': 'This customer is not allowed to be charged on account.'},
+                    status=403,
+                )
             if not can_invoice_on_account(request.user, customer):
                 return Response(
                     {'detail': 'Your account may not invoice to an account.'},
@@ -511,7 +519,7 @@ class SaleViewSet(viewsets.ModelViewSet):
             policy_authorized = not manager_approved
             sale.customer = customer
             sale.save(update_fields=['customer'])
-            # Credit-limit semantics: policy authorization stamps the invoice
+            # On-account limit semantics: policy authorization stamps the invoice
             # sale itself; the credit ceiling is a separate, hard policy on the
             # running ledger balance and is enforced even for policy-invoiced
             # customers. Breaching it needs an account exception, which only an

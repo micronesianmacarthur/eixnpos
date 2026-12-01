@@ -128,7 +128,8 @@ class InvoicePaymentTests(TestCase):
         self.customer = Customer.objects.create(
             name='Account Customer',
             balance=Decimal('0.00'),
-            credit_limit=Decimal('100.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('100.00'),
         )
 
     def make_sale(self, customer=None):

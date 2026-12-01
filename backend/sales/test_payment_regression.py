@@ -454,7 +454,10 @@ class PaymentBlockerAcceptanceTests(TestCase):
         from customers.models import Customer
         from sales.services import TransactionService
 
-        customer = Customer.objects.create(name="Acme", balance=Decimal("0.00"), credit_limit=Decimal("1000.00"))
+        customer = Customer.objects.create(
+            name="Acme", balance=Decimal("0.00"),
+            allow_on_account_charge=True, on_account_limit=Decimal("1000.00"),
+        )
         service = TransactionService()
         sale = service.start_sale(self.cashier, customer=customer)
         service.add_item(self.product, quantity=1)  # 10.00

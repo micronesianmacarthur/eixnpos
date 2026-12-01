@@ -65,7 +65,10 @@ interface Customer {
   id: number;
   name: string;
   balance: string;
-  credit_limit: string;
+  on_account_limit: string;
+  // Absent in older payloads (before the on-account controls existed); treat
+  // "absent" as allowed so the selector keeps its previous behavior.
+  allow_on_account_charge?: boolean;
 }
 
 interface BusinessInfo {
@@ -91,16 +94,37 @@ function formatMoney(value: string | number): string {
 }
 
 /**
+ * May this customer be invoiced on account? An older payload that predates
+ * ``allow_on_account_charge`` is treated as allowed (previous behavior); the
+ * backend refuses toggle-off customers with a 403 regardless.
+ */
+function customerAllowsOnAccount(customer: Customer): boolean {
+  return customer.allow_on_account_charge !== false;
+}
+
+/** Selector label; flags customers whose on-account charging is disabled. */
+function customerOptionLabel(customer: Customer): string {
+  const label = `${customer.name} (owes ${formatMoney(customer.balance)}, on-account limit ${formatMoney(customer.on_account_limit)})`;
+  return customerAllowsOnAccount(customer)
+    ? label
+    : `${label} — on-account charging disabled`;
+}
+
+/**
  * Map a rejected invoice tender to a friendly, actionable message.
- * The credit-limit breach (OverLimitError, surfaced as a 400 detail) is the
+ * The on-account limit breach (OverLimitError, surfaced as a 400 detail) is the
  * common dead-end today: the backend text already names the limit, and we add
  * the one action the operator can actually take. Any other rejection is shown
  * verbatim so no server reason is lost.
  */
 function invoicePayErrorMessage(err: unknown): string {
   const detail = err instanceof ApiError ? err.message : '';
-  if (err instanceof ApiError && err.status === 400 && /credit\s*limit|exceed/i.test(detail)) {
-    return `${detail} An admin must raise this customer's credit limit.`;
+  if (
+    err instanceof ApiError &&
+    err.status === 400 &&
+    /credit\s*limit|on[\s-]*account\s*limit|exceed/i.test(detail)
+  ) {
+    return `${detail} An admin must raise this customer's on-account limit.`;
   }
   return detail || 'Failed to record payment';
 }
@@ -490,8 +514,8 @@ export default function SalesPage() {
     [customers, payCustomer],
   );
 
-  const availableCredit = selectedCustomer
-    ? toNumber(selectedCustomer.credit_limit) - toNumber(selectedCustomer.balance)
+  const availableCredit = selectedCustomer && customerAllowsOnAccount(selectedCustomer)
+    ? toNumber(selectedCustomer.on_account_limit) - toNumber(selectedCustomer.balance)
     : 0;
 
   useEffect(() => {
@@ -810,12 +834,17 @@ export default function SalesPage() {
                 <option value="">Walk-in customer</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} (owes {formatMoney(c.balance)}, limit{' '}
-                    {formatMoney(c.credit_limit)})
+                    {customerOptionLabel(c)}
                   </option>
                 ))}
               </select>
             </label>
+            {selectedCustomer && !customerAllowsOnAccount(selectedCustomer) && (
+              <p className="mm-muted small">
+                This customer can&apos;t be invoiced on account. Ask an admin to
+                enable on-account charging.
+              </p>
+            )}
             {selectedCustomer && (
               <p className="mm-muted small">
                 Available credit: {formatMoney(availableCredit)}

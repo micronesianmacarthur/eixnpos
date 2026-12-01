@@ -20,7 +20,8 @@ class CustomerApiTests(TestCase):
             name='Account Customer',
             phone='555-0100',
             balance=Decimal('50.00'),
-            credit_limit=Decimal('100.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('100.00'),
         )
 
     def test_create_customer(self):
@@ -29,8 +30,8 @@ class CustomerApiTests(TestCase):
             {
                 'name': 'New Customer',
                 'phone': '555-0101',
-                'balance': '0.00',
-                'credit_limit': '25.00',
+                'allow_on_account_charge': True,
+                'on_account_limit': '25.00',
             },
             format='json',
         )
@@ -117,7 +118,8 @@ class CustomerApiTests(TestCase):
 
 
 class CustomerAuthorizationTests(TestCase):
-    """B1: balance/credit_limit are not mass-assignable; non-admins cannot
+    """B1: balance and the on-account controls are not mass-assignable for
+    non-admins; non-admins cannot
     manage customers and customer deletion never destroys the ledger."""
 
     def setUp(self):
@@ -131,7 +133,8 @@ class CustomerAuthorizationTests(TestCase):
         self.customer = Customer.objects.create(
             name='Ledger Customer',
             balance=Decimal('0.00'),
-            credit_limit=Decimal('100.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('100.00'),
         )
         # Seed the balance through the ledger so the invariant
         # ``balance == ledger sum`` holds for every pre-request assertion.
@@ -181,15 +184,15 @@ class CustomerAuthorizationTests(TestCase):
         self.customer.refresh_from_db()
         self.assertEqual(self.customer.balance, Decimal('50.00'))
 
-    def test_cashier_patch_credit_limit_is_forbidden(self):
+    def test_cashier_patch_on_account_limit_is_forbidden(self):
         self.client.force_authenticate(self.cashier)
         resp = self.client.patch(
-            f'/api/customers/{self.customer.id}/', {'credit_limit': '100000.00'},
+            f'/api/customers/{self.customer.id}/', {'on_account_limit': '100000.00'},
             format='json',
         )
         self.assertEqual(resp.status_code, 403)
         self.customer.refresh_from_db()
-        self.assertEqual(self.customer.credit_limit, Decimal('100.00'))
+        self.assertEqual(self.customer.on_account_limit, Decimal('100.00'))
 
     def test_cashier_delete_is_forbidden(self):
         self.client.force_authenticate(self.cashier)
@@ -212,17 +215,19 @@ class CustomerAuthorizationTests(TestCase):
     def test_admin_can_manage_customers_and_pay_on_account(self):
         self.client.force_authenticate(self.admin)
         # Admin is authorised to update customers (e.g. set the privileged
-        # credit_limit policy field) and to create new ones.
+        # on-account policy fields) and to create new ones.
         resp = self.client.patch(
-            f'/api/customers/{self.customer.id}/', {'credit_limit': '250.00'},
+            f'/api/customers/{self.customer.id}/', {'on_account_limit': '250.00'},
             format='json',
         )
         self.assertEqual(resp.status_code, 200)
         self.customer.refresh_from_db()
-        self.assertEqual(self.customer.credit_limit, Decimal('250.00'))
+        self.assertEqual(self.customer.on_account_limit, Decimal('250.00'))
 
         resp = self.client.post(
-            '/api/customers/', {'name': 'Ghost', 'credit_limit': '300.00'},
+            '/api/customers/',
+            {'name': 'Ghost', 'allow_on_account_charge': True,
+             'on_account_limit': '300.00'},
             format='json',
         )
         self.assertEqual(resp.status_code, 201)
@@ -230,7 +235,7 @@ class CustomerAuthorizationTests(TestCase):
         # Balance is ledger-derived: a fresh customer cannot be created with a
         # fabricated receivable.
         self.assertEqual(ghost.balance, Decimal('0.00'))
-        self.assertEqual(ghost.credit_limit, Decimal('300.00'))
+        self.assertEqual(ghost.on_account_limit, Decimal('300.00'))
 
         # pay_on_account routes through the ledger service, so the running
         # balance always equals the ledger sum.
@@ -242,3 +247,143 @@ class CustomerAuthorizationTests(TestCase):
         self.customer.refresh_from_db()
         self.assertEqual(self.customer.balance, Decimal('45.00'))
         self.assertEqual(self.customer.balance, self._ledger_sum())
+
+
+class CustomerOnAccountControlsTests(TestCase):
+    """API contract for the on-account toggle and limit (T19).
+
+    The server is authoritative: it validates the toggle/limit pairing, clears
+    the limit when charging is disabled, and never accepts a ``balance`` or the
+    retired ``credit_limit`` key from a create/update payload.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='admin-onacct', password='***', role='admin',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+
+    def test_create_with_charging_allowed_persists_limit_and_new_response_keys(self):
+        resp = self.client.post(
+            '/api/customers/',
+            {
+                'name': 'Trusted Trader',
+                'phone': '555-0199',
+                'allow_on_account_charge': True,
+                'on_account_limit': '500.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.data)
+        customer = Customer.objects.get(name='Trusted Trader')
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('500.00'))
+        self.assertEqual(resp.data['allow_on_account_charge'], True)
+        self.assertEqual(Decimal(resp.data['on_account_limit']), Decimal('500.00'))
+        self.assertNotIn('credit_limit', resp.data)
+        self.assertEqual(Decimal(resp.data['balance']), Decimal('0.00'))
+
+    def test_create_with_charging_disabled_defaults_and_ignores_supplied_limit(self):
+        resp = self.client.post(
+            '/api/customers/',
+            {'name': 'Walk In', 'on_account_limit': '999.00'},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.data)
+        customer = Customer.objects.get(name='Walk In')
+        self.assertFalse(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+        self.assertEqual(Decimal(resp.data['on_account_limit']), Decimal('0.00'))
+
+    def test_create_with_charging_allowed_requires_a_limit(self):
+        resp = self.client.post(
+            '/api/customers/',
+            {'name': 'No Limit', 'allow_on_account_charge': True},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('on_account_limit', resp.data)
+        self.assertFalse(Customer.objects.filter(name='No Limit').exists())
+
+    def test_negative_limit_is_rejected_whether_or_not_charging_is_allowed(self):
+        for allowed in (True, False):
+            with self.subTest(allowed=allowed):
+                resp = self.client.post(
+                    '/api/customers/',
+                    {
+                        'name': f'Negative {allowed}',
+                        'allow_on_account_charge': allowed,
+                        'on_account_limit': '-0.01',
+                    },
+                    format='json',
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn('on_account_limit', resp.data)
+
+    def test_zero_limit_with_charging_allowed_is_accepted(self):
+        # "Required and non-negative" per the task contract: 0 is permitted and
+        # simply carries no headroom (the ledger ceiling still refuses credit).
+        resp = self.client.post(
+            '/api/customers/',
+            {'name': 'Zero Headroom', 'allow_on_account_charge': True,
+             'on_account_limit': '0.00'},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.data)
+        customer = Customer.objects.get(name='Zero Headroom')
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+    def test_disabling_charging_clears_the_stored_limit(self):
+        customer = Customer.objects.create(
+            name='Revoked', allow_on_account_charge=True,
+            on_account_limit=Decimal('250.00'),
+        )
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': False, 'on_account_limit': '250.00'},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertFalse(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+    def test_partial_update_keeps_an_allowed_customers_limit(self):
+        customer = Customer.objects.create(
+            name='Kept Limit', allow_on_account_charge=True,
+            on_account_limit=Decimal('80.00'),
+        )
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/', {'notes': 'VIP'}, format='json',
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertEqual(customer.on_account_limit, Decimal('80.00'))
+        self.assertTrue(customer.allow_on_account_charge)
+
+    def test_balance_and_retired_credit_limit_are_never_persisted_from_create(self):
+        resp = self.client.post(
+            '/api/customers/',
+            {
+                'name': 'Sneaky Debtor',
+                'balance': '750.00',
+                'credit_limit': '900.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.data)
+        customer = Customer.objects.get(name='Sneaky Debtor')
+        self.assertEqual(customer.balance, Decimal('0.00'))
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+        self.assertFalse(customer.allow_on_account_charge)

@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -9,13 +10,49 @@ class Customer(models.Model):
     name = models.CharField(max_length=200)
     phone = models.CharField(max_length=50, blank=True, default='')
     balance = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    credit_limit = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    #: Whether this customer may be charged on account at all. Independent of
+    #: the numeric ceiling below: when off, no invoice credit is permitted even
+    #: by an authorized role (see ``sales.policies.can_invoice_on_account`` and
+    #: ``LedgerService._assert_guards``).
+    allow_on_account_charge = models.BooleanField(default=False)
+    #: Ceiling on the running ledger balance for on-account (invoice) credits.
+    on_account_limit = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     notes = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        """Enforce the coupled on-account rule outside the API serializer.
+
+        Mirrors ``CustomerSerializer.validate`` for every write path that runs
+        model validation (notably the Django admin form): a customer with
+        charging disabled stores no ceiling, and a ceiling is never negative.
+        """
+        super().clean()
+        if not self.allow_on_account_charge:
+            self.on_account_limit = Decimal('0')
+            return
+        if self.on_account_limit is None:
+            raise ValidationError({
+                'on_account_limit': (
+                    'On account limit is required when on-account charging is allowed.'
+                ),
+            })
+        if self.on_account_limit < Decimal('0'):
+            raise ValidationError({
+                'on_account_limit': 'On account limit cannot be negative.',
+            })
+
+    def save(self, *args, **kwargs):
+        # ``clean()`` only runs when a caller asks for validation (admin forms,
+        # ``full_clean``). Normalise here too so a direct ORM save cannot
+        # persist a limit while charging is disabled either.
+        if not self.allow_on_account_charge:
+            self.on_account_limit = Decimal('0')
+        super().save(*args, **kwargs)
 
     class Meta:
         constraints = [
@@ -25,6 +62,12 @@ class Customer(models.Model):
             models.CheckConstraint(
                 condition=models.Q(balance__gte=Decimal('-99999999.99')),
                 name='customer_balance_floor',
+            ),
+            # The on-account limit is validated at the API/serializer boundary;
+            # this is the same backstop for out-of-band writes.
+            models.CheckConstraint(
+                condition=models.Q(on_account_limit__gte=Decimal('0')),
+                name='customer_on_account_limit_nonnegative',
             ),
         ]
 
@@ -109,8 +152,8 @@ class LedgerEntry(models.Model):
         permissions = [
             (
                 'can_override_credit',
-                'Can approve a ledger entry that exceeds credit limit or '
-                'drives the balance negative',
+                'Can approve a ledger entry that exceeds the on-account limit '
+                'or drives the balance negative',
             ),
         ]
 

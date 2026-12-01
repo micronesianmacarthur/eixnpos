@@ -80,6 +80,16 @@ Changes are listed under `Unreleased` until a release is cut.
   Applying the update adds migrations `products.0007` and `inventory.0008`.
   See [the feature guide](docs/inventory-repack.md) and
   [the store-staff runbook](docs/runbooks/inventory-repack-runbook.md).
+- **Global On Account Limit default.** Managers and admins can set a store-wide
+  **On Account Limit** in the new **Customers** tab of Settings. A fresh
+  install starts at 0 (no credit allowed); valid values are 0–9,999,999,999.99
+  with up to 2 decimal places, and an invalid value is rejected before it is
+  sent. The saved amount is the default that pre-fills the **On Account Limit**
+  field on the **New Customer** form and can be overridden for each customer;
+  it never changes the limit of an existing customer. The value is read and
+  saved through `GET/PATCH /api/settings/customers/` and stored as the
+  `AppSetting` `default_on_account_limit` (falling back to 0 when unset). See
+  [the guide](docs/customer-settings.md).
 
 ### Changed
 

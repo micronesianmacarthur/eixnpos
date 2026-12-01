@@ -12,8 +12,10 @@ Locks down the fixed behaviour that the original defect broke:
 - A payment driving the balance negative is rejected without an approved
   account exception and accepted (and marked approved) with one, granted only
   by operators holding can_override_credit authority.
-- The credit-limit ceiling actually fires at its threshold, even for
+- The credit on-account ceiling actually fires at its threshold, even for
   manager-approved invoices (manager approval != account exception).
+- A customer whose on-account charging is disabled can never be credited in the
+  ledger, not even under an account exception.
 """
 import random
 import threading
@@ -32,6 +34,7 @@ from customers.services import (
     LedgerError,
     LedgerService,
     NegativeBalanceError,
+    OnAccountChargeDisabledError,
     OverLimitError,
     can_override_credit,
     run_serialized,
@@ -55,7 +58,8 @@ class LedgerAppendUnitTests(TestCase):
     def setUp(self):
         self.operator = make_user('op1')
         self.customer = Customer.objects.create(
-            name='Cust', balance=D('0.00'), credit_limit=D('1000.00')
+            name='Cust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('1000.00')
         )
 
     def test_pay_down_appends_single_row_with_method_operator_and_running_balance(self):
@@ -113,7 +117,8 @@ class LedgerInvariantPropertyTests(TestCase):
     def setUp(self):
         self.operator = make_user('op-prop')
         self.customer = Customer.objects.create(
-            name='PropCust', balance=D('0.00'), credit_limit=D('100000.00')
+            name='PropCust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('100000.00')
         )
 
     def test_balance_equals_ledger_sum_after_random_sequence(self):
@@ -123,7 +128,7 @@ class LedgerInvariantPropertyTests(TestCase):
             amount = D(rng.randint(1, 500)).quantize(Decimal('0.01'))
             if rng.random() < 0.5:
                 # credit (invoice): keep the running balance under the ceiling
-                if expected + amount > self.customer.credit_limit:
+                if expected + amount > self.customer.on_account_limit:
                     continue
                 LedgerService.record_invoice_payment(
                     self.customer, amount, operator=self.operator, sale=None
@@ -169,7 +174,8 @@ class AmountCoercionTests(TestCase):
     def setUp(self):
         self.operator = make_user('op-amt')
         self.customer = Customer.objects.create(
-            name='AmtCust', balance=D('10.00'), credit_limit=D('1000.00')
+            name='AmtCust', allow_on_account_charge=True,
+            balance=D('10.00'), on_account_limit=D('1000.00')
         )
 
     def _reject(self, value):
@@ -235,7 +241,8 @@ class NegativeBalanceGuardTests(TestCase):
         self.cashier = make_user('cash-neg')
         self.admin = make_user('adm-neg', role='admin', is_superuser=True)
         self.customer = Customer.objects.create(
-            name='NegCust', balance=D('10.00'), credit_limit=D('1000.00')
+            name='NegCust', allow_on_account_charge=True,
+            balance=D('10.00'), on_account_limit=D('1000.00')
         )
 
     def test_debit_below_zero_without_approval_is_rejected_atomically(self):
@@ -297,7 +304,7 @@ class NegativeBalanceGuardTests(TestCase):
         self.assertEqual(self.customer.balance, D('-15.00'))
 
 
-class CreditLimitTests(TestCase):
+class OnAccountLimitTests(TestCase):
     """The ceiling fires at the threshold and manager approval does not bypass it."""
 
     def setUp(self):
@@ -305,7 +312,8 @@ class CreditLimitTests(TestCase):
         self.manager = make_user('mgr-cred', role='manager')
         self.admin = make_user('adm-cred', role='admin', is_superuser=True)
         self.customer = Customer.objects.create(
-            name='CredCust', balance=D('0.00'), credit_limit=D('100.00')
+            name='CredCust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('100.00')
         )
 
     def test_credit_at_exactly_the_limit_is_allowed(self):
@@ -389,7 +397,8 @@ class DirectionalGuardTests(TestCase):
     def test_over_limit_customer_can_partial_pay_down(self):
         """balance 100.00 / limit 50.00, pay down 10.00 -> 200, balance 90.00."""
         customer = Customer.objects.create(
-            name='OverLim', balance=D('100.00'), credit_limit=D('50.00')
+            name='OverLim', allow_on_account_charge=True,
+            balance=D('100.00'), on_account_limit=D('50.00')
         )
         entry = LedgerService.record_pay_down_account(
             customer, '10.00', operator=self.cashier
@@ -401,7 +410,8 @@ class DirectionalGuardTests(TestCase):
     def test_default_limit_customer_can_partial_pay_down(self):
         """balance 6.25 / default limit 0.00, pay down 5.00 -> 200, balance 1.25."""
         customer = Customer.objects.create(
-            name='DefaultLim', balance=D('6.25'), credit_limit=D('0.00')
+            name='DefaultLim', allow_on_account_charge=True,
+            balance=D('6.25'), on_account_limit=D('0.00')
         )
         LedgerService.record_pay_down_account(customer, '5.00', operator=self.cashier)
         customer.refresh_from_db()
@@ -411,7 +421,8 @@ class DirectionalGuardTests(TestCase):
         """Debits still honour the negative-balance floor (remainder is 0.00 of
         a 10.00 payoff on 6.25 balance -> would go negative -> rejected)."""
         customer = Customer.objects.create(
-            name='Short', balance=D('6.25'), credit_limit=D('50.00')
+            name='Short', allow_on_account_charge=True,
+            balance=D('6.25'), on_account_limit=D('50.00')
         )
         with self.assertRaises(NegativeBalanceError):
             LedgerService.record_pay_down_account(customer, '10.00', operator=self.cashier)
@@ -420,7 +431,8 @@ class DirectionalGuardTests(TestCase):
 
     def test_credit_over_ceiling_without_approval_is_rejected(self):
         customer = Customer.objects.create(
-            name='OverCred', balance=D('0.00'), credit_limit=D('50.00')
+            name='OverCred', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('50.00')
         )
         with self.assertRaises(OverLimitError):
             LedgerService.record_invoice_payment(
@@ -433,7 +445,8 @@ class DirectionalGuardTests(TestCase):
     def test_credit_over_ceiling_with_admin_approval_is_accepted_and_approved(self):
         admin = make_user('adm-dir', role='admin', is_superuser=True)
         customer = Customer.objects.create(
-            name='OverCredApp', balance=D('0.00'), credit_limit=D('50.00')
+            name='OverCredApp', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('50.00')
         )
         entry = LedgerService.record_invoice_payment(
             customer, '60.00', operator=admin, sale=None, account_exception=True
@@ -451,7 +464,8 @@ class PayDownMethodTests(TestCase):
     def setUp(self):
         self.cashier = make_user('cash-method')
         self.customer = Customer.objects.create(
-            name='MethodCust', balance=D('50.00'), credit_limit=D('200.00')
+            name='MethodCust', allow_on_account_charge=True,
+            balance=D('50.00'), on_account_limit=D('200.00')
         )
 
     def _pay(self, **payload):
@@ -542,7 +556,8 @@ class LedgerWriteContentionTests(TransactionTestCase):
     def setUp(self):
         self.operator = make_user('op-concur')
         self.customer = Customer.objects.create(
-            name='Concur', balance=D('100.00'), credit_limit=D('1000.00')
+            name='Concur', allow_on_account_charge=True,
+            balance=D('100.00'), on_account_limit=D('1000.00')
         )
 
     def test_two_simultaneous_pay_downs_apply_serially_with_contiguous_chain(self):
@@ -598,7 +613,8 @@ class CurrencyQuantizationTests(TestCase):
         self.admin = make_user('adm-q', role='admin', is_superuser=True)
         self.cashier = make_user('cash-q')
         self.customer = Customer.objects.create(
-            name='QuantCust', balance=D('50.00'), credit_limit=D('1000.00')
+            name='QuantCust', allow_on_account_charge=True,
+            balance=D('50.00'), on_account_limit=D('1000.00')
         )
 
     def test_set_payment_payment_amount_equals_ledger_entry_amount(self):
@@ -643,7 +659,8 @@ class LedgerDeleteGuardTests(TestCase):
     def setUp(self):
         self.operator = make_user('op-delguard')
         self.customer = Customer.objects.create(
-            name='DelGuard', balance=D('50.00'), credit_limit=D('200.00')
+            name='DelGuard', allow_on_account_charge=True,
+            balance=D('50.00'), on_account_limit=D('200.00')
         )
 
     def test_queryset_delete_raises_protected_error_while_ledger_rows_exist(self):
@@ -665,7 +682,8 @@ class OperatorNameLegacyTests(TestCase):
     def setUp(self):
         self.admin = make_user('adm-opname', role='admin', is_superuser=True)
         self.customer = Customer.objects.create(
-            name='OpNameCust', balance=D('0.00'), credit_limit=D('1000.00')
+            name='OpNameCust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('1000.00')
         )
 
     def _legacy_entry(self):
@@ -697,7 +715,8 @@ class AuthorizationEntryTests(TestCase):
     def setUp(self):
         self.admin = make_user('adm-auth', role='admin', is_superuser=True)
         self.customer = Customer.objects.create(
-            name='AuthCust', balance=D('0.00'), credit_limit=D('50.00')
+            name='AuthCust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('50.00')
         )
         # Seed a positive balance so the ordinary (unapproved) pay-down below
         # stays non-negative and the guard does not reject it.
@@ -732,7 +751,8 @@ class PreflightAuthorityTests(TestCase):
         self.cashier = make_user('cash-pre')
         self.admin = make_user('adm-pre', role='admin', is_superuser=True)
         self.customer = Customer.objects.create(
-            name='PreCust', balance=D('0.00'), credit_limit=D('50.00')
+            name='PreCust', allow_on_account_charge=True,
+            balance=D('0.00'), on_account_limit=D('50.00')
         )
 
     def test_preflight_approved_without_authority_raises(self):
@@ -748,3 +768,48 @@ class PreflightAuthorityTests(TestCase):
             approved=True, operator=self.admin,
         )
         self.assertEqual(new_balance, D('60.00'))
+
+
+class OnAccountChargePermissionTests(TestCase):
+    """The per-customer toggle is a hard ledger guard, not just UI state."""
+
+    def setUp(self):
+        self.cashier = make_user('cash-toggle')
+        self.admin = make_user('adm-toggle', role='admin', is_superuser=True)
+        self.customer = Customer.objects.create(
+            name='ChargingDisabled', balance=D('0.00'),
+            allow_on_account_charge=False, on_account_limit=D('1000.00'),
+        )
+
+    def test_credit_is_rejected_when_charging_is_disabled(self):
+        with self.assertRaises(OnAccountChargeDisabledError):
+            LedgerService.preflight(self.customer, '10.00', direction='credit')
+        with self.assertRaises(OnAccountChargeDisabledError):
+            LedgerService.record_invoice_payment(
+                self.customer, '10.00', operator=self.cashier, sale=None
+            )
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, D('0.00'))
+        self.assertEqual(self.customer.ledger_entries.count(), 0)
+
+    def test_account_exception_cannot_unlock_disabled_charging(self):
+        with self.assertRaises(OnAccountChargeDisabledError):
+            LedgerService.record_invoice_payment(
+                self.customer, '10.00', operator=self.admin, sale=None,
+                account_exception=True,
+            )
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, D('0.00'))
+        self.assertEqual(self.customer.ledger_entries.count(), 0)
+
+    def test_pay_down_is_still_allowed_when_charging_is_disabled(self):
+        # A disabled toggle blocks new credit only; settling an existing debt
+        # (or overpayment) must keep working.
+        self.customer.balance = D('20.00')
+        self.customer.save(update_fields=['balance'])
+        entry = LedgerService.record_pay_down_account(
+            self.customer, '5.00', operator=self.cashier
+        )
+        self.assertEqual(entry.direction, 'debit')
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, D('15.00'))

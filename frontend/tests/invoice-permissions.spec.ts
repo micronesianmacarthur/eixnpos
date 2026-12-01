@@ -38,7 +38,7 @@ const PRODUCT = {
   active: true,
 };
 
-const CUSTOMER = { id: 9, name: 'Alice', balance: '0.00', credit_limit: '100.00' };
+const CUSTOMER = { id: 9, name: 'Alice', balance: '0.00', on_account_limit: '100.00' };
 
 const SALE = {
   id: 1,

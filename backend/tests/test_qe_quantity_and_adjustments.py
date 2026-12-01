@@ -111,7 +111,8 @@ class QESellingValidationTests(TestCase):
             min_stock=5,
         )
         self.customer = Customer.objects.create(
-            name='Walk-in', balance=Decimal('0.00'), credit_limit=Decimal('25.00'),
+            name='Walk-in', balance=Decimal('0.00'),
+            allow_on_account_charge=True, on_account_limit=Decimal('25.00'),
         )
         self.sale = Sale.objects.create(cashier=self.cashier)
         self.Sale = Sale
