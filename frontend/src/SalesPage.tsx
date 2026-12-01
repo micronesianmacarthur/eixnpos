@@ -145,6 +145,18 @@ function isManagerRole(role: string): boolean {
   return role === 'manager' || role === 'admin';
 }
 
+/**
+ * Roles the backend lets remove a recorded payment
+ * (backend/sales/views.py `payment_detail`). Keep this list aligned with the
+ * endpoint: the UI only offers the control to callers it will accept, while the
+ * backend 403 stays the enforcement layer for anything that bypasses the UI.
+ */
+const PAYMENT_REMOVAL_ROLES = ['cashier', 'manager', 'admin'];
+
+function canRemoveRecordedPayments(role: string | null | undefined): boolean {
+  return role != null && PAYMENT_REMOVAL_ROLES.includes(role);
+}
+
 export default function SalesPage() {
   const navigate = useNavigate();
   const { me } = useAuth();
@@ -584,7 +596,10 @@ export default function SalesPage() {
     0,
   );
   const pendingChange = Math.max(0, cashTendered - Math.max(0, total - nonCashTotal));
-  const canRemovePayments = sale !== null && sale.status === 'open';
+  const canRemovePayments =
+    sale !== null &&
+    sale.status === 'open' &&
+    canRemoveRecordedPayments(me?.user.role);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === Number(payCustomer)) ?? null,
