@@ -857,9 +857,13 @@ class TransactionService:
             # might have been added, or the sale completed, between the guard at
             # the top of this method and the lock.
             if locked.total > 0:
-                if not locked.payments.exists():
+                # Removed (voided) payments no longer count: they must not be
+                # able to satisfy the coverage check for a sale whose live
+                # tenders fall short.
+                live_payments = locked.payments.filter(voided=False)
+                if not live_payments.exists():
                     raise TransactionError('Payment required before completion')
-                total_paid = sum(p.amount for p in locked.payments.all())
+                total_paid = sum(p.amount for p in live_payments)
                 if total_paid < locked.total:
                     raise TransactionError(
                         f'Total paid ({total_paid}) is less than sale total ({locked.total})'
@@ -987,6 +991,75 @@ class TransactionService:
         self._cart = None
 
         return locked
+
+    def void_payment(self, payment_id: int, *, by=None) -> Payment:
+        """Remove (neutralise) one recorded payment from the current open sale.
+
+        The row is flagged ``voided`` rather than deleted so the audit trail of
+        what was tendered survives; from that moment it stops counting toward
+        the sale's paid total, the cash-up and the receipt. Only an open/pending
+        sale may have a payment removed: a completed sale is immutable and is
+        corrected with a refund, never by erasing money that was taken.
+
+        An invoice payment also credited the customer's receivable, so removing
+        it appends a reversing ledger debit. That debit is refused by the ledger
+        guards when the customer has already paid the invoice down (it would
+        drive the balance negative); the caller gets a 400 telling them to
+        settle or refund instead, and nothing is written.
+
+        Args:
+            payment_id: The Payment row to neutralise; must belong to this sale.
+            by: The operator removing the payment (recorded on the ledger
+                reversal; defaults to the sale's cashier).
+
+        Returns:
+            The neutralised Payment.
+
+        Raises:
+            TransactionError: No sale in progress, sale not open, or the payment
+                is not on this sale.
+            VoidConflictError: The payment was already removed, or it already
+                carries refunds.
+            LedgerError: The invoice reversal was refused by the ledger guards.
+        """
+        if not self._current_sale:
+            raise TransactionError('No sale in progress. Call start_sale() first.')
+
+        with db_transaction.atomic():
+            sale = Sale.objects.select_for_update().get(pk=self._current_sale.pk)
+            if not sale.is_open():
+                raise TransactionError(
+                    f'Only open/pending sales can have payments removed, '
+                    f'current status: {sale.status}'
+                )
+            try:
+                payment = Payment.objects.select_for_update().get(
+                    pk=payment_id, sale=sale,
+                )
+            except Payment.DoesNotExist:
+                raise TransactionError(f'Payment {payment_id} not found on this sale')
+
+            if payment.voided:
+                raise VoidConflictError('This payment has already been removed.')
+            if payment.refunds.exists():
+                raise VoidConflictError(
+                    'This payment has refunds booked against it and cannot be removed.'
+                )
+
+            payment.voided = True
+            payment.voided_at = timezone.now()
+            payment.save(update_fields=['voided', 'voided_at'])
+
+            if payment.method == Payment.METHOD_INVOICE and sale.customer_id:
+                LedgerService.append(
+                    sale.customer, payment.amount, direction='debit',
+                    entry_type='correction', method='invoice',
+                    operator=by or sale.cashier, sale=sale,
+                    reference=f'void:payment:{payment.id}',
+                    notes='Payment removed: reverse invoice receivable',
+                )
+
+        return payment
 
     def _restock(self, sale, product, quantity, reference, note, *, unit_cost=None):
         """Restock one product after a refund/void (non-stock excluded).

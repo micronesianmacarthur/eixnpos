@@ -622,6 +622,52 @@ class SaleViewSet(viewsets.ModelViewSet):
                         return Response(PaymentSerializer(match).data, status=200)
             raise
 
+    @action(detail=True, methods=['delete'], url_path='payments/(?P<payment_id>[^/.]+)')
+    def payment_detail(self, request, pk=None, payment_id=None):
+        """Remove one recorded payment from an open sale (any POS role).
+
+        Cashier, manager and admin may all undo a mistaken tender while the sale
+        is still open. The row is neutralised (``voided``) rather than deleted,
+        so the audit trail survives while the amount stops counting toward the
+        sale's paid total; an invoice payment's receivable is reversed through
+        the ledger. A finalized sale is immutable — removal 400s there and the
+        correction path is void/refund.
+
+        Returns the refreshed sale so the cart can recompute its remaining
+        balance and change in a single round-trip.
+        """
+        role = getattr(request.user, 'role', '')
+        if role not in ('cashier', 'manager', 'admin') and not getattr(
+            request.user, 'is_superuser', False
+        ):
+            return Response(
+                {'detail': 'Your role may not remove recorded payments.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        sale = self.get_object()
+        if not sale.is_open():
+            return Response(
+                {'detail': 'Sale is finalized; recorded payments cannot be removed.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            payment = Payment.objects.get(pk=payment_id, sale=sale)
+        except (Payment.DoesNotExist, TypeError, ValueError):
+            return Response({'detail': 'payment not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            ts = TransactionService()
+            ts._current_sale = sale
+            ts._cart = CartService(sale)
+            ts.void_payment(payment.id, by=request.user)
+        except VoidConflictError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_409_CONFLICT)
+        except (TransactionError, LedgerError) as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        sale.refresh_from_db()
+        return Response(SaleSerializer(sale).data)
+
     def _record_complete_cash_payment(self, sale):
         """Backward-compat single cash tender for the `complete` endpoint.
 
@@ -703,17 +749,34 @@ class SaleViewSet(viewsets.ModelViewSet):
 
         note = request.data.get('note', '')
 
-        if sale.total > 0 and not sale.payments.exists():
+        if sale.total > 0 and not sale.payments.filter(voided=False).exists():
             # Backward-compatible single cash payment for older clients.
             self._record_complete_cash_payment(sale)
 
         if note:
             sale.note = note
 
-        # Calculate change from stored cash tender change values.
-        change_due = sum((p.change_due for p in sale.payments.all() if p.method == Payment.METHOD_CASH), Decimal('0'))
-        if change_due < 0:
-            change_due = Decimal('0')
+        # Change due is derived from the LIVE tenders (never the stored
+        # per-payment snapshots, which go stale the moment an earlier payment is
+        # removed): cash handed over minus what the cash still has to cover.
+        # Removed (voided) tenders are money that was never kept.
+        live_payments = list(sale.payments.filter(voided=False))
+        cash_tendered = sum(
+            (
+                p.tendered if p.tendered is not None else p.amount
+                for p in live_payments
+                if p.method == Payment.METHOD_CASH
+            ),
+            Decimal('0'),
+        )
+        settled_other = sum(
+            (p.amount for p in live_payments if p.method != Payment.METHOD_CASH),
+            Decimal('0'),
+        )
+        change_due = max(
+            Decimal('0'),
+            cash_tendered - max(Decimal('0'), sale.total - settled_other),
+        )
 
         # Use TransactionService.finalize_sale for both paths: it does the
         # no-lines/empty-sale check, the zero-total note + needs_review handling,

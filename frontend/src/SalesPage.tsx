@@ -41,6 +41,9 @@ interface Payment {
   tendered: string | null;
   change_due: string;
   manager_approved: boolean;
+  // A removed payment is neutralised server-side (kept for audit) rather than
+  // deleted. Absent in older payloads; treat absent as live.
+  voided?: boolean;
 }
 
 interface Sale {
@@ -91,6 +94,15 @@ function toNumber(value: string | number | null | undefined): number {
 
 function formatMoney(value: string | number): string {
   return currency.format(toNumber(value));
+}
+
+/**
+ * Payments still counting toward the sale: a removed (voided) tender stays in
+ * the payload for audit but was never kept, so it must not count toward the
+ * paid total, the remaining balance or the change due.
+ */
+function livePayments(sale: Sale | null): Payment[] {
+  return (sale?.payments ?? []).filter((payment) => !payment.voided);
 }
 
 /**
@@ -162,6 +174,7 @@ export default function SalesPage() {
   const [payCustomer, setPayCustomer] = useState('');
   const [payError, setPayError] = useState('');
   const [paySaving, setPaySaving] = useState(false);
+  const [removingPaymentId, setRemovingPaymentId] = useState<number | null>(null);
   const [paymentRecorded, setPaymentRecorded] = useState(false);
   const [saleNote, setSaleNote] = useState('');
   const [saleNoteDraft, setSaleNoteDraft] = useState('');
@@ -399,8 +412,47 @@ export default function SalesPage() {
     }
   };
 
+  /**
+   * Remove a recorded payment while the sale is open. The backend neutralises
+   * the row (keeping the audit trail) and returns the refreshed sale, so the
+   * remaining balance, the change due and the completed-total gate are derived
+   * from one authoritative payload. Cashier, manager and admin may all remove
+   * a tender.
+   */
+  const removePayment = async (payment: Payment) => {
+    if (!sale || sale.status !== 'open' || removingPaymentId !== null) return;
+    setRemovingPaymentId(payment.id);
+    setPayError('');
+    try {
+      const updated = await apiFetch<Sale>(
+        `/api/sales/${sale.id}/payments/${payment.id}/`,
+        { method: 'DELETE' },
+      );
+      setSale(updated);
+      const remaining =
+        toNumber(updated.total) -
+        livePayments(updated).reduce((sum, row) => sum + toNumber(row.amount), 0);
+      setPayTendered(remaining > 0 ? remaining.toFixed(2) : updated.total);
+      if (livePayments(updated).length === 0) {
+        // Nothing is recorded any more: the next tender (or Complete) must
+        // record a payment rather than assume the removed one still covers.
+        setPaymentRecorded(false);
+        resetTenderKey();
+      }
+    } catch (err) {
+      setPayError(
+        err instanceof ApiError ? err.message : 'Failed to remove payment',
+      );
+    } finally {
+      setRemovingPaymentId(null);
+    }
+  };
+
   const exactAmount = () => {
-    const recordedTotal = sale?.payments.reduce((sum, payment) => sum + toNumber(payment.amount), 0) ?? 0;
+    const recordedTotal = livePayments(sale).reduce(
+      (sum, payment) => sum + toNumber(payment.amount),
+      0,
+    );
     const remaining = Math.max(0, toNumber(sale?.total ?? 0) - recordedTotal);
     setPayTendered(remaining > 0 ? remaining.toFixed(2) : (sale?.total ?? '0'));
   };
@@ -413,7 +465,7 @@ export default function SalesPage() {
     setBusy(true);
     setError('');
     try {
-      if (sale && toNumber(sale.total) > 0 && (!paymentRecorded || sale.payments.length === 0)) {
+      if (sale && toNumber(sale.total) > 0 && (!paymentRecorded || livePayments(sale).length === 0)) {
         // auto-record payment with current settings
         const method = payMethod;
         const tendered = payTendered.trim() || sale.total;
@@ -508,6 +560,31 @@ export default function SalesPage() {
   const subtotal = toNumber(sale?.subtotal);
   const discountTotal = toNumber(sale?.discount_total);
   const total = toNumber(sale?.total);
+
+  // Recorded money that still counts: a removed (voided) tender is excluded by
+  // the backend contract, so the remaining balance and change recompute the
+  // moment a row is removed. Both are clamped at zero (never negative).
+  const recordedPayments = livePayments(sale);
+  const recordedTotal = recordedPayments.reduce(
+    (sum, payment) => sum + toNumber(payment.amount),
+    0,
+  );
+  const remainingBalance = Math.max(0, total - recordedTotal);
+  // Change due mirrors the completion calculation: cash handed over minus what
+  // the cash still has to cover after non-cash tenders. Derived from live rows
+  // because a payment's stored change snapshot goes stale once an earlier
+  // payment is removed.
+  const cashTendered = recordedPayments.reduce(
+    (sum, payment) =>
+      sum + (payment.method === 'cash' ? toNumber(payment.tendered ?? payment.amount) : 0),
+    0,
+  );
+  const nonCashTotal = recordedPayments.reduce(
+    (sum, payment) => sum + (payment.method === 'cash' ? 0 : toNumber(payment.amount)),
+    0,
+  );
+  const pendingChange = Math.max(0, cashTendered - Math.max(0, total - nonCashTotal));
+  const canRemovePayments = sale !== null && sale.status === 'open';
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === Number(payCustomer)) ?? null,
@@ -910,10 +987,10 @@ export default function SalesPage() {
               ))}
             </div>
 
-            {sale?.payments && sale.payments.length > 0 && (
+            {recordedPayments.length > 0 && (
               <div className="recorded-payments">
                 <h4>Recorded payments</h4>
-                {sale.payments.map((p) => (
+                {recordedPayments.map((p) => (
                   <div key={p.id} className="recorded-payment">
                     <span>{p.method.charAt(0).toUpperCase() + p.method.slice(1)}</span>
                     <span>
@@ -926,8 +1003,39 @@ export default function SalesPage() {
                         change {formatMoney(p.change_due)}
                       </span>
                     )}
+                    {canRemovePayments && (
+                      <button
+                        type="button"
+                        className="recorded-payment-remove"
+                        aria-label={`Remove ${p.method} payment of ${formatMoney(p.amount)}`}
+                        title="Remove payment"
+                        onClick={() => void removePayment(p)}
+                        disabled={busy || paySaving || removingPaymentId !== null}
+                      >
+                        {removingPaymentId === p.id ? '…' : '×'}
+                      </button>
+                    )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {sale && total > 0 && (
+              <div className="payment-balance" aria-live="polite">
+                <div className="total-row">
+                  <span>Recorded</span>
+                  <span>{formatMoney(recordedTotal)}</span>
+                </div>
+                <div className="total-row">
+                  <span>Remaining balance</span>
+                  <span data-testid="remaining-balance">{formatMoney(remainingBalance)}</span>
+                </div>
+                {pendingChange > 0 && (
+                  <div className="total-row">
+                    <span>Change due</span>
+                    <span data-testid="pending-change">{formatMoney(pendingChange)}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -941,8 +1049,7 @@ export default function SalesPage() {
                 busy ||
                 cartLines.length === 0 ||
                 (toNumber(sale?.total ?? 0) > 0 &&
-                  (sale?.payments ?? []).reduce((sum, payment) => sum + toNumber(payment.amount), 0) <
-                    toNumber(sale?.total ?? 0)) ||
+                  recordedTotal < toNumber(sale?.total ?? 0)) ||
                 (toNumber(sale?.total ?? 0) === 0 && !saleNote.trim())
               }
             >

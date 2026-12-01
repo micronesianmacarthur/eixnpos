@@ -162,7 +162,8 @@ def compute_cash_sales(shift: Shift) -> Dict[str, Any]:
     for sale in settled:
         if sale.status == Sale.STATUS_COMPLETED:
             gross += _q(sale.total)
-            for payment in sale.payments.all():
+            # Removed (voided) tenders were never kept, so they are not in the drawer.
+            for payment in sale.payments.filter(voided=False):
                 for tender, amount in _payment_breakdown(payment, _q(payment.amount)).items():
                     by_tender[tender] = by_tender.get(tender, Decimal("0")) + amount
             # A partial refund leaves the sale ``completed``: the tenders were

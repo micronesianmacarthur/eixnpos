@@ -6,6 +6,19 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
+- **Remove a recorded payment before checkout.** Every row under *Recorded
+  payments* in the cart now carries an `×` control, available to cashier,
+  manager and admin. Removing a row calls
+  `DELETE /api/sales/<id>/payments/<payment_id>/`, which neutralises the
+  payment (`voided`, never deleted, so the audit trail survives) and returns
+  the refreshed sale; the cart immediately recalculates the recorded total, the
+  remaining balance and the change due, and a completed sale refuses the
+  removal (400) because finalized sales are immutable. An invoice payment's
+  receivable is reversed through the ledger, and the reversal is refused (400)
+  when it would drive the customer's balance negative. Removed tenders no longer
+  count toward completion coverage, the shift cash figure, payment-method
+  summaries or the receipt, and change due is derived from the live tenders so
+  it cannot go stale after a removal.
 - **Child unit cost and selling price on repack.** A repack now values and
   prices the units it produces. `POST /api/inventory/repack/` accepts two
   optional per-unit amounts — `child_unit_cost` and `child_selling_price` — and

@@ -1,0 +1,299 @@
+"""Tests for removing a recorded payment from an open sale.
+
+The cart panel exposes an ``x`` on every recorded-payment row; the backend
+neutralises that row through ``DELETE /api/sales/<id>/payments/<payment_id>/``.
+These tests pin the contract:
+
+- Cashier, manager and admin can all remove a payment while the sale is open.
+- The row is neutralised (``voided``), never deleted: the tender stops counting
+  toward the paid total, the cash-up and the receipt, while the audit history
+  survives.
+- A finalized (completed) sale cannot be edited: removal is refused.
+- An invoice payment's receivable is reversed through the ledger; the reversal
+  is refused when it would drive the customer's balance negative.
+- Removed tenders cannot satisfy the completion coverage check.
+"""
+from datetime import timedelta
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from customers.models import Customer
+from customers.services import LedgerService
+from products.models import Product
+from sales.cash import compute_cash_sales
+from sales.models import Payment, Sale, SaleLine
+
+User = get_user_model()
+
+
+class RecordedPaymentRemovalTests(TestCase):
+    def setUp(self):
+        self.cashier = User.objects.create_user(username='cashier', password='pw', role='cashier')
+        self.manager = User.objects.create_user(username='manager', password='pw', role='manager')
+        self.admin = User.objects.create_user(username='admin', password='pw', role='admin')
+        self.client = APIClient()
+        self.client.force_authenticate(self.cashier)
+        self.product = Product.objects.create(
+            name='Widget', price=Decimal('10.00'), quantity=50,
+        )
+        self.customer = Customer.objects.create(
+            name='Account Customer',
+            balance=Decimal('0.00'),
+            allow_on_account_charge=True,
+            on_account_limit=Decimal('100.00'),
+        )
+
+    # ------------------------------------------------------------------ helpers
+
+    def make_sale(self, quantity=2):
+        sale = Sale.objects.create(cashier=self.cashier)
+        SaleLine.objects.create(
+            sale=sale, product=self.product,
+            quantity=quantity, unit_price=Decimal('10.00'),
+        )
+        sale.recompute()
+        sale.refresh_from_db()
+        return sale
+
+    def record(self, sale, method='cash', amount='10.00', **extra):
+        payload = {'method': method, 'amount': amount, **extra}
+        if method == 'cash':
+            payload.setdefault('tendered', amount)
+        response = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertIn(response.status_code, (200, 201), response.data)
+        return Payment.objects.get(pk=response.data['id'])
+
+    def remove(self, sale, payment, as_user=None):
+        if as_user is not None:
+            self.client.force_authenticate(as_user)
+        return self.client.delete(
+            f'/api/sales/{sale.id}/payments/{payment.id}/', format='json',
+        )
+
+    @staticmethod
+    def live_payments(sale):
+        return Payment.objects.filter(sale=sale, voided=False)
+
+    # ------------------------------------------------------- roles and the row
+
+    def test_cashier_manager_and_admin_can_all_remove_a_payment(self):
+        for role_user in (self.cashier, self.manager, self.admin):
+            with self.subTest(role=role_user.role):
+                sale = self.make_sale()
+                payment = self.record(sale, amount='20.00')
+
+                response = self.remove(sale, payment, as_user=role_user)
+
+                self.assertEqual(response.status_code, 200, response.data)
+                payment.refresh_from_db()
+                self.assertTrue(payment.voided)
+                self.assertIsNotNone(payment.voided_at)
+                # The response carries the refreshed sale so the cart can
+                # recompute its totals; the row is still present, now voided.
+                returned = {p['id']: p for p in response.data['payments']}
+                self.assertTrue(returned[payment.id]['voided'])
+                self.assertEqual(self.live_payments(sale).count(), 0)
+
+    def test_unauthenticated_removal_is_rejected(self):
+        sale = self.make_sale()
+        payment = self.record(sale, amount='20.00')
+
+        self.client.force_authenticate(user=None)
+        response = self.client.delete(f'/api/sales/{sale.id}/payments/{payment.id}/')
+
+        self.assertIn(response.status_code, (401, 403))
+        payment.refresh_from_db()
+        self.assertFalse(payment.voided)
+
+    def test_role_outside_pos_roles_cannot_remove_a_payment(self):
+        intruder = User.objects.create_user(username='stocky', password='pw')
+        User.objects.filter(pk=intruder.pk).update(role='stock')
+        intruder.refresh_from_db()
+        sale = self.make_sale()
+        payment = self.record(sale, amount='20.00')
+
+        response = self.remove(sale, payment, as_user=intruder)
+
+        self.assertEqual(response.status_code, 403)
+        payment.refresh_from_db()
+        self.assertFalse(payment.voided)
+
+    def test_payment_from_another_sale_is_not_found(self):
+        sale = self.make_sale()
+        other_sale = self.make_sale()
+        foreign = self.record(other_sale, amount='20.00')
+
+        response = self.remove(sale, foreign)
+
+        self.assertEqual(response.status_code, 404)
+        foreign.refresh_from_db()
+        self.assertFalse(foreign.voided, 'a payment of another sale must be untouched')
+
+    # ------------------------------------------------- multiple payments, totals
+
+    def test_removing_one_of_two_payments_keeps_the_other_and_the_sale_total(self):
+        sale = self.make_sale()  # total 20.00
+        first = self.record(sale, amount='10.00')
+        self.record(sale, amount='10.00')
+
+        response = self.remove(sale, first)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        live = self.live_payments(sale)
+        self.assertEqual(live.count(), 1)
+        self.assertEqual(sum(p.amount for p in live), Decimal('10.00'))
+        sale.refresh_from_db()
+        self.assertEqual(sale.total, Decimal('20.00'))
+        self.assertEqual(sale.status, Sale.STATUS_OPEN)
+
+    def test_removing_every_payment_leaves_no_stale_or_negative_total(self):
+        sale = self.make_sale()
+        payments = [self.record(sale, amount='10.00') for _ in range(2)]
+
+        for payment in payments:
+            response = self.remove(sale, payment)
+            self.assertEqual(response.status_code, 200, response.data)
+
+        self.assertEqual(self.live_payments(sale).count(), 0)
+        sale.refresh_from_db()
+        self.assertEqual(sale.total, Decimal('20.00'))
+        self.assertGreaterEqual(sale.total, Decimal('0'))
+
+    def test_second_removal_of_the_same_row_is_a_conflict(self):
+        sale = self.make_sale()
+        payment = self.record(sale, amount='20.00')
+
+        self.assertEqual(self.remove(sale, payment).status_code, 200)
+        second = self.remove(sale, payment)
+
+        self.assertEqual(second.status_code, 409)
+
+    # ------------------------------------------------- removal after completion
+
+    def test_completed_sale_cannot_have_a_payment_removed(self):
+        sale = self.make_sale()
+        payment = self.record(sale, amount='20.00')
+        completed = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+        self.assertEqual(completed.status_code, 200, completed.data)
+
+        response = self.remove(sale, payment)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('finalized', response.data['detail'].lower())
+        payment.refresh_from_db()
+        self.assertFalse(payment.voided, 'a completed sale is immutable')
+
+    def test_removed_tender_cannot_cover_a_short_sale_at_completion(self):
+        sale = self.make_sale()  # total 20.00
+        self.record(sale, amount='10.00')
+        doomed = self.record(sale, amount='10.00')
+        self.assertEqual(self.remove(sale, doomed).status_code, 200)
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('less than sale total', response.data['detail'])
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, Sale.STATUS_OPEN)
+
+    # ----------------------------------------------------- invoice receivable
+
+    def test_removing_an_invoice_payment_reverses_the_receivable(self):
+        sale = Sale.objects.create(cashier=self.cashier, customer=self.customer)
+        SaleLine.objects.create(
+            sale=sale, product=self.product, quantity=2, unit_price=Decimal('10.00'),
+        )
+        sale.recompute()
+        sale.refresh_from_db()
+        payment = self.record(
+            sale, method='invoice', amount='20.00', customer=self.customer.id,
+        )
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('20.00'))
+
+        response = self.remove(sale, payment)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('0.00'))
+        reversal = self.customer.ledger_entries.get(reference=f'void:payment:{payment.id}')
+        self.assertEqual(reversal.direction, 'debit')
+        self.assertEqual(reversal.amount, Decimal('20.00'))
+        self.assertEqual(reversal.entry_type, 'correction')
+
+    def test_invoice_removal_is_refused_when_the_receivable_was_already_paid_down(self):
+        sale = Sale.objects.create(cashier=self.cashier, customer=self.customer)
+        SaleLine.objects.create(
+            sale=sale, product=self.product, quantity=2, unit_price=Decimal('10.00'),
+        )
+        sale.recompute()
+        sale.refresh_from_db()
+        payment = self.record(
+            sale, method='invoice', amount='20.00', customer=self.customer.id,
+        )
+        # The customer already settled most of the invoice; reversing the full
+        # receivable now would drive the balance negative.
+        LedgerService.record_pay_down_account(
+            self.customer, Decimal('15.00'), operator=self.manager,
+        )
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('5.00'))
+
+        response = self.remove(sale, payment)
+
+        self.assertEqual(response.status_code, 400)
+        payment.refresh_from_db()
+        self.assertFalse(payment.voided, 'a refused reversal must leave the row intact')
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.balance, Decimal('5.00'))
+
+    def test_completion_change_is_recalculated_from_live_tenders_after_removal(self):
+        sale = self.make_sale()  # total 20.00
+        first = self.record(sale, amount='10.00')
+        second = self.record(sale, amount='15.00')
+        # The second tender was recorded when only 10.00 was still owed, so its
+        # stored snapshot says change 5.00.
+        self.assertEqual(second.change_due, Decimal('5.00'))
+        self.assertEqual(self.remove(sale, first).status_code, 200)
+        # Top the sale back up to exactly 20.00 taken in cash.
+        self.record(sale, amount='5.00')
+
+        response = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            Decimal(response.data['change_due']), Decimal('0.00'),
+            'change must be recomputed from live tenders, not stale snapshots',
+        )
+
+    # ---------------------------------------------------- cash-up / reporting
+
+    def test_removed_tender_is_excluded_from_the_shift_cash_figure(self):
+        sale = self.make_sale()  # total 20.00
+        removed = self.record(sale, amount='10.00')
+        self.record(sale, amount='10.00')
+        self.assertEqual(self.remove(sale, removed).status_code, 200)
+        # Re-tender the missing half so the sale can complete; the drawer held
+        # 20.00 total, not the 30.00 a voided-row-inclusive figure would show.
+        self.record(sale, amount='10.00')
+        completed = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+        self.assertEqual(completed.status_code, 200, completed.data)
+
+        window = (timezone.now() - timedelta(hours=1), timezone.now() + timedelta(hours=1))
+        cash = compute_cash_sales(window)['by_tender'].get('cash', Decimal('0'))
+
+        self.assertEqual(cash, Decimal('20.00'), 'only live tenders are in the drawer')

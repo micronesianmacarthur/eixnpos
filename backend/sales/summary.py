@@ -175,6 +175,9 @@ def _read_payments(window: SessionWindow) -> pd.DataFrame:
     qs = (
         Payment.objects
         .filter(sale__status=Sale.STATUS_COMPLETED)
+        # A tender removed from the cart (voided) was never kept, so it must not
+        # inflate the shift's method totals.
+        .filter(voided=False)
         .filter(_session_sales_filter(window, prefix='sale__'))
         .values('method', 'amount')
     )
