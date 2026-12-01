@@ -597,7 +597,22 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     setPaymentBodies: Array<Record<string, unknown>>
   }
 
-  const CUSTOMER = { id: 9, name: 'Alice', balance: '0.00', on_account_limit: '100.00' }
+  interface CustomerFixture {
+    id: number
+    name: string
+    balance: string
+    on_account_limit: string
+    allow_on_account_charge?: boolean
+  }
+
+  const CUSTOMER: CustomerFixture = { id: 9, name: 'Alice', balance: '0.00', on_account_limit: '100.00' }
+  const TOGGLE_OFF_CUSTOMER: CustomerFixture = {
+    id: 10,
+    name: 'Bob',
+    balance: '0.00',
+    on_account_limit: '500.00',
+    allow_on_account_charge: false,
+  }
 
   /** A sale with one paid product line, ready to be tendered. */
   function invoiceableSale(lines = [
@@ -625,6 +640,7 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     overrides: {
       setPayment?: (body: Record<string, unknown>) => unknown
       role?: string
+      customers?: CustomerFixture[]
     } = {},
   ): Promise<InvoiceHarness> {
     const sale = invoiceableSale()
@@ -632,7 +648,7 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     const setPaymentBodies: Array<Record<string, unknown>> = []
     routeFetch({
       'GET /api/products/': [PAID_PRODUCT],
-      'GET /api/customers/': [CUSTOMER],
+      'GET /api/customers/': overrides.customers ?? [CUSTOMER],
       'GET /api/business/': { id: 1, name: 'Test Biz' },
       'POST /api/sales/': sale,
       'GET /api/sales/55/': sale,
@@ -695,6 +711,27 @@ describe('SalesPage — cashier invoice without manager approval', () => {
     // F2: no approval credentials travel with the invoice.
     expect('manager_username' in body).toBe(false)
     expect('manager_password' in body).toBe(false)
+  })
+
+  it('flags toggle-off customers in the selector and reports zero available credit', async () => {
+    const { user } = await renderInvoicePage({
+      customers: [CUSTOMER, TOGGLE_OFF_CUSTOMER],
+    })
+
+    // §6.4: the option is flagged so a cashier does not read a toggle-off
+    // customer as invoiceable; it stays selectable for cash/card sales.
+    expect(
+      screen.getByRole('option', {
+        name: /Bob .*on-account charging disabled/i,
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('option', { name: /on-account charging disabled/i })).toHaveLength(1)
+
+    await user.selectOptions(screen.getByLabelText('Customer'), String(TOGGLE_OFF_CUSTOMER.id))
+
+    expect(screen.getByText(/can't be invoiced on account/i)).toBeInTheDocument()
+    expect(screen.getByText('Available credit: $0.00')).toBeInTheDocument()
+    expect(screen.queryByText('Available credit: $500.00')).not.toBeInTheDocument()
   })
 
   it('surfaces an actionable message on an on-account limit 400 and re-enables the invoice button', async () => {

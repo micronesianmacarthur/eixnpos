@@ -66,6 +66,9 @@ interface Customer {
   name: string;
   balance: string;
   on_account_limit: string;
+  // Absent in older payloads (before the on-account controls existed); treat
+  // "absent" as allowed so the selector keeps its previous behavior.
+  allow_on_account_charge?: boolean;
 }
 
 interface BusinessInfo {
@@ -88,6 +91,23 @@ function toNumber(value: string | number | null | undefined): number {
 
 function formatMoney(value: string | number): string {
   return currency.format(toNumber(value));
+}
+
+/**
+ * May this customer be invoiced on account? An older payload that predates
+ * ``allow_on_account_charge`` is treated as allowed (previous behavior); the
+ * backend refuses toggle-off customers with a 403 regardless.
+ */
+function customerAllowsOnAccount(customer: Customer): boolean {
+  return customer.allow_on_account_charge !== false;
+}
+
+/** Selector label; flags customers whose on-account charging is disabled. */
+function customerOptionLabel(customer: Customer): string {
+  const label = `${customer.name} (owes ${formatMoney(customer.balance)}, on-account limit ${formatMoney(customer.on_account_limit)})`;
+  return customerAllowsOnAccount(customer)
+    ? label
+    : `${label} — on-account charging disabled`;
 }
 
 /**
@@ -494,7 +514,7 @@ export default function SalesPage() {
     [customers, payCustomer],
   );
 
-  const availableCredit = selectedCustomer
+  const availableCredit = selectedCustomer && customerAllowsOnAccount(selectedCustomer)
     ? toNumber(selectedCustomer.on_account_limit) - toNumber(selectedCustomer.balance)
     : 0;
 
@@ -814,12 +834,17 @@ export default function SalesPage() {
                 <option value="">Walk-in customer</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} (owes {formatMoney(c.balance)}, on-account limit{' '}
-                    {formatMoney(c.on_account_limit)})
+                    {customerOptionLabel(c)}
                   </option>
                 ))}
               </select>
             </label>
+            {selectedCustomer && !customerAllowsOnAccount(selectedCustomer) && (
+              <p className="mm-muted small">
+                This customer can&apos;t be invoiced on account. Ask an admin to
+                enable on-account charging.
+              </p>
+            )}
             {selectedCustomer && (
               <p className="mm-muted small">
                 Available credit: {formatMoney(availableCredit)}
