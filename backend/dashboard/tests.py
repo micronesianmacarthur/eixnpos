@@ -482,14 +482,23 @@ class SessionCurrentTests(DashboardBase):
         self.client.force_authenticate(self.manager)
         data = self.client.get('/api/dashboard/sessions/current/').json()
 
-        # Today still has no open shift; the stale session is not counted as
-        # today's.
-        self.assertFalse(data['open'])
+        # The stale shift is NOT today's shift...
         self.assertEqual(data['count'], 0)
         self.assertEqual(data['sessions'], [])
-        self.assertEqual(data['session'], {'open': False})
 
-        # ...but it IS surfaced in the previous-day list with its own day.
+        # ...but it is unclosed, so the payload reports the shift as open —
+        # the same answer /api/sessions/current/ gives the Sales/Close gate.
+        # Reporting open:False here (today-only truthiness) is what made the
+        # dashboard card say "No open shift" beside the close link.
+        self.assertIs(data['open'], True)
+        self.assertEqual(
+            data['session']['session_id'], stale.id,
+            'the legacy accessor must fall back to the carried-over shift, '
+            'matching /api/sessions/current/',
+        )
+        self.assertIs(data['session']['open'], True)
+
+        # ...and it IS surfaced in the previous-day list with its own day.
         self.assertEqual(data['previous_day_count'], 1)
         self.assertEqual(len(data['previous_day_sessions']), 1)
         item = data['previous_day_sessions'][0]
@@ -530,6 +539,39 @@ class SessionCurrentTests(DashboardBase):
         data = services.current_session_payload(self.manager)
         self.assertEqual(data['previous_day_sessions'], [])
         self.assertEqual(data['previous_day_count'], 0)
+        # A closed earlier-day shift is not open, so the truth flag stays false.
+        self.assertIs(data['open'], False)
+        self.assertEqual(data['session'], {'open': False})
+
+    def test_open_flag_matches_every_unclosed_session_not_just_todays(self):
+        """Single source of truth: ``open`` iff either list is non-empty.
+
+        Regression for the dashboard Session card defect: ``open`` used to
+        mirror today's bucket only, so a carried-over shift produced
+        ``open: False`` while ``previous_day_sessions`` listed the same shift
+        with a "Close & reconcile" link. Sales and Close ask
+        ``/api/sessions/current/``, which calls that shift open.
+        """
+        empty = services.current_session_payload(self.manager)
+        self.assertIs(empty['open'], False)
+        self.assertEqual(empty['session'], {'open': False})
+
+        Session.objects.create(
+            cashier=self.cashier, register=self.register,
+            business_day=self.today - timedelta(days=1),
+        )
+        carryover_only = services.current_session_payload(self.manager)
+        self.assertEqual(carryover_only['count'], 0)
+        self.assertEqual(carryover_only['sessions'], [])
+        self.assertIs(carryover_only['open'], True)
+
+        Session.objects.create(
+            cashier=self.cashier, register=self.register,
+            business_day=self.today,
+        )
+        both = services.current_session_payload(self.manager)
+        self.assertEqual(both['count'], 1)
+        self.assertIs(both['open'], True)
 
     def test_previous_day_sessions_only_list_registers_the_caller_may_close(self):
         """Both cashiers and managers see previous-day shifts only on registers
@@ -776,7 +818,11 @@ class CompositeTests(DashboardBase):
         )
         self.client.force_authenticate(self.manager)
         data = self.client.get('/api/dashboard/').json()['session']
-        self.assertFalse(data['open'])
+        # The carried-over shift is unclosed, so the composite reports the
+        # caller as having an open shift (Sales/Close agree) while keeping it
+        # out of today's count/list.
+        self.assertIs(data['open'], True)
+        self.assertEqual(data['count'], 0)
         self.assertEqual(data['previous_day_count'], 1)
         self.assertEqual(
             data['previous_day_sessions'][0]['business_day'],

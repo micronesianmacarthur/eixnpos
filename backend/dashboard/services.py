@@ -475,11 +475,21 @@ def current_session_payload(user) -> Dict[str, Any]:
     falsely reporting "No open shift".
 
     Response envelope: ``open`` (bool), ``count`` (int), ``business_day`` and
-    a parallel ``sessions`` array (each a serialized open session). For
-    backward compatibility the first open session is ALSO emitted under the
-    historical ``session`` key (shape identical to the previous single-object
-    response), or ``{'open': False}`` when none is open today.
-    ``previous_day_count`` mirrors the length of ``previous_day_sessions``.
+    a parallel ``sessions`` array (each a serialized open session).
+
+    ``open`` answers "is there an unclosed session the caller can see?", which
+    is the same question ``GET /api/sessions/current/`` answers for the Sales
+    and Close screens: an unclosed earlier-day shift is OPEN regardless of the
+    day it started. It is therefore ``bool(sessions) or
+    bool(previous_day_sessions)`` — never the today bucket alone, which is what
+    used to leave a live carryover reported as ``open: False`` while the same
+    payload listed it for closing. ``count`` stays today-only (it counts the
+    ``sessions`` list); ``previous_day_count`` mirrors the earlier-day list.
+
+    For backward compatibility the current session is ALSO emitted under the
+    historical ``session`` key, using the same fallback order as
+    ``/api/sessions/current/``: today's first open shift, else the earliest
+    earlier-day open shift tagged ``'open': True``, else ``{'open': False}``.
     """
     day = _business_day()
     order = ('business_day', 'register__id', 'opened_at')
@@ -508,13 +518,25 @@ def current_session_payload(user) -> Dict[str, Any]:
         .filter(business_day__lt=day)
         .order_by(*order)
     ]
+    # ``open`` is the same truth the Sales/Close gate gets from
+    # /api/sessions/current/: an unclosed shift is open on whichever business
+    # day it started. Deriving it from the today bucket alone is what made the
+    # dashboard card print "No open shift" above a carryover's close link.
+    if sessions:
+        current_session: Dict[str, Any] = sessions[0]
+    elif previous_day_sessions:
+        # Same fallback order as SessionViewSet.current: the earliest-due
+        # earlier-day shift is the one staff should reconcile first.
+        current_session = {**previous_day_sessions[0], 'open': True}
+    else:
+        current_session = {'open': False}
     return {
-        'open': bool(sessions),
+        'open': bool(sessions) or bool(previous_day_sessions),
         'count': len(sessions),
         'business_day': day.isoformat(),
         'sessions': sessions,
-        # Backward-compatible single-session accessor (first open session).
-        'session': sessions[0] if sessions else {'open': False},
+        # Backward-compatible single-session accessor (see docstring).
+        'session': current_session,
         'previous_day_sessions': previous_day_sessions,
         'previous_day_count': len(previous_day_sessions),
     }
