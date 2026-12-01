@@ -5,13 +5,14 @@ it once in **Settings → Customers**; it is the default that pre-fills the
 per-customer **On Account Limit** field on the **New Customer** form, so a new
 on-account customer starts from the store policy instead of an ad-hoc number.
 
-> **Integration status.** The Settings tab and the client-side rules shipped
-> first and call the agreed endpoint `GET/PATCH /api/settings/customers/`. The
-> persistence/API card (`t_169db074`) adds that route, the `AppSetting` row and
-> its seed migration under `backend/business/`; the New Customer pre-fill is
-> card `t_c513fdac`. Until the route exists the tab shows its load-failed state
-> (**Try again**) and no value is written — nothing else on the page breaks,
-> and the Settings e2e tests mock the endpoint.
+> **Integration status.** The Settings tab, the persistence/API route
+> `GET/PATCH /api/settings/customers/`, and the New Customer pre-fill ship as
+> three sibling cards: `t_e454edd6` (tab and client rules), `t_169db074` (route,
+> `AppSetting` row and seed migration), and `t_c513fdac` (pre-fill). Each is
+> verified on its own branch with the endpoint mocked; until the branches are
+> merged into `integration/pos-v1` the tab shows its load-failed state
+> (**Try again**) and the New Customer form starts from 0. Nothing else on
+> either page breaks.
 
 ## Contents
 
@@ -117,13 +118,21 @@ assignment.
 ### Source map
 
 - `frontend/src/customerSettings.ts` — parsing, validation messages, canonical
-  formatting, and the `0` fallback used by the Settings tab (and, from card
-  `t_c513fdac`, the New Customer default).
+  formatting, and the `0` fallback used by the Settings tab and the New Customer
+  default.
+- `frontend/src/CustomersPage.tsx` — the New Customer form reads
+  `GET /api/settings/customers/` each time it opens, pre-fills the limit field
+  with the store default, leaves it disabled while that load is in flight, and
+  starts from `0` (with a hint) when the load fails. Edit mode keeps the
+  customer's own limit.
 - `frontend/src/SettingsPage.tsx` — the Customers tab: load with
   loading/load-failed/retry, Save/Cancel, error and success notices, and the
   dirty flag that feeds the existing unsaved-changes guard.
 - `frontend/tests/unit/customerSettings.test.ts` — parsing/formatting/fallback
   rules.
+- `frontend/tests/customers.spec.ts` — New Customer pre-fill end-to-end against
+  a mocked endpoint (configured default, user override, absent setting, load
+  failure, loading state).
 - `frontend/tests/settings-customers.spec.ts` — the tab end-to-end against a
   mocked endpoint (load, save, validation, cancel, load failure, save failure,
   unsaved-changes guard).
