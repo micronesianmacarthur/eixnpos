@@ -88,5 +88,8 @@ especially §7.
   rollback.
 - [Requirements summary: manual session lifecycle & multi-day carryover](docs/requirements-summary-session-auto-close-carryover.md)
   — the T14 requirements and where each is satisfied.
+- [Runbook: remove a recorded payment before completing a sale](docs/runbooks/remove-recorded-payment-runbook.md)
+  — who can remove a payment from **Recorded payments**, when the **×** button is
+  available, and how the remaining balance and change update.
 - [Changelog](CHANGELOG.md) — release notes, including the cashier invoicing
   permission change and the inventory repack feature.
