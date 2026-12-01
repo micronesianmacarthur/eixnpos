@@ -103,7 +103,7 @@ test('the real server rejects invalid values and keeps the last good one', async
   await saveButton(page).click();
   await expect(page.getByRole('status')).toHaveText('Customer settings saved.');
 
-  // Above the customer credit_limit column's maximum.
+  // Above the customer on_account_limit column's maximum.
   const tooHigh = await writeApi(page, 'PATCH', `${BACKEND}/api/settings/customers/`, {
     default_on_account_limit: 10000000000,
   });
@@ -160,7 +160,10 @@ test('zero is a real value: saving 0 pre-fills new customers with 0', async ({ p
 
   await page.goto('/customers');
   await page.getByRole('button', { name: /\+ New customer/i }).click();
-  const limit = page.getByLabel('Credit limit');
+  // The limit is disabled until charging is allowed, so the store default is
+  // applied when the toggle is turned on.
+  await page.getByLabel('Allow On Account Charge').check();
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toBeEnabled();
   await expect(limit).toHaveValue('0');
 });
@@ -174,7 +177,8 @@ test('New Customer pre-fill comes from the real setting and the user override wi
 
   await page.goto('/customers');
   await page.getByRole('button', { name: /\+ New customer/i }).click();
-  const limit = page.getByLabel('Credit limit');
+  await page.getByLabel('Allow On Account Charge').check();
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toHaveValue('1250.5');
 
   // The user's edit is submitted as-is and really persisted on the customer.
@@ -185,21 +189,26 @@ test('New Customer pre-fill comes from the real setting and the user override wi
 
   const response = await page.request.get(`${BACKEND}/api/customers/`);
   expect(response.status()).toBe(200);
-  const customers = (await response.json()) as Array<{ name: string; credit_limit: string }>;
+  const customers = (await response.json()) as Array<{
+    name: string;
+    allow_on_account_charge: boolean;
+    on_account_limit: string;
+  }>;
   const cleo = customers.find((customer) => customer.name === 'Cleo Live');
   expect(cleo, 'Cleo Live was created').toBeTruthy();
-  expect(cleo!.credit_limit).toBe('42.25');
+  expect(cleo!.allow_on_account_charge).toBe(true);
+  expect(cleo!.on_account_limit).toBe('42.25');
 
   // The store default itself is unchanged by creating a customer.
   expect(await storedLimit(page)).toBe(1250.5);
 });
 
-const createCustomer = async (page: Page, name: string, creditLimit: string) =>
+const createCustomer = async (page: Page, name: string, onAccountLimit: string) =>
   writeApi(page, 'POST', `${BACKEND}/api/customers/`, {
     name,
     phone: '555-0111',
-    balance: '0.00',
-    credit_limit: creditLimit,
+    allow_on_account_charge: true,
+    on_account_limit: onAccountLimit,
     notes: '',
   });
 
@@ -216,7 +225,7 @@ test('editing a customer keeps their own limit, not the store default', async ({
   await page.getByRole('option', { name: 'Dara Live' }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(page.locator('.mm-modal')).toBeVisible();
-  const limit = page.getByLabel('Credit limit');
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toBeEnabled();
   await expect(limit).toHaveValue('75.00');
 });

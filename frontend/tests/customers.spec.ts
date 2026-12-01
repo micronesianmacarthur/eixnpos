@@ -172,9 +172,10 @@ test('opens the create customer modal', async ({ page }) => {
   const monitor = await openCustomers(page);
   await page.getByRole('button', { name: /\+ New customer/i }).click();
   await expect(page.locator('.mm-modal')).toBeVisible();
-  // The limit is disabled until the store default arrives; the screenshot is
-  // only stable once that load has finished.
-  await expect(page.getByLabel('Credit limit')).toBeEnabled();
+  // The screenshot is only stable once the store-default load has finished.
+  await expect(page.getByText('Loading the store default…')).toHaveCount(0);
+  // A fresh customer cannot charge yet, so the limit field starts disabled.
+  await expect(page.getByLabel('On Account Limit')).toBeDisabled();
   expectNoNetworkIssues(monitor);
   await expect(page).toHaveScreenshot('customers-create-modal.png', SNAPSHOT);
 });
@@ -187,14 +188,20 @@ test('opens the pay on account modal', async ({ page }) => {
   await expect(page).toHaveScreenshot('customers-pay-modal.png', SNAPSHOT);
 });
 
-test('pre-fills the new customer limit from the global setting', async ({ page }) => {
+test('pre-fills the new customer limit when on-account charging is enabled', async ({
+  page,
+}) => {
   const monitor = await openCustomers(page, {
     customerSettings: { body: { default_on_account_limit: 1250.5 } },
   });
 
   await page.getByRole('button', { name: /\+ New customer/i }).click();
+  const limit = page.getByLabel('On Account Limit');
+  // A disabled field is never seeded with the store default.
+  await expect(limit).toBeDisabled();
+  await expect(limit).toHaveValue('');
 
-  const limit = page.getByLabel('Credit limit');
+  await page.getByLabel('Allow On Account Charge').check();
   await expect(limit).toBeEnabled();
   await expect(limit).toHaveValue('1250.5');
   await expect(
@@ -209,7 +216,8 @@ test('keeps the limit the user types for that customer', async ({ page }) => {
   });
 
   await page.getByRole('button', { name: /\+ New customer/i }).click();
-  const limit = page.getByLabel('Credit limit');
+  await page.getByLabel('Allow On Account Charge').check();
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toHaveValue('1250.5');
 
   await limit.fill('42.25');
@@ -222,16 +230,22 @@ test('keeps the limit the user types for that customer', async ({ page }) => {
   );
   expect(post?.body).toMatchObject({
     name: 'Cleo',
-    credit_limit: '42.25',
+    phone: '',
+    allow_on_account_charge: true,
+    on_account_limit: '42.25',
+    notes: '',
   });
+  expect(post?.body).not.toHaveProperty('credit_limit');
+  expect(post?.body).not.toHaveProperty('balance');
 });
 
 test('starts from 0 when the global setting is absent', async ({ page }) => {
   await openCustomers(page, { customerSettings: { body: {} } });
 
   await page.getByRole('button', { name: /\+ New customer/i }).click();
+  await page.getByLabel('Allow On Account Charge').check();
 
-  const limit = page.getByLabel('Credit limit');
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toBeEnabled();
   await expect(limit).toHaveValue('0');
 });
@@ -244,13 +258,14 @@ test('starts from 0 and still works when the setting cannot be loaded', async ({
   });
 
   await page.getByRole('button', { name: /\+ New customer/i }).click();
-
-  const limit = page.getByLabel('Credit limit');
-  await expect(limit).toBeEnabled();
-  await expect(limit).toHaveValue('0');
   await expect(
     page.getByText('Could not load the store default; starting from 0.'),
   ).toBeVisible();
+
+  await page.getByLabel('Allow On Account Charge').check();
+  const limit = page.getByLabel('On Account Limit');
+  await expect(limit).toBeEnabled();
+  await expect(limit).toHaveValue('0');
 
   // The default is advisory: the form still saves an explicit limit.
   await limit.fill('75');
@@ -268,10 +283,28 @@ test('keeps the limit field disabled while the setting loads', async ({ page }) 
   });
 
   await page.getByRole('button', { name: /\+ New customer/i }).click();
-
-  const limit = page.getByLabel('Credit limit');
   await expect(page.getByText('Loading the store default…')).toBeVisible();
+
+  await page.getByLabel('Allow On Account Charge').check();
+  const limit = page.getByLabel('On Account Limit');
   await expect(limit).toBeDisabled();
-  await expect(limit).toHaveValue('500');
+  await expect(limit).toHaveValue('');
   await expect(limit).toBeEnabled();
+  await expect(limit).toHaveValue('500');
+});
+
+test('clears the limit when charging is turned off', async ({ page }) => {
+  await openCustomers(page, {
+    customerSettings: { body: { default_on_account_limit: 1250.5 } },
+  });
+
+  await page.getByRole('button', { name: /\+ New customer/i }).click();
+  const toggle = page.getByLabel('Allow On Account Charge');
+  const limit = page.getByLabel('On Account Limit');
+
+  await toggle.check();
+  await expect(limit).toHaveValue('1250.5');
+  await toggle.uncheck();
+  await expect(limit).toBeDisabled();
+  await expect(limit).toHaveValue('');
 });

@@ -8,8 +8,7 @@
  * This module owns the client-side parsing/formatting so the page and its tests
  * agree on the rules: a money amount between 0 and 9,999,999,999.99 inclusive,
  * with at most two fraction digits — the same bounds as the customer's own limit
- * field (`DecimalField(max_digits=12, decimal_places=2)`, `credit_limit` on this
- * branch, renamed to `on_account_limit` by T19's change set).
+ * field (`DecimalField(max_digits=12, decimal_places=2)`, `on_account_limit`).
  * The backend enforces the same rules; the client check exists to block an
  * invalid value before it is sent, and to keep the stored default from ever
  * overflowing a customer row.

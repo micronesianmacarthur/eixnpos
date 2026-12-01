@@ -85,18 +85,18 @@ class OnAccountLimitConstantParityTests(SimpleTestCase):
         self.assertEqual(int(match.group(1)), ON_ACCOUNT_LIMIT_DECIMAL_PLACES)
 
     def test_max_leaves_room_for_the_customer_field(self):
-        """The stored default must fit a customer credit_limit column.
+        """The stored default must fit a customer on_account_limit column.
 
-        Customer.credit_limit is DecimalField(max_digits=12, decimal_places=2):
-        2 decimals + 10 integer digits = 12. If either the column shrinks or
-        the global bound grows, a saved default can no longer be copied onto
-        every customer row.
+        Customer.on_account_limit is DecimalField(max_digits=12,
+        decimal_places=2): 2 decimals + 10 integer digits = 12. If either the
+        column shrinks or the global bound grows, a saved default can no longer
+        be copied onto every customer row.
         """
         self.assertEqual(
             MAX_ON_ACCOUNT_LIMIT,
             Decimal('9999999999.99'),
             'business.services.MAX_ON_ACCOUNT_LIMIT no longer fits the '
-            'customer credit_limit column',
+            'customer on_account_limit column',
         )
         model_text = read(CUSTOMERS_MODELS_PY)
         self.assertIn('DecimalField(max_digits=12, decimal_places=2', model_text)
@@ -188,12 +188,25 @@ class OnAccountLimitFallbackParityTests(SimpleTestCase):
             'DEFAULT_ON_ACCOUNT_LIMIT, not a re-typed literal',
         )
 
-    def test_prefill_never_overwrites_a_user_typed_value(self):
+    def test_prefill_only_seeds_the_enabled_toggle(self):
         self.assertIn(
-            "current.credit_limit === ''",
+            "current.allow_on_account_charge && current.on_account_limit === ''",
             self.customers_page,
-            'the pre-fill must leave the field alone when the user already '
-            'typed a limit',
+            'the pre-fill must only run when on-account charging is on, and '
+            'must leave a user-typed limit alone',
+        )
+        self.assertNotIn(
+            'credit_limit',
+            self.customers_page,
+            'the retired credit_limit field must not survive the merge',
+        )
+
+    def test_toggle_on_uses_the_loaded_store_default(self):
+        self.assertIn(
+            'defaultLimitValue.current',
+            self.customers_page,
+            'turning Allow On Account Charge on must seed the limit from the '
+            'store default the pre-fill loaded',
         )
 
     def test_open_edit_does_not_fetch_the_store_default(self):
@@ -209,4 +222,4 @@ class OnAccountLimitFallbackParityTests(SimpleTestCase):
             'edit mode must keep the customer own limit; it must not fetch '
             'the store default',
         )
-        self.assertIn('customer.credit_limit', match.group(1))
+        self.assertIn('customer.on_account_limit', match.group(1))
