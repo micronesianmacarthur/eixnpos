@@ -64,6 +64,7 @@ const STOCK = {
   description: '',
   price: '12.00',
   cost: '6.00',
+  markup_margin: '15',
   min_stock: 0,
   supplier: null,
   supplier_name: null,
@@ -264,7 +265,11 @@ describe('InventoryPage repack dialog success (AC-43)', () => {
           source_product: 7,
           target_product: 9,
           source_quantity: 2,
-        })
+          // Prefilled from the pack cost (6.00 / 6) and the unit's 15% margin,
+          // then submitted with the request (T17).
+          child_unit_cost: '1.00',
+          child_selling_price: '1.20',
+        });
         return { reference: 'RP-2026-0007' }
       },
     })

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   buildCandidates,
   repackPreview,
+  repackValuation,
+  type PackCandidate,
   type RepackProduct,
 } from '../../src/repackMath'
 
@@ -151,5 +153,75 @@ describe('repackPreview — guardrails', () => {
     expect(splitPreview).toMatchObject({ valid: true, targetQuantity: 36, sourceOnHand: 4, targetOnHand: 50 })
     const invariant = 4 * 12 + 50
     expect(invariant).toBe(98)
+  })
+})
+
+describe('repackValuation — suggested child cost and selling price', () => {
+  const split = (ratio = 6): PackCandidate => ({
+    direction: 'split',
+    targetId: 9,
+    ratio,
+    label: 'Single',
+  })
+  const merge = (ratio = 6): PackCandidate => ({
+    direction: 'merge',
+    targetId: 5,
+    ratio,
+    label: 'Pack',
+  })
+
+  it('divides the parent pack cost by the ratio on a split (R1.1)', () => {
+    const source = pack({ cost: '6.00' })
+    const target = child({ markup_margin: '15' })
+    // 6.00 / 6 = 1.00; 1.00 / 0.85 = 1.1764... -> ceil to the nickel -> 1.20
+    expect(repackValuation(source, split(6), target)).toEqual({
+      childUnitCost: '1.00',
+      childSellingPrice: '1.20',
+    })
+  })
+
+  it('quantizes a non-terminating split cost half-up to cents', () => {
+    const source = pack({ cost: '1.00' })
+    const target = child({ markup_margin: '0' })
+    // 1.00 / 3 = 0.3333... -> 0.33; then ceil 0.33 to the nickel -> 0.35
+    expect(repackValuation(source, split(3), target)).toEqual({
+      childUnitCost: '0.33',
+      childSellingPrice: '0.35',
+    })
+  })
+
+  it('multiplies the unit cost by the ratio on a merge and uses the target pack margin (R1.2)', () => {
+    const source = child({ cost: '1.00' })
+    const target = pack({ markup_margin: '10' })
+    // 1.00 * 6 = 6.00; 6.00 / 0.90 = 6.6666... -> 6.70
+    expect(repackValuation(source, merge(6), target)).toEqual({
+      childUnitCost: '6.00',
+      childSellingPrice: '6.70',
+    })
+  })
+
+  it('uses zero margin (price = cost) when the target margin is unknown', () => {
+    const source = pack({ cost: '6.00' })
+    expect(repackValuation(source, split(6), null).childSellingPrice).toBe('1.00')
+  })
+
+  it('accepts numeric cost values from the API', () => {
+    expect(repackValuation(pack({ cost: 6 }), split(6), child()).childUnitCost).toBe('1.00')
+  })
+
+  it('suggests 0.00 for a zero parent cost rather than failing (edge case)', () => {
+    expect(repackValuation(pack({ cost: '0.00' }), split(6), child({ markup_margin: '15' }))).toEqual({
+      childUnitCost: '0.00',
+      childSellingPrice: '0.00',
+    })
+  })
+
+  it('returns no suggestion when the source has no usable cost', () => {
+    for (const product of [pack({ cost: null }), pack({ cost: undefined }), pack({ cost: 'n/a' })]) {
+      expect(repackValuation(product, split(6), child())).toEqual({
+        childUnitCost: null,
+        childSellingPrice: null,
+      })
+    }
   })
 })

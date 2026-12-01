@@ -130,8 +130,13 @@ disabled for non-stock products). Every role sees it. Clicking it opens the
 2. Enter a whole-number **Source quantity**. The dialog previews the quantity
    that will be produced and the resulting on-hand for both products, and
    blocks submission if the quantity is invalid.
-3. Add an optional **Note** and click **Confirm repack**.
-4. On success the page shows the repack reference (such as `RP-4F2A9C31B7E0`),
+3. Check the **Child unit cost** and **Child selling price**. Both are prefilled
+   from the source product's recorded unit cost, the units-per-pack ratio and the
+   target product's own margin (the price is rounded up to the nearest 5¢), and
+   both stay editable: type an override, or clear a field to have the server
+   derive it. **Restore suggested values** puts the prefills back.
+4. Add an optional **Note** and click **Confirm repack**.
+5. On success the page shows the repack reference (such as `RP-4F2A9C31B7E0`),
    refreshes the product's stock, and adds the conversion to the **Repack
    history** card. For managers and admins, the product detail movement table
    shows the two ledger rows as **Repack out** and **Repack in** with the shared
@@ -160,9 +165,10 @@ One successful repack persists one `Repack` record, linked to exactly two
 - A repack consumes the source product's oldest receiving lots first (FIFO) and
   opens one new lot on the target at the consumed value divided by the target
   quantity. The `repack_out` movement books the weighted cost of the lots
-  consumed; the `repack_in` movement books the target lot's unit cost. Repack
-  does not change `Product.cost`. See
-  [Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
+  consumed; the `repack_in` movement books the target lot's unit cost. The
+  target lot also records the child selling price, and the target product's
+  last-known `Product.cost`/`Product.price` follow the values this repack
+  persisted. See [Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
 - `location` is always `main`. The app has one inventory location; a location
   supplied by a client is ignored.
 - The record's products and movements are protected from deletion. A product
@@ -229,14 +235,16 @@ mapping fields.
 
 ### Create a repack — `POST /api/inventory/repack/`
 
-Request body (only these four fields are accepted):
+Request body (only these fields are accepted):
 
 ```json
 {
   "source_product": 5,
   "target_product": 9,
   "source_quantity": 3,
-  "note": "Opened a case"
+  "note": "Opened a case",
+  "child_unit_cost": "0.21",
+  "child_selling_price": "0.25"
 }
 ```
 
@@ -244,6 +252,34 @@ Request body (only these four fields are accepted):
 a JSON integer in `1..1,000,000`; strings (`"3"`), decimals (`3.0`), and booleans
 are rejected rather than converted. `note` is optional, may be empty, and is
 limited to 500 characters.
+
+`child_unit_cost` and `child_selling_price` are optional per-unit amounts for the
+target (child) product; leave them out (or send `null`/`""`) to use the
+computed defaults below. Both must be non-negative decimals with at most two
+fraction digits (max `9,999,999,999.99`); a supplied price is stored exactly as
+sent, so it does not have to be a multiple of five cents.
+
+#### Child unit cost and selling price
+
+A repack values and prices the units it produces:
+
+- **Child unit cost (default)** — the value of the source lots the repack
+  consumes, divided by the number of target units it creates, rounded to the
+  nearest cent (half up). On a split this is the parent's FIFO-weighted unit
+  cost divided by the pack ratio; stock with no lot coverage falls back to the
+  source product's last known cost.
+- **Child selling price (default)** — the effective child unit cost marked up by
+  the **target product's own** `markup_margin`, then rounded **up** to the next
+  nickel (`0.05`): `ceil(cost / (1 - margin/100) / 0.05) * 0.05`. A margin of
+  100% or more (or a negative margin) means no markup, so the price is the cost
+  rounded up to the nickel.
+- **Overrides** — a supplied cost replaces the default and the price is derived
+  from it (unless a price was also supplied); a supplied price replaces the
+  derived price and is stored verbatim.
+- **Persistence** — the effective cost and price are stored on the target's new
+  `CostLayer` (`unit_cost`, `retail_price`), booked on the `repack_in` movement's
+  `cost`, and mirrored onto `Product.cost`/`Product.price` so a later sale of the
+  produced units prices and costs them correctly.
 
 The direction, ratio, computed target quantity, location, operator, SKUs, and
 timestamps are all derived server-side. Any client-supplied `direction`,
@@ -269,7 +305,9 @@ A successful response is HTTP 201 with the created record:
   "target_product": 9,
   "target_sku": "DIA-0009",
   "target_quantity": 36,
-  "target_on_hand": 50
+  "target_on_hand": 50,
+  "child_unit_cost": "0.21",
+  "child_selling_price": "0.25"
 }
 ```
 
@@ -288,6 +326,7 @@ Errors:
 | 400 | `sku_required` | One of the products has no SKU; the error is attached to `source_product` or `target_product`. |
 | 400 | `invalid_repack` | One of the products is inactive or marked non-stock. |
 | 400 | (field error) | A quantity is missing, out of bounds, or not a whole integer; a product ID does not exist. |
+| 400 | (field error) | `child_unit_cost`/`child_selling_price` is negative, not a number, overflows the column, or has more than two decimal places. |
 | 401 | — | No authenticated session (`Authentication credentials were not provided.`). |
 | 403 | — | An inactive account, or a role that is not cashier, manager, or admin (or superuser), when performing a repack. |
 | 409 | — | Stock changed concurrently; retry the request. |
@@ -333,11 +372,13 @@ movement endpoint, for example
 - Whole units only: no fractional, weight-, or volume-based conversions.
 - No multi-level conversion in one action (carton → pack → single) and no BOM or
   recipe model. Only a directly linked pair can be repacked.
-- Both SKUs must already exist. Repack does not create the unit product, its
-  price, or its stock, and it does not derive one price from the other.
-- Repack moves lot value, not a price: source lots are consumed FIFO and one new
-  target lot is opened at the consumed value per target unit. `Product.cost` is
-  not changed.
+- Both SKUs must already exist. Repack does not create the unit product or its
+  stock; it does value and price the units it produces (auto-populated child
+  unit cost and selling price, both overridable in the dialog).
+- Repack values the output, it does not revalue the source: source lots are
+  consumed FIFO and one new target lot is opened at the consumed value per
+  target unit. The target product's `Product.cost`/`Product.price` are updated
+  to the effective values of that lot; the source product's are untouched.
 - One inventory location (`main`); no location choice or per-location balances.
 - No label or barcode printing, and no bulk, scheduled, or CSV-imported repacks.
 - Records are immutable: no API or admin edit/delete, no one-click undo, and no

@@ -189,6 +189,15 @@
 
 /* Repack history list + success notice */
 
+.repack-money-input {
+  font-variant-numeric: tabular-nums;
+}
+
+.repack-restore-suggested {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
 .repack-history-table {
   min-width: 720px;
 }
