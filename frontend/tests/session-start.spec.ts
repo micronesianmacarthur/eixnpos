@@ -5,7 +5,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 // Covered flows (from the task acceptance criteria):
 //   1. no open session  -> "Start your shift" modal appears
 //   2. starting cash submitted -> POST /api/sessions/ -> Sales screen renders
-//   3. open session     -> clicking Sales redirects to the dashboard (/)
+//   3. open session     -> Sales renders directly; no dialog, no POST
 //   4. invalid starting cash -> inline validation error, no POST
 //   5. backend field errors (400) -> error shown, stays on modal, button re-enabled
 //   6. API failure on the session check -> non-fatal banner, Sales still renders
@@ -172,20 +172,35 @@ const startDialog = (page: Page) =>
 const startButton = (page: Page) =>
   page.getByRole('button', { name: /Start shift/i });
 
-// 1. No open session -> the modal appears, and it is non-dismissible.
-test('shows a non-dismissible start-shift modal when no session is open', async ({ page }) => {
-  await openSalesRoute(page, { current: { open: false } });
+// 1. No open session -> the modal appears; Escape and the backdrop dismiss it
+//    and return the cashier to the dashboard (the shipped guard never traps
+//    the user on the guarded route).
+test('shows a dismissible start-shift modal when no session is open', async ({ page }) => {
+  const monitor = await openSalesRoute(page, { current: { open: false } });
   await expect(startDialog(page)).toBeVisible();
   await expect(page.locator('h2', { hasText: 'Start your shift' })).toBeVisible();
 
-  // Escape and backdrop clicks must not dismiss the modal.
-  await page.keyboard.press('Escape');
-  await expect(startDialog(page)).toBeVisible();
-  await page.mouse.click(10, 10);
-  await expect(startDialog(page)).toBeVisible();
-
   // The Sales screen must not render while the modal is up.
   await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toHaveCount(0);
+  expect(monitor.startSessionCalls).toBe(0);
+
+  // Escape dismisses the modal and returns to the dashboard.
+  await page.keyboard.press('Escape');
+  await expect(startDialog(page)).toHaveCount(0);
+  await expect(page).toHaveURL(`${BASE_URL}/`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toHaveCount(0);
+  expect(monitor.startSessionCalls).toBe(0);
+
+  // A fresh arrival: clicking the backdrop dismisses the same way.
+  await page.goto(`${BASE_URL}/sales`);
+  await expect(startDialog(page)).toBeVisible();
+  await page.locator('.mm-modal-backdrop').click({ position: { x: 4, y: 4 } });
+  await expect(startDialog(page)).toHaveCount(0);
+  await expect(page).toHaveURL(`${BASE_URL}/`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toHaveCount(0);
+  expect(monitor.startSessionCalls).toBe(0);
 });
 
 // 2. Submitting valid starting cash starts the session and renders Sales.
@@ -207,14 +222,15 @@ test('starts the session and renders Sales after submitting starting cash', asyn
   expect(monitor.startSessionCalls).toBe(1);
 });
 
-// 3. An open session means clicking Sales redirects to the dashboard.
-test('redirects to the dashboard when a session is already open', async ({ page }) => {
+// 3. An open session renders the requested screen directly — no dialog and no
+//    POST. The guard only redirects when dismissal leaves the guarded route.
+test('renders the sales screen directly when a session is already open', async ({ page }) => {
   const monitor = await openSalesRoute(page, {
     current: { open: true, sessionId: '7', startedAt: '2026-01-01T10:00:00Z', startingCash: '120.50' },
   });
 
-  await expect(page).toHaveURL(`${BASE_URL}/`);
-  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible();
+  await expect(page).toHaveURL(`${BASE_URL}/sales`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Sale' })).toBeVisible();
   await expect(startDialog(page)).toHaveCount(0);
   expect(monitor.startSessionCalls).toBe(0);
   expect(monitor.currentCalls).toBeGreaterThanOrEqual(1);
