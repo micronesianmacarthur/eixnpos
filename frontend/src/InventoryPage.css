@@ -158,17 +158,9 @@
   gap: 8px;
 }
 
-/* Read-only derived retail price preview */
-.receive-price-value {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  padding: 0 12px;
-  color: var(--mm-text);
+/* Editable retail price input + read-only suggested-price helper */
+.receive-price-input {
   font-variant-numeric: tabular-nums;
-  background: var(--mm-surface-muted);
-  border: 1px solid var(--mm-border);
-  border-radius: var(--mm-radius-sm);
 }
 
 .receive-price-hint {

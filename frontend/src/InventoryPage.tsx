@@ -12,7 +12,12 @@ import { useAuth } from './authContext';
 import { formatDateTime } from './datetime';
 import { Icon } from './Icon';
 import RepackDialog from './RepackDialog';
-import { deriveRetailPrice, formatRetailPrice, parseUnitCost } from './retailPrice';
+import {
+  deriveRetailPrice,
+  formatRetailPrice,
+  parseRetailPrice,
+  parseUnitCost,
+} from './retailPrice';
 import './InventoryPage.css';
 
 interface Product {
@@ -67,6 +72,8 @@ interface ReceiveForm {
   supplier: string;
   quantity: string;
   unit_cost: string;
+  /** Optional selling price typed by the manager; blank means "derive it". */
+  price: string;
   received_at: string;
   reference: string;
   lot_number: string;
@@ -77,6 +84,7 @@ const EMPTY_RECEIVE: ReceiveForm = {
   supplier: '',
   quantity: '1',
   unit_cost: '',
+  price: '',
   received_at: '',
   reference: '',
   lot_number: '',
@@ -386,25 +394,23 @@ export default function InventoryPage() {
     [products]
   );
 
-  // Read-only retail-price preview: the server derives and stores the real
-  // value on receive; this only mirrors the same formula for the dialog.
-  const receiveRetailPrice = useMemo(() => {
-    if (!receiveProduct) return '';
+  // Read-only suggested price: the same formula the server uses when no retail
+  // price is typed. It is helper text only and never writes into the input.
+  const receiveSuggestedPrice = useMemo(() => {
+    if (!receiveProduct) return null;
     const unitCost = receiveForm.unit_cost.trim();
-    if (unitCost === '') {
-      return formatRetailPrice(receiveProduct.price || '0');
-    }
-    if (!parseUnitCost(unitCost).ok) {
-      return '—';
-    }
-    return formatRetailPrice(
-      deriveRetailPrice(unitCost, receiveProduct.markup_margin || '0'),
-    );
+    if (unitCost === '' || !parseUnitCost(unitCost).ok) return null;
+    return deriveRetailPrice(unitCost, receiveProduct.markup_margin || '0');
   }, [receiveProduct, receiveForm.unit_cost]);
 
   const receiveMarkupMargin = receiveProduct
     ? Number(receiveProduct.markup_margin) || 0
     : 0;
+
+  const receiveSuggestedPriceText =
+    receiveSuggestedPrice === null
+      ? `Suggested price: none yet — enter a unit cost to see the ${receiveMarkupMargin}% gross-margin price.`
+      : `Suggested price: ${formatRetailPrice(receiveSuggestedPrice)} (${receiveMarkupMargin}% gross margin)`;
 
   const openReceive = (product: Product) => {
     setReceiveProduct(product);
@@ -503,6 +509,12 @@ export default function InventoryPage() {
       return;
     }
 
+    const retailPrice = parseRetailPrice(receiveForm.price);
+    if (!retailPrice.ok) {
+      setReceiveError(retailPrice.error);
+      return;
+    }
+
     setReceiveSaving(true);
     setReceiveError('');
 
@@ -511,6 +523,9 @@ export default function InventoryPage() {
         supplier: parseInt(receiveForm.supplier, 10),
         quantity: qty,
         unit_cost: receiveForm.unit_cost.trim(),
+        // Blank stays null so the server keeps deriving the price; a typed
+        // value is submitted unchanged.
+        price: retailPrice.value,
         reference: receiveForm.reference.trim(),
         lot_number: receiveForm.lot_number.trim(),
         note: receiveForm.note.trim(),
@@ -926,20 +941,27 @@ export default function InventoryPage() {
                   </label>
 
                   <div className="mm-field">
-                    <span className="mm-label" id="receive-retail-price-label">
-                      Retail price (derived)
-                    </span>
-                    <output
-                      className="receive-price-value"
-                      aria-labelledby="receive-retail-price-label"
-                      data-testid="receive-retail-price"
+                    <label className="mm-label" htmlFor="receive-retail-price">
+                      retail price
+                    </label>
+                    <input
+                      className="mm-input receive-price-input"
+                      type="number"
+                      inputMode="decimal"
+                      step="any"
+                      id="receive-retail-price"
+                      value={receiveForm.price}
+                      onChange={(e) =>
+                        setReceiveForm((c) => ({ ...c, price: e.target.value }))
+                      }
+                      aria-describedby="receive-retail-price-suggested"
+                    />
+                    <span
+                      className="receive-price-hint"
+                      id="receive-retail-price-suggested"
+                      data-testid="receive-retail-price-suggested"
                     >
-                      {receiveRetailPrice}
-                    </output>
-                    <span className="receive-price-hint">
-                      {receiveForm.unit_cost.trim() === ''
-                        ? 'Current price. Updates from the unit cost and the product markup margin.'
-                        : `Unit cost + ${receiveMarkupMargin}% markup. Saved with the receipt.`}
+                      {receiveSuggestedPriceText}
                     </span>
                   </div>
                 </div>

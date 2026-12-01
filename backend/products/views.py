@@ -145,11 +145,18 @@ class ReceiveSerializer(serializers.Serializer):
     most 12 significant digits and 2 fraction places (NaN, Infinity and absurd
     digit counts are rejected by DecimalField before any ORM work). ``supplier``
     is a required PK. ``received_at`` defaults to now and is stored on the
-    Receipt and on the line/lot.
+    Receipt and on the line/lot. ``price`` is an optional nullable selling
+    price: when supplied it is stored verbatim on the receipt line and becomes
+    the product's price; when omitted or null the price stays derived from the
+    unit cost and the product's markup margin.
     """
     quantity = serializers.IntegerField(min_value=1, max_value=1_000_000)
     unit_cost = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal('0'),
+    )
+    price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
+        required=False, allow_null=True,
     )
     supplier = serializers.PrimaryKeyRelatedField(
         queryset=Supplier.objects.all(),
@@ -268,6 +275,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         data = serializer.validated_data
         qty = data['quantity']
         unit_cost = data['unit_cost']
+        # Optional: a manager-typed selling price. ``None`` means "derive it".
+        retail_price = data.get('price')
         supplier = data['supplier']
         note = data.get('note') or ''
         # A receipt's document number is its ``reference``. ``note`` remains a
@@ -304,6 +313,7 @@ class ProductViewSet(viewsets.ModelViewSet):
                     product=product,
                     quantity=qty,
                     unit_cost=unit_cost,
+                    retail_price=retail_price,
                     received_at=received_at,
                     lot_number=lot_number,
                 )
@@ -324,7 +334,14 @@ class ProductViewSet(viewsets.ModelViewSet):
                     receipt_line=line,
                 )
                 product.cost = unit_cost
-                product.price = price_from_cost(unit_cost, product.markup_margin)
+                # A typed retail price wins and is persisted verbatim (0 and
+                # values below cost included); without one the price stays
+                # derived from the received cost + the product's margin.
+                product.price = (
+                    retail_price
+                    if retail_price is not None
+                    else price_from_cost(unit_cost, product.markup_margin)
+                )
                 product.save(update_fields=['cost', 'price'])
                 product.refresh_from_db(fields=['quantity'])
         except IntegrityError:
@@ -345,10 +362,9 @@ class ProductViewSet(viewsets.ModelViewSet):
                 'received_at': receipt.received_at,
                 'unit_cost': str(unit_cost),
                 'quantity': product.quantity,
-                # The retail price is derived from the received unit cost and
-                # the product's margin, never submitted by the client. Report
-                # the value this receive just persisted so the receiving dialog
-                # can show it without a second GET.
+                # The retail price is the value this receive just persisted: the
+                # manager's typed price when the receipt carried one, otherwise
+                # the price derived from unit cost + margin.
                 'cost': str(product.cost),
                 'price': str(product.price),
                 'markup_margin': str(product.markup_margin),

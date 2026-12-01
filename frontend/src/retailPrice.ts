@@ -1,13 +1,14 @@
 /**
  * Client-side mirror of `backend/products/pricing.py` plus the input rules for
- * the unit-cost field on the receive dialog.
+ * the unit-cost and retail-price fields on the receive dialog.
  *
- * The receive dialog never submits a retail price: the backend derives
- * `Product.price` from the received unit cost and the product's markup margin
- * when a receipt is saved. This module exists so the dialog can *preview* the
- * same value read-only and so the unit-cost text can be validated before it is
- * sent. All arithmetic is done on scaled integers so the preview rounds
- * half-up exactly like the server's Decimal quantize.
+ * The retail price is optional: the manager may type one and it is persisted
+ * verbatim, or leave it blank and the backend derives `Product.price` from the
+ * received unit cost and the product's markup margin. This module validates
+ * both inputs before they are sent and mirrors `price_from_cost` so the dialog
+ * can *suggest* a price as read-only helper text. All arithmetic is done on
+ * scaled integers so the suggestion rounds half-up exactly like the server's
+ * Decimal quantize.
  */
 
 export const UNIT_COST_MAX = 9_999_999_999.99;
@@ -17,6 +18,17 @@ export const UNIT_COST_REQUIRED_ERROR = 'Enter the unit cost of the received sto
 export const UNIT_COST_FORMAT_ERROR = 'Enter a unit cost (0 or greater).';
 export const UNIT_COST_DECIMALS_ERROR = `Enter a unit cost with at most ${UNIT_COST_DECIMAL_PLACES} decimal places.`;
 export const UNIT_COST_MAX_ERROR = 'Enter a unit cost of 9,999,999,999.99 or less.';
+
+/**
+ * The retail-price input is optional, so it shares the unit-cost limits but a
+ * blank value is valid and means "no price typed" (submitted as null).
+ */
+export const RETAIL_PRICE_MAX = UNIT_COST_MAX;
+export const RETAIL_PRICE_DECIMAL_PLACES = UNIT_COST_DECIMAL_PLACES;
+
+export const RETAIL_PRICE_FORMAT_ERROR = 'Enter a retail price (0 or greater), or leave it blank.';
+export const RETAIL_PRICE_DECIMALS_ERROR = `Enter a retail price with at most ${RETAIL_PRICE_DECIMAL_PLACES} decimal places, or leave it blank.`;
+export const RETAIL_PRICE_MAX_ERROR = 'Enter a retail price of 9,999,999,999.99 or less.';
 
 const CURRENCY_FORMATTER = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -28,6 +40,11 @@ const DECIMAL_LITERAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 
 export type UnitCostParseResult =
   | { ok: true; value: number }
+  | { ok: false; error: string };
+
+/** `value` is the typed text, or null for a blank (no price) input. */
+export type RetailPriceParseResult =
+  | { ok: true; value: string | null }
   | { ok: false; error: string };
 
 interface DecimalParts {
@@ -92,6 +109,39 @@ export function parseUnitCost(raw: string): UnitCostParseResult {
     return { ok: false, error: UNIT_COST_DECIMALS_ERROR };
   }
   return { ok: true, value };
+}
+
+/**
+ * Validate a raw retail-price input. Blank is valid and yields `value: null`
+ * ("no price typed"); otherwise it mirrors the `ReceiveSerializer.price`
+ * limits: plain decimal, `0 <= value <= 9_999_999_999.99`, at most 2 fraction
+ * digits. The validated text is returned unchanged so what the manager typed is
+ * what is submitted.
+ *
+ * Trailing zeros count towards the fraction length: the server's
+ * `DecimalField(decimal_places=2)` rejects `1.230` outright, so accepting it
+ * here would only move the failure to a 400 after submit.
+ */
+export function parseRetailPrice(raw: string): RetailPriceParseResult {
+  const text = raw.trim();
+  if (text === '') return { ok: true, value: null };
+  if (!DECIMAL_LITERAL.test(text)) {
+    return { ok: false, error: RETAIL_PRICE_FORMAT_ERROR };
+  }
+
+  const value = Number(text);
+  if (!Number.isFinite(value) || value < 0) {
+    return { ok: false, error: RETAIL_PRICE_FORMAT_ERROR };
+  }
+  if (value > RETAIL_PRICE_MAX) {
+    return { ok: false, error: RETAIL_PRICE_MAX_ERROR };
+  }
+
+  const parts = splitDecimal(text)!;
+  if (parts.fraction.length > RETAIL_PRICE_DECIMAL_PLACES) {
+    return { ok: false, error: RETAIL_PRICE_DECIMALS_ERROR };
+  }
+  return { ok: true, value: text };
 }
 
 /**

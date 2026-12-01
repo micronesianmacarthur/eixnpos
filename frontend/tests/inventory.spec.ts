@@ -526,6 +526,7 @@ test('receive-stock modal posts the full receipt and refreshes the list', async 
   await dialog.getByLabel('Reference / document no.').fill('PO 42');
   await dialog.getByLabel('Lot / batch number').fill('LOT-9');
   await dialog.getByLabel('Note').fill('chilled delivery');
+  await dialog.getByLabel('retail price').fill('12.5');
   await dialog.getByRole('button', { name: 'Confirm receive' }).click();
 
   await expect(dialog).toBeHidden();
@@ -539,6 +540,8 @@ test('receive-stock modal posts the full receipt and refreshes the list', async 
     lot_number: 'LOT-9',
     note: 'chilled delivery',
   });
+  // The typed retail price travels with the receipt, unchanged.
+  expect(state.receiveBodies[0]).toHaveProperty('price', '12.5');
 
   // The list is reloaded after a successful receive.
   expect(state.productsRequests).toBeGreaterThanOrEqual(2);
@@ -735,7 +738,9 @@ test('rejects a unit cost in exponent or signed format before submitting', async
   await dialog.getByLabel('Quantity to receive').fill('1');
 
   await dialog.getByLabel('Unit cost').fill('1e3');
-  await expect(dialog.getByTestId('receive-retail-price')).toHaveText('—');
+  await expect(dialog.getByTestId('receive-retail-price-suggested')).toHaveText(
+    'Suggested price: none yet — enter a unit cost to see the 15% gross-margin price.',
+  );
   await dialog.getByRole('button', { name: 'Confirm receive' }).click();
   await expect(dialog.getByRole('alert')).toHaveText(
     'Enter a unit cost (0 or greater).',
@@ -752,7 +757,7 @@ test('rejects a unit cost in exponent or signed format before submitting', async
   expectNoNetworkIssues(state);
 });
 
-test('shows the derived retail price read-only and never submits a price', async ({
+test('retail price starts blank and the suggestion never fills it', async ({
   page,
 }) => {
   const state = await openInventory(page);
@@ -760,44 +765,95 @@ test('shows the derived retail price read-only and never submits a price', async
   await page
     .getByRole('button', { name: 'Receive stock for Espresso Beans' })
     .click();
-
   const dialog = page.getByRole('dialog');
-  const price = dialog.getByTestId('receive-retail-price');
+  const price = dialog.getByLabel('retail price');
+  const suggestion = dialog.getByTestId('receive-retail-price-suggested');
 
-  // Before a unit cost is entered the current product price is shown.
-  await expect(price).toHaveText('$12.50');
+  // A new receiving line has no price and the helper explains itself.
+  await expect(price).toHaveValue('');
+  await expect(suggestion).toHaveText(
+    'Suggested price: none yet — enter a unit cost to see the 15% gross-margin price.',
+  );
 
   await dialog.getByLabel('Supplier').selectOption('1');
-
-  // 100.00 at the product's 15% markup -> 117.65 (backend worked example).
   await dialog.getByLabel('Unit cost').fill('100');
-  await expect(price).toHaveText('$117.65');
 
-  // There is no manual retail-price control to submit.
-  await expect(dialog.getByLabel('Retail price (derived)')).toHaveCount(1);
-  await expect(
-    dialog.locator('input[aria-label*="Retail price"], input[name="price"]'),
-  ).toHaveCount(0);
-
-  // Exponents and >2 decimal places are rejected before the request.
-  await dialog.getByLabel('Unit cost').fill('1.005');
-  await expect(price).toHaveText('—');
-  await dialog.getByRole('button', { name: 'Confirm receive' }).click();
-  await expect(dialog.getByRole('alert')).toHaveText(
-    'Enter a unit cost with at most 2 decimal places.',
+  // 100.00 at the product's 15% margin -> 117.65, helper text only.
+  await expect(suggestion).toHaveText(
+    'Suggested price: $117.65 (15% gross margin)',
   );
+  await expect(price).toHaveValue('');
+
+  // Any typed value is kept as typed, even far below the suggestion.
+  await price.fill('42.5');
+  await expect(price).toHaveValue('42.5');
+  await expect(suggestion).toHaveText(
+    'Suggested price: $117.65 (15% gross margin)',
+  );
+
+  // Clearing leaves it blank: it never reverts to the suggestion.
+  await price.fill('');
+  await expect(price).toHaveValue('');
+  await expect(suggestion).toHaveText(
+    'Suggested price: $117.65 (15% gross margin)',
+  );
+
   expect(state.receiveRequests).toHaveLength(0);
+  expectNoNetworkIssues(state);
+});
 
-  // A free receipt is allowed and derives 0.00.
-  await dialog.getByLabel('Unit cost').fill('0');
-  await expect(price).toHaveText('$0.00');
-  await dialog.getByLabel('Quantity to receive').fill('2');
+test('submits the typed retail price unchanged and a blank one as null', async ({
+  page,
+}) => {
+  const state = await openInventory(page);
+
+  const openReceive = async () => {
+    await page
+      .getByRole('button', { name: 'Receive stock for Espresso Beans' })
+      .click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Supplier').selectOption('1');
+    await dialog.getByLabel('Quantity to receive').fill('1');
+    await dialog.getByLabel('Unit cost').fill('2.00');
+    return dialog;
+  };
+
+  // Blank -> null: the server keeps deriving the price.
+  let dialog = await openReceive();
   await dialog.getByRole('button', { name: 'Confirm receive' }).click();
-
   await expect(dialog).toBeHidden();
-  expect(state.receiveRequests[0].unit_cost).toBe('0');
-  expect(state.receiveBodies[0]).not.toHaveProperty('price');
+  await expect.poll(() => state.receiveBodies.length).toBe(1);
+  expect(state.receiveBodies[0]).toHaveProperty('price', null);
   expect(state.receiveBodies[0]).not.toHaveProperty('retail_price');
+
+  // Custom prices, including 0 and values below cost, are sent verbatim.
+  for (const typed of ['0', '0.01', '999.99']) {
+    dialog = await openReceive();
+    await dialog.getByLabel('retail price').fill(typed);
+    await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect.poll(() => state.receiveBodies.length).toBe(4);
+  expect(state.receiveBodies.slice(1).map((body) => body.price)).toEqual([
+    '0',
+    '0.01',
+    '999.99',
+  ]);
+
+  // More than two decimals is rejected before the request — trailing zeros
+  // included, because the API's DecimalField(12, 2) rejects '12.500' too. The
+  // dialog stays open on a validation error, so refill the same one.
+  dialog = await openReceive();
+  for (const typed of ['1.005', '12.500', '1.230']) {
+    await dialog.getByLabel('retail price').fill(typed);
+    await dialog.getByRole('button', { name: 'Confirm receive' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(
+      'Enter a retail price with at most 2 decimal places, or leave it blank.',
+    );
+    // The typed text is left alone so the manager can correct it.
+    await expect(dialog.getByLabel('retail price')).toHaveValue(typed);
+  }
+  await expect.poll(() => state.receiveBodies.length).toBe(4);
 
   expectNoNetworkIssues(state);
 });

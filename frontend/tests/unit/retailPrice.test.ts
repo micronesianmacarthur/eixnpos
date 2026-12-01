@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   deriveRetailPrice,
   formatRetailPrice,
+  parseRetailPrice,
   parseUnitCost,
+  RETAIL_PRICE_DECIMALS_ERROR,
+  RETAIL_PRICE_FORMAT_ERROR,
+  RETAIL_PRICE_MAX_ERROR,
   UNIT_COST_DECIMALS_ERROR,
   UNIT_COST_FORMAT_ERROR,
   UNIT_COST_MAX_ERROR,
@@ -45,6 +49,51 @@ describe('parseUnitCost', () => {
     expect(parseUnitCost('10000000000')).toEqual({
       ok: false,
       error: UNIT_COST_MAX_ERROR,
+    });
+  });
+});
+
+describe('parseRetailPrice', () => {
+  it('treats blank input as "no price typed" (null), not zero', () => {
+    expect(parseRetailPrice('')).toEqual({ ok: true, value: null });
+    expect(parseRetailPrice('   ')).toEqual({ ok: true, value: null });
+  });
+
+  it('accepts decimals, 0 and values below the unit cost unchanged', () => {
+    expect(parseRetailPrice('0')).toEqual({ ok: true, value: '0' });
+    expect(parseRetailPrice('0.01')).toEqual({ ok: true, value: '0.01' });
+    expect(parseRetailPrice(' 12.34 ')).toEqual({ ok: true, value: '12.34' });
+    expect(parseRetailPrice('9999999999.99')).toEqual({
+      ok: true,
+      value: '9999999999.99',
+    });
+  });
+
+  it('rejects exponents, hex, percent and negative values', () => {
+    for (const raw of ['1e3', '0x10', '15%', '-1', 'abc', '1,50']) {
+      expect(parseRetailPrice(raw)).toEqual({
+        ok: false,
+        error: RETAIL_PRICE_FORMAT_ERROR,
+      });
+    }
+  });
+
+  it('rejects any fraction longer than two digits, trailing zeros included', () => {
+    // `ReceiveSerializer.price` is DecimalField(12, 2): '1.230' and '12.500' are
+    // max_decimal_places errors server-side, so the UI must reject them too.
+    for (const raw of ['1.005', '1.230', '12.500', '0.000']) {
+      expect(parseRetailPrice(raw)).toEqual({
+        ok: false,
+        error: RETAIL_PRICE_DECIMALS_ERROR,
+      });
+    }
+    expect(parseRetailPrice('12.50')).toEqual({ ok: true, value: '12.50' });
+  });
+
+  it('rejects values above the DecimalField(12,2) maximum', () => {
+    expect(parseRetailPrice('10000000000')).toEqual({
+      ok: false,
+      error: RETAIL_PRICE_MAX_ERROR,
     });
   });
 });
