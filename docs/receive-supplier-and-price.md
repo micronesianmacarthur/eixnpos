@@ -1,14 +1,15 @@
-# New suppliers and the derived retail price when receiving stock
+# New suppliers and the retail price when receiving stock
 
 This guide is for a manager or admin recording a delivery in **Inventory**. It
 covers the two controls added to the **Receive stock** dialog: the **+ New**
-button that creates a supplier without leaving the dialog, and the read-only
-**Retail price (derived)** value. For the full receipt, lots and FIFO costing,
-see [Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
+button that creates a supplier without leaving the dialog, and the editable
+**retail price** input with its read-only **Suggested price** helper. For the
+full receipt, lots and FIFO costing, see
+[Receiving stock and FIFO inventory valuation](inventory-receiving-fifo.md).
 For the margin formula and the store-wide default, see
 [Pricing settings and derived retail price](pricing-settings.md).
 
-The screenshots below are cropped from a UI test run with an admin account.
+The screenshots below come from a UI test run with an admin account.
 
 ## Contents
 
@@ -16,7 +17,7 @@ The screenshots below are cropped from a UI test run with an admin account.
 - [Create a supplier from the Receive dialog](#create-a-supplier-from-the-receive-dialog)
 - [What happens after you create a supplier](#what-happens-after-you-create-a-supplier)
 - [Name rules and error messages](#name-rules-and-error-messages)
-- [The derived retail price on the Receive dialog](#the-derived-retail-price-on-the-receive-dialog)
+- [The retail price on the Receive dialog](#the-retail-price-on-the-receive-dialog)
 - [Unit cost and quantity checks](#unit-cost-and-quantity-checks)
 - [Troubleshooting](#troubleshooting)
 - [Developer reference](#developer-reference)
@@ -25,7 +26,7 @@ The screenshots below are cropped from a UI test run with an admin account.
 
 - You must be signed in as a **manager** or **admin**. Cashiers do not see the
   **Receive** button in Inventory, so they cannot open the dialog, the **+ New**
-  button or the inline supplier modal. They can still see the derived retail
+  button or the inline supplier modal. They can still see the product's retail
   price in the Inventory table.
 - The **Supplier** dropdown lists active suppliers only. An inactive supplier
   cannot be selected for a receipt.
@@ -65,8 +66,6 @@ receive dialog.
   the dialog. If a supplier was created elsewhere while the dialog was open,
   reopening the dialog reloads the list.
 
-![Receive stock dialog with the new supplier selected and the derived retail price](images/receive-derived-price.png)
-
 ## Name rules and error messages
 
 The modal checks the name before sending it; the API checks it again. A red
@@ -84,39 +83,47 @@ Leading and trailing spaces are removed: entering `  Acme Supplies  ` saves
 ` ACME ` are the same supplier. If the supplier list has not loaded yet, the
 client-side duplicate check cannot run; the server still rejects a duplicate.
 
-## The derived retail price on the Receive dialog
+## The retail price on the Receive dialog
 
-**Retail price (derived)** is a read-only value, not an input. The receive form
-never sends a price. The server derives and saves the price from the received
-unit cost and the product's **Markup margin (%)** when the receipt is confirmed.
+**retail price** is an editable input, blank each time you open the dialog.
+Type a selling price for this receipt, or leave it blank to let the server
+derive one from the unit cost and the product's **Markup margin (%)**.
 
-- With an empty **Unit cost**, the dialog shows the product's current price
-  (`$0.00` for a product with no receipts).
-- As you type a valid unit cost, the preview updates to the price that will be
-  saved. The hint below it reads `Unit cost + <margin>% markup. Saved with the
-  receipt.` (for example, `15%`).
-- With an invalid unit cost, the preview shows `—` until you correct it.
-- Values are formatted as USD with two decimals and the `en-US` thousands
-  separator, for example `$117.65`. The Inventory table uses the same format.
+![Receive stock dialog with a blank retail price and the suggested-price helper](images/receive-retail-price.png)
 
-The calculation is `price = unit_cost / (1 - margin / 100)`, rounded to cents
-half away from zero. The margin is a **gross margin on the selling price**, not
-a markup added to cost: at 15%, a unit cost of `100.00` gives `117.65`. A saved
-margin of 100 or a negative margin falls back to `price = unit_cost`; a unit
-cost of `0.00` derives `0.00`. A product that has never been received stays at
-`0.00` until its first receipt. Worked examples and the margin setting live in
+- The **Suggested price** helper under the input shows what the server would
+  derive from the **Unit cost** you typed and the product's margin. With no
+  valid unit cost it reads `Suggested price: none yet — enter a unit cost to
+  see the 15% gross-margin price.` (using the product's margin in place of 15).
+  With a unit cost of `100.00` and a 15% margin it reads `Suggested price:
+  $117.65 (15% gross margin)`.
+- The helper is read-only and never fills the input. The suggested price is
+  advice; the field stays blank until you type, and what you type is what the
+  dialog submits.
+- A typed price is stored verbatim as the receipt line's `retail_price` and
+  becomes the product's `price`. Nothing clamps it to the unit cost: `0` and
+  prices below cost are accepted.
+- Leaving the input blank submits `null`, so the server derives `Product.price`
+  from the received unit cost and margin.
+
+The calculation used for the suggestion and for a blank price is
+`price = unit_cost / (1 - margin / 100)`, rounded to cents half away from zero.
+The margin is a **gross margin on the selling price**, not a markup added to
+cost: at 15%, a unit cost of `100.00` gives `117.65`. A saved margin of 100 or a
+negative margin falls back to `price = unit_cost`; a unit cost of `0.00`
+derives `0.00`. A product that has never been received stays at `0.00` until
+its first receipt. Worked examples and the margin setting live in
 [Pricing settings and derived retail price](pricing-settings.md).
 
-**Why is there no editable price field?** The receiving contract derives the
-price; no endpoint accepts a manual retail price. To change a product's price,
-change its **Markup margin (%)** (which re-derives the price from the last
-received cost) or receive stock again at a different unit cost. The dialog's
-preview is a local calculation and is not itself saved.
+**Why is the helper only a suggestion?** A manager may need a price the margin
+formula does not produce, such as a clearance price or one that matches a
+competitor. Typing that price into **retail price** saves it on the receipt;
+changing **Markup margin (%)** is the alternative when you want the price
+derived instead. The product API still treats `price` as read-only.
 
-**Who can change it?** Only managers and admins can open the receive dialog.
-Reading the price is allowed for every signed-in role in the Inventory table;
-writing it is possible only through a receipt or a margin change, never by
-typing into a price field.
+**Who can change it?** Only managers and admins can open the receive dialog and
+type a price. Reading the product's price is allowed for every signed-in role
+in the Inventory table.
 
 ## Unit cost and quantity checks
 
@@ -128,18 +135,21 @@ limits.
 | **Supplier** | Required, chosen from the loaded active suppliers | `Select the supplier who delivered this stock.` |
 | **Quantity to receive** | Whole number from 1 to 1,000,000 | `Enter a whole number of units between 1 and 1,000,000.` |
 | **Unit cost** | Required plain decimal, 0 to 9,999,999,999.99, at most 2 fraction digits | `Enter the unit cost of the received stock.`, `Enter a unit cost (0 or greater).`, `Enter a unit cost with at most 2 decimal places.`, or `Enter a unit cost of 9,999,999,999.99 or less.` |
+| **retail price** | Optional plain decimal, 0 to 9,999,999,999.99, at most 2 fraction digits; blank means derive | `Enter a retail price (0 or greater), or leave it blank.`, `Enter a retail price with at most 2 decimal places, or leave it blank.`, or `Enter a retail price of 9,999,999,999.99 or less.` |
 
 Exponents (`1e3`), hex (`0x10`), `15%`, signs and negative values are not valid
-unit costs. Trailing zeros do not add precision: `1.230` is accepted as `1.23`.
-`0.00` is valid and derives a `0.00` price. The other receipt fields
+unit costs or retail prices. Trailing zeros do not add precision to a unit cost:
+`1.230` is accepted as `1.23`. They are rejected in **retail price**, where
+`1.230` counts as more than two decimal places. `0.00` is a valid unit cost;
+with a blank retail price it derives a `0.00` price. The other receipt fields
 (**Received date**, **Reference / document no.**, **Lot / batch number** and
 **Note**) are optional; see the [receiving guide](inventory-receiving-fifo.md#receive-stock).
 
-On **Confirm receive**, the receipt, its lot and the derived `cost`/`price` are
-saved together. If anything fails, no stock is added and the dialog shows the
-error. Concurrent receipts on the same product return `409` with
-`Stock changed concurrently; please retry.`; retry after the other receipt
-finishes.
+On **Confirm receive**, the receipt, its lot, the retail price (typed or
+derived) and the resulting `cost`/`price` are saved together. If anything
+fails, no stock is added and the dialog shows the error. Concurrent receipts
+on the same product return `409` with `Stock changed concurrently; please
+retry.`; retry after the other receipt finishes.
 
 ## Troubleshooting
 
@@ -153,9 +163,10 @@ finishes.
 | `Failed to create supplier` or another API message | Session expired, server error, or a rule the client did not catch. The modal stays open so nothing is lost. | Check your sign-in, correct the name if needed and retry; ask an admin if access changed. |
 | The new supplier is not in the dropdown | The dialog was opened before the supplier was created elsewhere. | Close and reopen **Receive stock** to reload the list. |
 | `Supplier does not exist.` | The selected supplier id is no longer available. | Reopen the dialog and select an active supplier. |
-| **Retail price (derived)** shows `—` | The unit cost is blank-invalid (letters, a sign, too many decimals) while being typed. | Enter a plain decimal such as `4.50`. |
-| The saved price differs from the preview | The product's margin changed, or the receipt used a different unit cost. | Check **Markup margin (%)** on the product and the unit cost on the receipt; see [the pricing guide](pricing-settings.md). |
-| A manager wants to type a price during receiving | Retail price is derived by contract; there is no manual price input or endpoint. | Change the product's margin or receive at a different unit cost. |
+| `Suggested price: none yet — enter a unit cost to see the 15% gross-margin price.` | The unit cost is blank or invalid (letters, a sign, too many decimals). | Enter a plain decimal such as `4.50`; the helper updates, but the retail price input stays blank. |
+| `Enter a retail price (0 or greater), or leave it blank.` | The retail price is negative, not a plain decimal, or out of range. | Enter a value from 0 to 9,999,999,999.99, or clear the field to derive the price. |
+| `Enter a retail price with at most 2 decimal places, or leave it blank.` | The retail price has more than two fraction digits, including trailing zeros such as `1.230`. | Enter at most two decimals (`1.23`). |
+| The saved price differs from the suggested price | A price was typed in **retail price**, so it wins over the suggestion; or the margin or unit cost changed. | Check the typed price and **Markup margin (%)** on the product; see [the pricing guide](pricing-settings.md). |
 
 ## Developer reference
 
@@ -165,7 +176,7 @@ finishes.
 | --- | --- | --- | --- |
 | `GET` | `/api/suppliers/` | any authenticated role | Plain JSON array (no pagination); the receive dialog filters to `active !== false` client-side. |
 | `POST` | `/api/suppliers/` | any authenticated role | `{"name": "...", "active": true}` → `201` full object; `400` field errors. |
-| `POST` | `/api/products/{id}/receive/` | any authenticated role | `supplier` (PK), `unit_cost`, `quantity`, optional `received_at`, `reference`, `lot_number`, `note`. No price field is accepted. |
+| `POST` | `/api/products/{id}/receive/` | any authenticated role | `supplier` (PK), `unit_cost`, `quantity`, optional `received_at`, `reference`, `lot_number`, `note` and `price` (nullable decimal, 0 to 9,999,999,999.99, 2dp). A typed `price` is saved on `ReceiptLine.retail_price` and becomes `Product.price`; blank/omitted/`null` keeps the derived price. |
 
 Manager/admin is a **UI gate** on the Receive dialog, not an API permission on
 these endpoints. A request without a session is rejected (HTTP `403` with DRF
@@ -203,27 +214,49 @@ returned as the same `400` name error.
 
 ### Receive response and price persistence
 
-The dialog submits no `price` / `retail_price`. With a 15% margin, a receipt of
-3 units at `100.00` returns the value the server just persisted:
+The dialog sends `price` with every receipt: the typed text when **retail
+price** has a value, or `null` when it is blank. An API client may omit
+`price` instead, which has the same effect as `null`. The response's `price` is
+the value just persisted on the product.
+
+A typed price is stored verbatim on the receipt line's `retail_price` and
+becomes `Product.price`; the margin is not applied to it. In this example from
+the backend tests, 2 units at `8.00` receive a typed price of `12.34`:
 
 ```json
 POST /api/products/1/receive/
-{"supplier": 1, "quantity": 3, "unit_cost": "100.00"}
-→ 201 {"cost": "100.00", "price": "117.65", "markup_margin": "15.00", ...}
+{"supplier": 1, "quantity": 2, "unit_cost": "8.00", "price": "12.34"}
+→ 201 {"cost": "8.00", "price": "12.34", ...}
 ```
 
-A client-supplied `price` or `retail_price` is ignored: in the tested example a
-submitted `999.99` at a 10% margin still produced `price: "11.11"`.
-`Product.cost` and `Product.price` are read-only on the catalog API; the only
-writers are a successful receive and a margin update, which re-derives the
-price from the last received cost.
+`0` and prices below cost are accepted: a receipt at `10.00` with
+`"price": "0"` saves `0.00` rather than a derived or floored price.
+
+With `"price": null` (or no `price` key), the receipt line's `retail_price` is
+null and the price is derived from the received unit cost and margin. At a 10%
+margin and a unit cost of `10.00`, the saved and returned price is `11.11`:
+
+```json
+POST /api/products/1/receive/
+{"supplier": 1, "quantity": 1, "unit_cost": "10.00", "price": null}
+→ 201 {"cost": "10.00", "price": "11.11", ...}
+```
+
+`Product.cost` and `Product.price` are read-only on the catalog API, so a
+receipt is the only request that can supply a product price. A later
+**Markup margin (%)** change re-derives `price` from the last received cost and
+replaces a previously typed price; see
+[the pricing guide](pricing-settings.md#how-is-the-retail-price-calculated).
 
 ### Source files
 
 - `frontend/src/InventoryPage.tsx` — receive dialog, inline supplier modal,
   list loading, duplicate check, auto-select and focus return.
-- `frontend/src/retailPrice.ts` — unit-cost parsing and the half-up derived
-  price preview; `frontend/tests/inventory.spec.ts` covers the UI rules.
+- `frontend/src/retailPrice.ts` — unit-cost and retail-price parsing and the
+  half-up suggested-price calculation; `frontend/tests/inventory.spec.ts`
+  covers the UI rules.
+- `backend/inventory/models.py` — `ReceiptLine.retail_price`, the nullable
+  record of a typed price.
 - `backend/suppliers/views.py` and `backend/suppliers/models.py` — supplier
   validation and case-insensitive uniqueness.
 - `backend/products/views.py` and `backend/products/pricing.py` — receive

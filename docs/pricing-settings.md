@@ -3,9 +3,10 @@
 The **default target margin** is one store-wide percentage. A manager or admin
 sets it once in **Settings → Pricing**; the new-product form pre-fills each
 product's **Markup margin (%)** from it. The retail price itself is no longer
-entered on the product: it is **derived when stock is received** from the
-received unit cost and the product's margin. Supplier and cost likewise belong
-to the receiving transaction, not to the catalog record.
+entered on the product: you can type it when you **receive stock**, or leave it
+blank and have it **derived** from the received unit cost and the product's
+margin. Supplier and cost likewise belong to the receiving transaction, not to
+the catalog record.
 
 For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
@@ -36,8 +37,8 @@ margin edit raises the same leave-page warning as the Store and Backup tabs.
 
 Only managers and admins can open Settings and save the margin. Cashiers do not
 see the tab. Cashiers also do not see the margin field on the products page
-(manager/admin only for pack mapping), but they see the derived retail price on
-the inventory table.
+(manager/admin only for pack mapping), but they see the product's retail price
+on the inventory table.
 
 ## How is the value saved?
 
@@ -73,21 +74,26 @@ arrive with the stock:
 
 1. Open **Inventory**, choose **Receive stock** for a product, and record the
    **Supplier**, **Unit cost**, **Quantity**, **Received date**, **Reference /
-   document no.**, and optional **Lot / batch number**.
-2. The receipt stores the batch and its unit cost, increases on-hand, and sets
-   the product's derived values:
+   document no.**, and optional **Lot / batch number**. The **retail price**
+   input is optional and starts blank.
+2. The receipt stores the batch, its unit cost and the typed retail price (if
+   any), then increases on-hand and sets:
    - `Product.cost` = the received unit cost;
-   - `Product.price` = `unit_cost / (1 - markup_margin / 100)`.
+   - `Product.price` = the typed retail price when one was entered, otherwise
+     `unit_cost / (1 - markup_margin / 100)`.
 3. The retail price shown on the Inventory table and used to default sale
-   prices is that derived value. It is read-only through the product API.
-   The Receive dialog also shows a read-only preview that updates as you type a
-   unit cost; see
-   [New suppliers and the derived retail price when receiving stock](receive-supplier-and-price.md).
+   prices is that value. It is read-only through the product API.
+   The Receive dialog shows a read-only **Suggested price** helper that updates
+   as you type a unit cost; it is advice and never fills the input. See
+   [New suppliers and the retail price when receiving stock](receive-supplier-and-price.md).
 
-Changing a product's **Markup margin (%)** later re-derives the price from the
-last received cost immediately.
+A typed price is saved verbatim on the receipt line and becomes `Product.price`
+even when it is `0` or below cost. Changing a product's **Markup margin (%)**
+later re-derives `price` from the last received cost immediately, replacing a
+previously typed price.
 
-For a unit cost `C` and the product's margin `m` in percent:
+With a blank retail price, for a unit cost `C` and the product's margin `m` in
+percent:
 
 ```text
 price = C / (1 - m / 100)
@@ -102,11 +108,14 @@ A margin of **100 or more** would divide by zero, so the price falls back to the
 unit cost itself (zero markup) instead of failing the receipt. Negative margins
 are treated the same way.
 
-Receiving `0.00` as a unit cost is allowed and derives a `0.00` price; a
-product that has never been received has a `0.00` price until its first
-receipt.
+Receiving `0.00` as a unit cost is allowed and, with a blank retail price,
+derives a `0.00` price; a product that has never been received has a `0.00`
+price until its first receipt.
 
 ## Worked examples
+
+These examples assume the receipt leaves **retail price** blank. A typed price
+bypasses the formula and is saved verbatim.
 
 | Unit cost | Margin | Calculation | Derived price |
 |---|---|---|---|
@@ -130,8 +139,8 @@ receipt.
 | Save shows an error instead of "Pricing settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
 | The margin field on a new product still shows an old default after Settings changed | The form pre-fills the margin once, when it loads; a form that is already open keeps the value it started with. | Reopen **New product**. If it still differs, check `GET /api/settings/pricing/`. |
 | The margin field starts at `15` though Settings holds another value | The product form could not read the settings, or the saved value is unusable. | Check `GET /api/settings/pricing/`. |
-| A product shows a `0.00` retail price | It has never been received, so there is no unit cost to derive from. | Receive stock for it, or set a margin and receive again. |
-| The retail price changed after a receipt | That is expected: the price is derived from the latest received unit cost and the product's margin. | Change **Markup margin (%)** to adjust the derived price. |
+| A product shows a `0.00` retail price | It has never been received, the receipt had a zero unit cost with a blank retail price, or a retail price of `0` was typed. | Receive stock with the intended unit cost and retail price. |
+| The retail price changed after a receipt | The receipt carried a typed retail price, or it was blank and the price was derived from the latest unit cost and margin. A margin change also re-derives the price. | Check the receipt's **retail price** and **Markup margin (%)**; change the margin to adjust a derived price. |
 | A receipt was rejected with "unit_cost: This field is required." | The catalog no longer stores a cost to fall back to. | Enter the unit cost at receive time. |
 
 ## Developer reference
@@ -167,20 +176,26 @@ it and falls back to `Decimal('15')` when the row is missing or corrupt;
 
 | Method | Permission | Body |
 |---|---|---|
-| `POST /api/products/{id}/receive/` | any authenticated role | `supplier` (required PK), `unit_cost` (required, ≥ 0), `quantity`, `received_at?`, `reference?`, `lot_number?`, `note?` |
+| `POST /api/products/{id}/receive/` | any authenticated role | `supplier` (required PK), `unit_cost` (required, ≥ 0), `quantity`, `received_at?`, `reference?`, `lot_number?`, `note?`, `price?` (nullable decimal, 0..9,999,999,999.99, 2dp) |
 | `GET /api/products/{id}/lots/` | any authenticated role | — returns received lots in FIFO order with `remaining`, `unit_cost`, `received_at`, `lot_number`, `lot_identity` |
 
-The catalog API (`/api/products/`) returns `cost` and `price` **read-only**:
-values submitted for them are ignored. `Product.supplier` no longer exists.
+A supplied `price` is stored on the receipt line and becomes `Product.price`
+verbatim; omitting it or sending `null` keeps `Product.price` derived from the
+received unit cost and the product's margin. The catalog API
+(`/api/products/`) returns `cost` and `price` **read-only**: values submitted
+for them are ignored. `Product.supplier` no longer exists.
 
 ### Calculation source
 
 - `backend/products/pricing.py` — `price_from_cost(unit_cost, margin)`; the
   gross-margin formula with half-up rounding and the zero-markup fallback for
-  margins outside `0 ≤ m < 100`.
-- `backend/products/views.py` — the receive action writes the receipt, line,
-  lot, movement, and the derived `cost`/`price` atomically; the serializer makes
-  `cost`/`price` read-only and re-derives the price when the margin changes.
+  margins outside `0 ≤ m < 100`. Used when a receipt has no retail price.
+- `backend/products/views.py` — the receive action accepts an optional `price`
+  and writes the receipt, line, lot, movement and the resulting `cost`/`price`
+  atomically; the serializer makes catalog `cost`/`price` read-only and
+  re-derives `price` when the margin changes.
+- `frontend/src/retailPrice.ts` — parsing of the receive dialog's retail price
+  and the half-up suggested-price helper.
 - `frontend/src/pricingSettings.ts` — parsing, validation messages, and the
   `15` fallback for the Settings tab and the product form's margin default.
 - `frontend/src/ProductPage.tsx` — loads the margin default; the catalog form

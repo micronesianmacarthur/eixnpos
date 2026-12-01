@@ -43,9 +43,10 @@ supplier fact lives on `Receipt`. `markup_margin` stays writable and changing it
 re-derives `price` from the stored cost. `[sourced]` (`backend/products/views.py`,
 `backend/products/migrations/0008_catalog_receiving_decouple.py`)
 
-**R1.4 — Superseded suggested-price requirement.** The T10 helper under the
-retail-price input, and its live cost/margin binding, no longer exist; the
-gross-margin formula now derives the stored retail price at receive time.
+**R1.4 — Superseded suggested-price requirement.** The T10 helper on the
+product form, and its live cost binding, no longer exist there; the Receive
+dialog now has a read-only suggested-price helper while the retail price itself
+is typed or, when blank, derived at receive time.
 `[superseded]` by
 [Requirements Summary — Suggested Price UI Display (T10)](requirements-summary-suggested-price-ui-display.md).
 
@@ -54,18 +55,21 @@ gross-margin formula now derives the stored retail price at receive time.
 **R2.1 — One transaction per receipt.** `POST /api/products/{id}/receive/`
 writes a `Receipt`, its `ReceiptLine`, a `receive` `StockMovement` (which raises
 on-hand through `F()`) and one `CostLayer` lot atomically, under a product row
-lock. It then sets `Product.cost` to the received unit cost and derives
-`Product.price` from it. `[sourced]` (`products/views.py:receive`)
+lock. It then sets `Product.cost` to the received unit cost and sets
+`Product.price` to a typed price when the receipt carries one, otherwise derives
+it from the unit cost and margin. `[sourced]` (`products/views.py:receive`)
 
 **R2.2 — Captured fields.** Supplier (required PK), unit cost (required,
 non-negative, 2dp), quantity (1..1,000,000), received date (defaults to now),
-reference / document no., optional lot number, and note. `source_reference` is
-kept as a legacy alias for `reference`. Non-stock products are rejected with
-400. `[sourced]` (`ReceiveSerializer`)
+reference / document no., optional lot number, note, and an optional `price`
+(nullable, 0..9,999,999,999.99, 2dp) saved on `ReceiptLine.retail_price`.
+`source_reference` is kept as a legacy alias for `reference`. Non-stock products
+are rejected with 400. `[sourced]` (`ReceiveSerializer`, `ReceiptLine`)
 
 **R2.3 — Receiving UI.** The **Receive stock** dialog on the Inventory screen
-collects all of R2.2; the supplier list is loaded from `/api/suppliers/`. The
-Receive button is manager/admin-only in the UI. `[sourced]`
+collects all of R2.2, including a blank-by-default **retail price** input and a
+read-only suggested-price helper; the supplier list is loaded from
+`/api/suppliers/`. The Receive button is manager/admin-only in the UI. `[sourced]`
 (`frontend/src/InventoryPage.tsx`)
 
 **R2.4 — Lot identity.** Each receipt line is one lot. Its identity is the
@@ -73,11 +77,14 @@ recorded lot number, otherwise `L<receipt line id>`; a legacy layer with no
 receipt line uses `C<layer id>`. `[sourced]`
 (`ReceiptLine.lot_identity`, `ProductViewSet.lots`)
 
-**R2.5 — Price derivation.** `price = unit_cost / (1 - markup_margin / 100)`,
-rounded half-up to cents, with zero markup when the margin is outside
-`0 <= m < 100` (including the saved 100%). A receipt at `0.00` derives `0.00`;
-a product never received stays `0.00`. `[sourced]`/`[tested]`
-(`backend/products/pricing.py`, pricing guide examples)
+**R2.5 — Price derivation.** With no typed price on the receipt,
+`price = unit_cost / (1 - markup_margin / 100)`, rounded half-up to cents, with
+zero markup when the margin is outside `0 <= m < 100` (including the saved
+100%). A typed price is saved verbatim instead, including `0` and values below
+cost. A receipt at `0.00` with a blank price derives `0.00`; a product never
+received stays `0.00`. `[sourced]`/`[tested]`
+(`backend/products/pricing.py`, `backend/products/tests.py`, pricing guide
+examples)
 
 ## 3. FIFO consumption
 
