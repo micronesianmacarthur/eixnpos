@@ -387,3 +387,184 @@ class CustomerOnAccountControlsTests(TestCase):
         self.assertEqual(customer.balance, Decimal('0.00'))
         self.assertEqual(customer.on_account_limit, Decimal('0.00'))
         self.assertFalse(customer.allow_on_account_charge)
+
+
+class CustomerManagerAuthorizationTests(TestCase):
+    """Manager-tier customer writes (T21).
+
+    A manager may create customers and set the on-account controls, exactly as
+    an admin does; cashiers stay denied and customer deletion remains admin-only
+    so the widen does not also hand managers record removal.
+    """
+
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            username='manager-t21', password='***', role='manager'
+        )
+        self.cashier = User.objects.create_user(
+            username='cashier-t21', password='***', role='cashier'
+        )
+        self.admin = User.objects.create_user(
+            username='admin-t21', password='***', role='admin'
+        )
+        self.client = APIClient()
+
+    def test_manager_can_create_customer_with_on_account_controls(self):
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.post(
+            '/api/customers/',
+            {
+                'name': 'Manager Onboarded',
+                'phone': '555-0200',
+                'allow_on_account_charge': True,
+                'on_account_limit': '400.00',
+            },
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.data)
+        customer = Customer.objects.get(name='Manager Onboarded')
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('400.00'))
+        self.assertEqual(customer.balance, Decimal('0.00'))
+        self.assertTrue(resp.data['allow_on_account_charge'])
+        self.assertEqual(Decimal(resp.data['on_account_limit']), Decimal('400.00'))
+
+    def test_manager_can_toggle_and_adjust_on_account_controls(self):
+        customer = Customer.objects.create(name='Manager Toggle')
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': True, 'on_account_limit': '250.00'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('250.00'))
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'on_account_limit': '125.50'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertEqual(customer.on_account_limit, Decimal('125.50'))
+
+        # Same rule as for admins: turning charging off clears the stored limit.
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': False},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertFalse(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+    def test_manager_cannot_store_a_limit_when_charging_is_disabled(self):
+        customer = Customer.objects.create(
+            name='Manager Disabled', allow_on_account_charge=False
+        )
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'on_account_limit': '500.00'},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertFalse(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+    def test_manager_on_account_validation_is_enforced(self):
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.post(
+            '/api/customers/',
+            {'name': 'Manager No Limit', 'allow_on_account_charge': True},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('on_account_limit', resp.data)
+        self.assertFalse(Customer.objects.filter(name='Manager No Limit').exists())
+
+        resp = self.client.post(
+            '/api/customers/',
+            {
+                'name': 'Manager Negative',
+                'allow_on_account_charge': True,
+                'on_account_limit': '-0.01',
+            },
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn('on_account_limit', resp.data)
+        self.assertFalse(Customer.objects.filter(name='Manager Negative').exists())
+
+    def test_manager_patch_enabling_carries_the_stored_zero_limit(self):
+        # Enabling charging without naming a limit inherits the stored value.
+        # A freshly created customer stores 0, and 0 is a permitted limit (no
+        # headroom) — the same rule admin writes already follow.
+        customer = Customer.objects.create(name='Manager Zero Headroom')
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': True},
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+    def test_manager_cannot_delete_customer(self):
+        customer = Customer.objects.create(name='Manager Keep')
+        self.client.force_authenticate(self.manager)
+
+        resp = self.client.delete(f'/api/customers/{customer.id}/')
+
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(Customer.objects.filter(pk=customer.pk).exists())
+
+    def test_cashier_stays_denied_and_admin_stays_allowed(self):
+        customer = Customer.objects.create(name='Role Matrix')
+        self.client.force_authenticate(self.cashier)
+
+        resp = self.client.post(
+            '/api/customers/',
+            {'name': 'Cashier Ghost', 'allow_on_account_charge': True,
+             'on_account_limit': '10.00'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertFalse(Customer.objects.filter(name='Cashier Ghost').exists())
+
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': True, 'on_account_limit': '9999.00'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 403)
+        customer.refresh_from_db()
+        self.assertFalse(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('0.00'))
+
+        # Admin behaviour is preserved: the same write succeeds.
+        self.client.force_authenticate(self.admin)
+        resp = self.client.patch(
+            f'/api/customers/{customer.id}/',
+            {'allow_on_account_charge': True, 'on_account_limit': '9999.00'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        customer.refresh_from_db()
+        self.assertTrue(customer.allow_on_account_charge)
+        self.assertEqual(customer.on_account_limit, Decimal('9999.00'))

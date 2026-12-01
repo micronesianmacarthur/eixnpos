@@ -7,7 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from accounts.roles import has_admin_role
+from accounts.roles import has_admin_role, has_manager_role
 from .models import Customer, PayOnAccount, LedgerEntry
 from .services import (
     LedgerService,
@@ -59,7 +59,8 @@ class CustomerSerializer(serializers.ModelSerializer):
     stays read-only: it is returned by the API but never accepted on write, so a
     customer can no longer be created already in debt.
 
-    The two policy fields are admin-writable (the viewset gates writes):
+    The two policy fields are manager/admin-writable (the viewset gates writes
+    to manager-tier authority):
 
     * ``allow_on_account_charge`` — may this customer be invoiced on account.
     * ``on_account_limit`` — numeric ceiling; non-negative, required when
@@ -117,26 +118,38 @@ class CustomerViewSet(viewsets.ModelViewSet):
     serializer_class = CustomerSerializer
     permission_classes = [IsAuthenticated]
 
-    def _assert_admin(self):
-        """Require admin role; cashiers/managers get 403 on any customer write.
+    def _assert_manager(self):
+        """Require manager-tier authority for customer create/update.
 
-        Balance is never directly writable through the API (it is read-only in
-        the serializer and every real change routes through LedgerService), and
-        ``allow_on_account_charge``/``on_account_limit`` are privileged policy
-        fields that only admins set.
+        Managers (``role='manager'``) and admins (``role='admin'``) may create
+        customers and set the on-account policy fields; cashiers and any other
+        role get 403. Balance is never directly writable through the API (it is
+        read-only in the serializer and every real change routes through
+        ``LedgerService``).
+        """
+        if not has_manager_role(self.request.user):
+            raise PermissionDenied(
+                'Managing customers (create/update) and setting the '
+                'on-account controls requires manager or admin authority.'
+            )
+
+    def _assert_admin(self):
+        """Require admin-tier authority; used for destructive customer writes.
+
+        Deleting a customer stays admin-only. Widening create/update to managers
+        must not also hand managers the ability to remove customer records.
         """
         if not has_admin_role(self.request.user):
             raise PermissionDenied(
-                'Managing customers (create/update/delete) and setting the '
-                'on-account limit requires admin authority.'
+                'Deleting a customer requires admin authority.'
             )
 
     def perform_create(self, serializer):
-        self._assert_admin()
+        self._assert_manager()
         serializer.save()
 
     def perform_update(self, serializer):
-        self._assert_admin()
+        self._assert_manager()
         serializer.save()
 
     def destroy(self, request, *args, **kwargs):
