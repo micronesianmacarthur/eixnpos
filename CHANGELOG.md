@@ -21,7 +21,10 @@ Changes are listed under `Unreleased` until a release is cut.
   re-derived from the live tenders when a payment is recorded or removed, so
   neither the receipt nor the cart can print a stale change after a removal. A
   retried tender whose row was removed records a fresh payment instead of
-  replaying the voided row.
+  replaying the voided row; a split tender retried under a key whose component
+  set was partially removed is refused (409) with a request for a new
+  idempotency key, because replaying the surviving components would report a
+  tender the sale can never complete against.
 - **Child unit cost and selling price on repack.** A repack now values and
   prices the units it produces. `POST /api/inventory/repack/` accepts two
   optional per-unit amounts — `child_unit_cost` and `child_selling_price` — and

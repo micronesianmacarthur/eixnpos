@@ -417,3 +417,97 @@ class RecordedPaymentRemovalTests(TestCase):
         self.assertEqual(replay.status_code, 200, replay.data)
         self.assertEqual(replay.data['id'], fresh.id)
         self.assertEqual(self.live_payments(sale).count(), 1)
+
+    # ------------------------------------- split tender retry after a removal
+
+    @staticmethod
+    def split_payload(key):
+        return {
+            'method': 'split', 'amount': '20.00', 'idempotency_key': key,
+            'splits': [
+                {'method': 'cash', 'amount': '10.00', 'metadata': {'tendered': '10.00'}},
+                {'method': 'card', 'amount': '10.00', 'metadata': {}},
+            ],
+        }
+
+    def test_split_retry_after_partial_removal_is_a_conflict_not_a_subset_replay(self):
+        """A partially removed split key must never replay the survivors.
+
+        Review #309 repro: POST split key K (cash $10 + card $10) -> DELETE the
+        cash row -> re-POST the same payload/key. Before the fix this answered
+        200 with only the surviving card row, reporting a success the sale can
+        never complete against. The key is now refused with 409: replaying the
+        subset is false success, and recording a fresh full split would
+        double-count the survivor.
+        """
+        sale = self.make_sale()  # total 20.00
+        payload = self.split_payload('split-partial-removal')
+        first = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(first.status_code, 201, first.data)
+        cash_row = Payment.objects.get(sale=sale, method='cash')
+        card_row = Payment.objects.get(sale=sale, method='card')
+        self.assertEqual(self.remove(sale, cash_row).status_code, 200)
+
+        retry = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+
+        self.assertEqual(retry.status_code, 409, retry.data)
+        self.assertIn('partially removed', retry.data['detail'])
+        # Nothing was written and the surviving component is untouched.
+        self.assertEqual(Payment.objects.filter(sale=sale).count(), 2)
+        self.assertEqual(self.live_payments(sale).count(), 1)
+        self.assertEqual(self.live_payments(sale).get().id, card_row.id)
+        cash_row.refresh_from_db()
+        self.assertTrue(cash_row.voided)
+
+        # Completion still fails closed: the removed cash is money the sale
+        # never received, so the surviving $10 cannot settle a $20 sale.
+        complete = self.client.post(
+            f'/api/sales/{sale.id}/complete/', {}, format='json',
+        )
+        self.assertEqual(complete.status_code, 400, complete.data)
+        self.assertIn('less than sale total', complete.data['detail'])
+        sale.refresh_from_db()
+        self.assertTrue(sale.is_open())
+        self.assertEqual(self.live_payments(sale).count(), 1)
+
+    def test_fully_removed_split_retry_records_a_fresh_set_then_replays_it(self):
+        """With no live component the key is releasable: fresh 201, then 200.
+
+        This is the split analogue of the non-split retirement rule. The voided
+        generation is detached from the key, so the retry is a genuine new
+        tender and a further retry replays the complete fresh set instead of
+        misreading the old removal as a partial one.
+        """
+        sale = self.make_sale()  # total 20.00
+        payload = self.split_payload('split-full-removal')
+        first = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(first.status_code, 201, first.data)
+        for row in list(Payment.objects.filter(sale=sale)):
+            self.assertEqual(self.remove(sale, row).status_code, 200)
+        self.assertEqual(self.live_payments(sale).count(), 0)
+
+        retry = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(retry.status_code, 201, retry.data)
+        self.assertEqual(len(retry.data), 2)
+        live = self.live_payments(sale)
+        self.assertEqual(live.count(), 2)
+        self.assertEqual(
+            {p.method: p.amount for p in live},
+            {'cash': Decimal('10.00'), 'card': Decimal('10.00')},
+        )
+        self.assertEqual(Payment.objects.filter(sale=sale).count(), 4)
+
+        replay = self.client.post(
+            f'/api/sales/{sale.id}/set_payment/', payload, format='json',
+        )
+        self.assertEqual(replay.status_code, 200, replay.data)
+        self.assertEqual(len(replay.data), 2)
+        self.assertEqual(self.live_payments(sale).count(), 2)
