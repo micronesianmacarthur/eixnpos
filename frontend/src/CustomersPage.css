@@ -525,6 +525,46 @@
   gap: 0.9rem;
 }
 
+/* On-account controls in the New / Edit customer form */
+
+.customer-on-account {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.customer-on-account-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.customer-on-account-toggle input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.customer-on-account-toggle .mm-label {
+  font-weight: 600;
+  color: var(--text-h);
+  cursor: pointer;
+}
+
+.customer-on-account-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text);
+}
+
+.field input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 /* Responsive */
 
 @media (max-width: 900px) {

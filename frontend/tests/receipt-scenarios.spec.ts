@@ -32,7 +32,7 @@ interface SaleSpec {
   completed_at?: string;
   lines?: LineSpec[];
   payments?: Array<Record<string, unknown>>;
-  customer?: { id: number; name: string; balance: string; credit_limit: string } | null;
+  customer?: { id: number; name: string; balance: string; on_account_limit: string } | null;
   /** undefined -> default 'maya'; null/'' -> fallback case. */
   cashier_username?: string | null;
 }

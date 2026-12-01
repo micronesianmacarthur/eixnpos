@@ -15,7 +15,8 @@ interface Customer {
   name: string;
   phone: string;
   balance: string;
-  credit_limit: string;
+  allow_on_account_charge: boolean;
+  on_account_limit: string;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -45,8 +46,8 @@ interface CustomerTransactions {
 interface CustomerForm {
   name: string;
   phone: string;
-  balance: string;
-  credit_limit: string;
+  allow_on_account_charge: boolean;
+  on_account_limit: string;
   notes: string;
 }
 
@@ -59,11 +60,18 @@ interface TransactionRow {
   status: string;
 }
 
+/**
+ * On Account Limit used when a customer is first allowed to charge on account
+ * and no limit has been entered yet. A fresh customer starts at 0 — no credit —
+ * until a manager enters an explicit ceiling.
+ */
+const DEFAULT_ON_ACCOUNT_LIMIT = '0';
+
 const EMPTY_FORM: CustomerForm = {
   name: '',
   phone: '',
-  balance: '0',
-  credit_limit: '0',
+  allow_on_account_charge: false,
+  on_account_limit: '',
   notes: '',
 };
 
@@ -223,12 +231,14 @@ function CustomersPage() {
     selectedId !== null && !selectedTransactions && !selectedTxnError;
 
   const balance = selected ? toNumber(selected.balance) : 0;
-  const creditLimit = selected ? toNumber(selected.credit_limit) : 0;
-  const availableCredit = creditLimit - balance;
-  const overLimit = selected !== null && balance > creditLimit;
-  const creditUsage =
-    creditLimit > 0
-      ? Math.min(100, Math.max(0, (balance / creditLimit) * 100))
+  const onAccountAllowed = selected?.allow_on_account_charge ?? false;
+  const onAccountLimit = selected ? toNumber(selected.on_account_limit) : 0;
+  const availableCredit = onAccountAllowed ? onAccountLimit - balance : 0;
+  const overLimit =
+    selected !== null && onAccountAllowed && balance > onAccountLimit;
+  const onAccountUsage =
+    onAccountLimit > 0
+      ? Math.min(100, Math.max(0, (balance / onAccountLimit) * 100))
       : balance > 0
         ? 100
         : 0;
@@ -273,8 +283,12 @@ function CustomersPage() {
     setForm({
       name: customer.name,
       phone: customer.phone,
-      balance: customer.balance,
-      credit_limit: customer.credit_limit,
+      allow_on_account_charge: customer.allow_on_account_charge,
+      // Only show a limit the customer is actually allowed to use; the field is
+      // disabled (and cleared) when on-account charging is off.
+      on_account_limit: customer.allow_on_account_charge
+        ? customer.on_account_limit
+        : '',
       notes: customer.notes,
     });
     setFormError('');
@@ -288,6 +302,21 @@ function CustomersPage() {
     setFormMode('closed');
   };
 
+  /**
+   * Toggling on-account charging on enables the limit input and seeds it with a
+   * usable value; toggling it off disables the input and clears the value so a
+   * stale limit is never submitted.
+   */
+  const handleOnAccountToggle = (checked: boolean) => {
+    setForm((current) => ({
+      ...current,
+      allow_on_account_charge: checked,
+      on_account_limit: checked
+        ? current.on_account_limit || DEFAULT_ON_ACCOUNT_LIMIT
+        : '',
+    }));
+  };
+
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -297,10 +326,27 @@ function CustomersPage() {
       return;
     }
 
-    const creditLimitValue = toNumber(form.credit_limit);
-    if (creditLimitValue < 0) {
-      setFormError('Credit limit cannot be negative.');
-      return;
+    const allowOnAccountCharge = form.allow_on_account_charge;
+    const onAccountLimitText = form.on_account_limit.trim();
+    let onAccountLimitValue = 0;
+
+    if (allowOnAccountCharge) {
+      if (!onAccountLimitText) {
+        setFormError(
+          'On Account Limit is required when Allow On Account Charge is on.',
+        );
+        return;
+      }
+      const parsedLimit = Number(onAccountLimitText);
+      if (!Number.isFinite(parsedLimit)) {
+        setFormError('Enter a valid On Account Limit.');
+        return;
+      }
+      if (parsedLimit < 0) {
+        setFormError('On Account Limit cannot be negative.');
+        return;
+      }
+      onAccountLimitValue = parsedLimit;
     }
 
     setFormSaving(true);
@@ -309,8 +355,12 @@ function CustomersPage() {
     const payload = {
       name,
       phone: form.phone.trim(),
-      balance: form.balance.trim() || '0',
-      credit_limit: form.credit_limit.trim() || '0',
+      allow_on_account_charge: allowOnAccountCharge,
+      // A disabled limit is cleared: the customer keeps no ceiling until a
+      // manager turns charging on and enters one.
+      on_account_limit: allowOnAccountCharge
+        ? String(onAccountLimitValue)
+        : DEFAULT_ON_ACCOUNT_LIMIT,
       notes: form.notes,
     };
 
@@ -550,19 +600,21 @@ function CustomersPage() {
                 </div>
 
                 <div className="customer-stat">
-                  <span className="customer-stat-label">Credit limit</span>
+                  <span className="customer-stat-label">On Account Limit</span>
                   <span className="customer-stat-value">
-                    {formatMoney(selected.credit_limit)}
+                    {formatMoney(selected.on_account_limit)}
                   </span>
                   <span className="customer-stat-note">
-                    {creditLimit === 0
-                      ? 'No credit allowed'
-                      : `${Math.round(creditUsage)}% used`}
+                    {!onAccountAllowed
+                      ? 'Charging not enabled'
+                      : onAccountLimit === 0
+                        ? 'No on-account credit'
+                        : `${Math.round(onAccountUsage)}% used`}
                   </span>
                   <span className="credit-meter" aria-hidden="true">
                     <span
                       className={`credit-meter-fill${overLimit ? ' over' : ''}`}
-                      style={{ width: `${creditUsage}%` }}
+                      style={{ width: `${onAccountUsage}%` }}
                     />
                   </span>
                 </div>
@@ -575,16 +627,18 @@ function CustomersPage() {
                     {formatMoney(availableCredit)}
                   </span>
                   <span className="customer-stat-note">
-                    {availableCredit < 0
-                      ? 'Over limit'
-                      : 'Remaining before limit'}
+                    {!onAccountAllowed
+                      ? 'On-account charging is off'
+                      : availableCredit < 0
+                        ? 'Over limit'
+                        : 'Remaining before limit'}
                   </span>
                 </div>
               </div>
 
               {overLimit && (
                 <p className="notice notice-warning" role="status">
-                  Over the credit limit by{' '}
+                  Over the on-account limit by{' '}
                   {formatMoney(Math.abs(availableCredit))}. A manager must
                   approve any further charge to this account.
                 </p>
@@ -747,38 +801,46 @@ function CustomersPage() {
                 />
               </label>
 
-              <div className="field-row">
-                <label className="field">
-                  <span>Balance owed</span>
+              <div className="customer-on-account">
+                <label className="customer-on-account-toggle">
                   <input
-                    type="number"
-                    step="0.01"
-                    value={form.balance}
+                    type="checkbox"
+                    checked={form.allow_on_account_charge}
                     onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        balance: event.target.value,
-                      }))
+                      handleOnAccountToggle(event.target.checked)
                     }
+                    aria-describedby="customer-on-account-toggle-hint"
                   />
+                  <span className="mm-label">Allow On Account Charge</span>
                 </label>
-
-                <label className="field">
-                  <span>Credit limit</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={form.credit_limit}
-                    onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        credit_limit: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
+                <p className="customer-on-account-hint" id="customer-on-account-toggle-hint">
+                  When off, this customer cannot be invoiced on account.
+                </p>
               </div>
+
+              <label className="field">
+                <span>On Account Limit</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.on_account_limit}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      on_account_limit: event.target.value,
+                    }))
+                  }
+                  disabled={!form.allow_on_account_charge}
+                  required={form.allow_on_account_charge}
+                  aria-describedby="customer-on-account-limit-hint"
+                />
+              </label>
+              <p className="customer-on-account-hint" id="customer-on-account-limit-hint">
+                {form.allow_on_account_charge
+                  ? 'Maximum this customer may owe on account at one time.'
+                  : 'Turn on Allow On Account Charge to set a limit.'}
+              </p>
 
               <label className="field">
                 <span>Notes</span>

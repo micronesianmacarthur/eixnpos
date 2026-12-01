@@ -17,7 +17,7 @@ const BUSINESS_INFO = {
   website: '',
 };
 
-const CUSTOMER = { id: 1, name: 'Alice', balance: '0.00', credit_limit: '100.00' };
+const CUSTOMER = { id: 1, name: 'Alice', balance: '0.00', on_account_limit: '100.00' };
 
 const PRODUCT_COUNT = 40;
 

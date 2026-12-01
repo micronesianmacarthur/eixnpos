@@ -40,7 +40,7 @@ const PRODUCT = {
   active: true,
 };
 
-const CUSTOMER = { id: 1, name: 'Alice', balance: '0.00', credit_limit: '100.00' };
+const CUSTOMER = { id: 1, name: 'Alice', balance: '0.00', on_account_limit: '100.00' };
 
 // An open session for the guard's GET /api/sessions/ check, so the product-click
 // tests below reach the Sales screen deterministically through the open-session

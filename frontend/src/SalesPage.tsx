@@ -65,7 +65,7 @@ interface Customer {
   id: number;
   name: string;
   balance: string;
-  credit_limit: string;
+  on_account_limit: string;
 }
 
 interface BusinessInfo {
@@ -92,15 +92,19 @@ function formatMoney(value: string | number): string {
 
 /**
  * Map a rejected invoice tender to a friendly, actionable message.
- * The credit-limit breach (OverLimitError, surfaced as a 400 detail) is the
+ * The on-account limit breach (OverLimitError, surfaced as a 400 detail) is the
  * common dead-end today: the backend text already names the limit, and we add
  * the one action the operator can actually take. Any other rejection is shown
  * verbatim so no server reason is lost.
  */
 function invoicePayErrorMessage(err: unknown): string {
   const detail = err instanceof ApiError ? err.message : '';
-  if (err instanceof ApiError && err.status === 400 && /credit\s*limit|exceed/i.test(detail)) {
-    return `${detail} An admin must raise this customer's credit limit.`;
+  if (
+    err instanceof ApiError &&
+    err.status === 400 &&
+    /credit\s*limit|on[\s-]*account\s*limit|exceed/i.test(detail)
+  ) {
+    return `${detail} An admin must raise this customer's on-account limit.`;
   }
   return detail || 'Failed to record payment';
 }
@@ -491,7 +495,7 @@ export default function SalesPage() {
   );
 
   const availableCredit = selectedCustomer
-    ? toNumber(selectedCustomer.credit_limit) - toNumber(selectedCustomer.balance)
+    ? toNumber(selectedCustomer.on_account_limit) - toNumber(selectedCustomer.balance)
     : 0;
 
   useEffect(() => {
@@ -810,8 +814,8 @@ export default function SalesPage() {
                 <option value="">Walk-in customer</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} (owes {formatMoney(c.balance)}, limit{' '}
-                    {formatMoney(c.credit_limit)})
+                    {c.name} (owes {formatMoney(c.balance)}, on-account limit{' '}
+                    {formatMoney(c.on_account_limit)})
                   </option>
                 ))}
               </select>
