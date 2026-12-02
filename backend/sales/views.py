@@ -292,6 +292,65 @@ class SaleViewSet(viewsets.ModelViewSet):
             raise PaymentProcessingRejected('idempotency_key too long (max 64 characters)')
         return key, key
 
+    @staticmethod
+    def _split_rows_for_key(sale, client_key, *, lock=False):
+        """Return the Payment rows recorded under a split client key, oldest first."""
+        rows = Payment.objects.filter(sale=sale, correlation_id=client_key)
+        if lock:
+            rows = rows.select_for_update()
+        return list(rows.order_by('id'))
+
+    def _split_retry_response(self, sale, client_key, *, lock=False):
+        """Resolve a split retry that reuses an existing client idempotency key.
+
+        Returns ``(response, removed_rows)``:
+
+        - ``(200 replay, [])`` — every component of the key's tender is still
+          live, so this is a genuine idempotent retry of the full set (B3).
+        - ``(409 conflict, [])`` — some components are live and some were
+          removed. Replaying the survivors would report success for a tender
+          that can never complete (the removed money is gone), and recording a
+          fresh full tender would double-count the survivors. Neither is safe,
+          so the key is refused and the client must use a NEW idempotency key.
+        - ``(None, removed_rows)`` — nothing is live (the whole set was
+          removed): the key is releasable, so the caller retires the removed
+          rows' correlation ids and records a fresh tender under the key,
+          mirroring the non-split retirement logic.
+        """
+        rows = self._split_rows_for_key(sale, client_key, lock=lock)
+        live = [row for row in rows if not row.voided]
+        removed = [row for row in rows if row.voided]
+        if live and removed:
+            return (
+                Response(
+                    {
+                        'detail': (
+                            'This split tender was partially removed; its '
+                            'idempotency key cannot be replayed. Retry with a '
+                            'new idempotency_key.'
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                ),
+                [],
+            )
+        if live:
+            return Response(PaymentSerializer(live, many=True).data), []
+        return None, removed
+
+    @staticmethod
+    def _retire_split_correlations(rows):
+        """Detach removed split components from a reusable client key.
+
+        Mirrors non-split key retirement: the voided rows keep their audit
+        trail but no longer answer as components of the key, so the fresh
+        tender recorded under it is the only live generation and a later retry
+        replays that full set instead of seeing a phantom partial removal.
+        """
+        for row in rows:
+            row.correlation_id = f'voided-{row.id}-{uuid.uuid4().hex}'
+            row.save(update_fields=['correlation_id'])
+
     def _record_payments(self, sale, method, amount, tendered, manager_approved, customer, splits, idempotency_key, *, operator=None, account_exception=False, policy_authorized=False):
         """Create Payment row(s) through the payments.py processor framework.
 
@@ -421,13 +480,9 @@ class SaleViewSet(viewsets.ModelViewSet):
         # (never another sale's payment body).
         if client_key is not None:
             if method == Payment.METHOD_SPLIT:
-                comps = list(
-                    Payment.objects.filter(
-                        sale=sale, correlation_id=client_key, voided=False,
-                    ).order_by('id')
-                )
-                if comps:
-                    return Response(PaymentSerializer(comps, many=True).data, status=200)
+                replay, _ = self._split_retry_response(sale, client_key)
+                if replay is not None:
+                    return replay
             else:
                 existing = Payment.objects.filter(
                     sale=sale, idempotency_key=client_key, voided=False,
@@ -585,15 +640,15 @@ class SaleViewSet(viewsets.ModelViewSet):
                 existing = None
                 if client_key is not None:
                     if method == Payment.METHOD_SPLIT:
-                        comps = list(
-                            Payment.objects.filter(
-                                sale=sale, correlation_id=client_key, voided=False,
-                            )
-                            .select_for_update()
-                            .order_by('id')
+                        replay, removed = self._split_retry_response(
+                            sale, client_key, lock=True,
                         )
-                        if comps:
-                            return Response(PaymentSerializer(comps, many=True).data, status=200)
+                        if replay is not None:
+                            return replay
+                        # No live component: the whole set was removed, so the
+                        # key is releasable. Detach the voided generation so
+                        # this fresh set owns the key for later replays.
+                        self._retire_split_correlations(removed)
                     else:
                         existing = Payment.objects.filter(
                             sale=sale, idempotency_key=client_key, voided=False,
@@ -635,13 +690,9 @@ class SaleViewSet(viewsets.ModelViewSet):
             # replay result — still scoped to this sale.
             if client_key is not None:
                 if method == Payment.METHOD_SPLIT:
-                    match = list(
-                        Payment.objects.filter(
-                            sale=sale, correlation_id=client_key, voided=False,
-                        ).order_by('id')
-                    )
-                    if match:
-                        return Response(PaymentSerializer(match, many=True).data, status=200)
+                    replay, _ = self._split_retry_response(sale, client_key)
+                    if replay is not None:
+                        return replay
                 else:
                     match = Payment.objects.filter(
                         sale=sale, idempotency_key=client_key, voided=False,
