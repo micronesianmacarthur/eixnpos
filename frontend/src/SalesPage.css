@@ -234,6 +234,41 @@
   padding: 0.2rem 0;
 }
 
+.recorded-payment-remove {
+  margin-left: auto;
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.5rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--mm-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--mm-radius-sm);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.recorded-payment-remove:hover:not(:disabled) {
+  color: var(--mm-text);
+  background: var(--mm-surface-hover);
+}
+
+.recorded-payment-remove:disabled {
+  cursor: progress;
+  opacity: 0.5;
+}
+
+.payment-balance {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--mm-border);
+}
+
 .cart-actions {
   display: flex;
   gap: 0.5rem;

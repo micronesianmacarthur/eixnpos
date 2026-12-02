@@ -137,7 +137,8 @@ class ReceiptGenerator:
         # Payments
         add_line("PAYMENTS:")
         add_line("-" * width)
-        for payment in sale.payments.all():
+        # Removed (voided) tenders are not part of the sale's money.
+        for payment in sale.payments.filter(voided=False):
             method_label = payment.get_method_display()
             amount_str = f"{currency}{payment.amount:.2f}"
             add_line(f"{method_label.ljust(width - len(amount_str) - 1)} {amount_str}")
@@ -303,7 +304,8 @@ class ReceiptGenerator:
                 # Payments
                 draw_text("PAYMENTS:", margin, y, "Helvetica-Bold", 10)
                 y -= 16
-                for payment in sale.payments.all():
+                # Removed (voided) tenders are not part of the sale's money.
+                for payment in sale.payments.filter(voided=False):
                     method_label = payment.get_method_display()
                     amount_str = f"{currency}{payment.amount:.2f}"
                     draw_text(method_label, margin, y, size=10)
@@ -442,7 +444,8 @@ class ReceiptGenerator:
                 pdf.set_font("Helvetica", "B", 10)
                 pdf.cell(0, 6, "PAYMENTS:", new_x="LMARGIN", new_y="NEXT")
                 pdf.set_font("Helvetica", size=10)
-                for payment in sale.payments.all():
+                # Removed (voided) tenders are not part of the sale's money.
+                for payment in sale.payments.filter(voided=False):
                     method_label = payment.get_method_display()
                     amount_str = f"{currency}{payment.amount:.2f}"
                     pdf.cell(120, 6, method_label, border=0)
