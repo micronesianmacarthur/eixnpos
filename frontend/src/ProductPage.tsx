@@ -10,6 +10,7 @@ import { apiFetch, ApiError } from './api';
 import { useAuth } from './authContext';
 import { formatDateTime } from './datetime';
 import { resolveMappingPayload } from './productMappingPayload';
+import { formatCents, parseOptionalMoney, toCents } from './retailPrice';
 import {
   DEFAULT_TARGET_MARGIN_PERCENT,
   targetMarginFromSettings,
@@ -23,6 +24,10 @@ interface Product {
   category: number | null;
   category_name: string | null;
   description: string;
+  /** Derived for stock products; a catalog input (null = not recorded) for non-stock. */
+  cost: string | null;
+  /** Derived for stock products; an explicit input for non-stock. */
+  price: string;
   markup_margin: string;
   min_stock: number;
   active: boolean;
@@ -53,6 +58,13 @@ interface ProductForm {
   sku: string;
   category: string;
   description: string;
+  /**
+   * Non-stock pricing inputs. Both stay as typed text so the operator sees
+   * exactly what they entered; blank cost means "no cost recorded" and blank
+   * price means "free" ($0.00) when the payload is built.
+   */
+  cost: string;
+  price: string;
   markup_margin: string;
   min_stock: string;
   active: boolean;
@@ -66,6 +78,10 @@ const EMPTY_FORM: ProductForm = {
   sku: '',
   category: '',
   description: '',
+  // Only rendered for non-stock products. A new non-stock item starts blank on
+  // cost (optional) and at $0.00 on price (a free item until priced).
+  cost: '',
+  price: '0.00',
   // A new product has no margin of its own yet: the field is filled from the
   // store-wide default in Settings once that request resolves (see
   // `defaultMarginPercent` below).
@@ -186,6 +202,9 @@ export default function ProductPage() {
         sku: product.sku || '',
         category: product.category ? String(product.category) : '',
         description: product.description,
+        // A non-stock cost may be null ("not recorded"); price is always numeric.
+        cost: product.cost === null || product.cost === undefined ? '' : String(product.cost),
+        price: product.price === null || product.price === undefined ? '0.00' : String(product.price),
         markup_margin: product.markup_margin || '10',
         min_stock: String(product.min_stock),
         active: product.active,
@@ -265,6 +284,29 @@ export default function ProductPage() {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
+  // Non-stock pricing inputs are validated on every render from what is typed
+  // (the parse result is derived, not stored), so the inline message always
+  // matches the current value and blocks submit from validateForm below.
+  const costParse = parseOptionalMoney(form.cost, 'unit cost');
+  const priceParse = parseOptionalMoney(form.price, 'selling price');
+  const costError = form.non_stock && !costParse.ok ? costParse.error : '';
+  const priceError = form.non_stock && !priceParse.ok ? priceParse.error : '';
+
+  /**
+   * Show a valid amount as 2dp currency once the operator leaves the field, so
+   * the input matches what is submitted. Invalid text is left untouched so the
+   * inline error keeps pointing at it; blank stays blank (cost = not recorded,
+   * price = $0.00, as the hint explains).
+   */
+  const normalizeMoneyField = (field: 'cost' | 'price') => {
+    if (form[field].trim() === '') return;
+    const cents = toCents(form[field]);
+    if (cents === null) return;
+    const formatted = formatCents(cents);
+    if (formatted !== form[field]) {
+      handleChange(field, formatted);
+    }
+  };
 
   const openCategoryModal = () => {
     setCategoryName('');
@@ -309,6 +351,9 @@ export default function ProductPage() {
 
   const validateForm = (): string | null => {
     if (!form.name.trim()) return 'Name is required.';
+    if (costError || priceError) {
+      return 'Fix the highlighted pricing fields before saving.';
+    }
     if (toNumber(form.min_stock) < 0) return 'Min stock cannot be negative.';
     // Pack mapping is optional: both fields empty means a standard product.
     // Only the manager/admin form renders the mapping fields, so only those
@@ -358,6 +403,16 @@ export default function ProductPage() {
     // would keep the old value unless we send an explicit null, so send
     // nulls for a cleared mapping instead of omitting the keys (S3 / R1.1).
     resolveMappingPayload(payload, form, isManagerOrAdmin);
+
+    // Non-stock pricing is a catalog input: send it only for non-stock products
+    // so stock products keep their derived, read-only cost/price contract.
+    // Currency is normalized to 2dp; a blank cost is an explicit null ("not
+    // recorded") while a blank selling price is a free item ($0.00).
+    if (form.non_stock) {
+      const costCents = toCents(form.cost);
+      payload.cost = costCents === null ? null : formatCents(costCents);
+      payload.price = formatCents(toCents(form.price) ?? 0n);
+    }
 
     try {
       if (isEdit && productId) {
@@ -468,47 +523,142 @@ export default function ProductPage() {
         )}
 
 
-        <p className="mm-muted small">
-          Supplier, unit cost and retail price are recorded when stock is
-          received, not on the catalog record.
-        </p>
+        {!form.non_stock && (
+          <p className="mm-muted small">
+            Supplier, unit cost and retail price are recorded when stock is
+            received, not on the catalog record.
+          </p>
+        )}
       </section>
 
-      <section className="form-section">
-        <h2 className="mm-card-title">Margin &amp; stock</h2>
+      {form.non_stock ? (
+        <section className="form-section non-stock-pricing">
+          <h2 className="mm-card-title">Pricing</h2>
 
-        <div className="field-row">
-          <label className="mm-field">
-            <span className="mm-label">Markup margin (%)</span>
-            <input
-              type="number"
-              className="mm-input"
-              step="0.01"
-              min="0"
-              value={form.markup_margin}
-              onChange={(e) => handleChange('markup_margin', e.target.value)}
-              aria-label="Markup margin (%)"
-              placeholder={marginLoading ? 'Loading default…' : undefined}
-            />
-          </label>
+          <div className="field-row">
+            <div className="mm-field">
+              <label className="mm-label" htmlFor="product-unit-cost">
+                Unit Cost
+              </label>
+              <div className="money-input">
+                <span className="money-input-prefix" aria-hidden="true">$</span>
+                <input
+                  id="product-unit-cost"
+                  className="mm-input money-input-control"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  value={form.cost}
+                  onChange={(e) => handleChange('cost', e.target.value)}
+                  onBlur={() => normalizeMoneyField('cost')}
+                  placeholder="0.00"
+                  aria-invalid={costError ? true : undefined}
+                  aria-describedby={
+                    costError
+                      ? 'product-unit-cost-hint product-unit-cost-error'
+                      : 'product-unit-cost-hint'
+                  }
+                />
+              </div>
+              <span className="mm-hint" id="product-unit-cost-hint">
+                Optional. Leave blank when there is no cost to record; enter 0 for
+                a zero-cost fee.
+              </span>
+              {costError && (
+                <span
+                  className="mm-error-text"
+                  id="product-unit-cost-error"
+                  role="alert"
+                >
+                  {costError}
+                </span>
+              )}
+            </div>
 
-          <label className="mm-field">
-            <span className="mm-label">
-              Min stock <span className="required" aria-hidden="true">*</span>
-            </span>
-            <input
-              type="number"
-              className="mm-input"
-              step="1"
-              min="0"
-              value={form.min_stock}
-              onChange={(e) => handleChange('min_stock', e.target.value)}
-              aria-label="Min stock"
-              required
-            />
-          </label>
-        </div>
-      </section>
+            <div className="mm-field">
+              <label className="mm-label" htmlFor="product-selling-price">
+                Selling Price
+              </label>
+              <div className="money-input">
+                <span className="money-input-prefix" aria-hidden="true">$</span>
+                <input
+                  id="product-selling-price"
+                  className="mm-input money-input-control"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  value={form.price}
+                  onChange={(e) => handleChange('price', e.target.value)}
+                  onBlur={() => normalizeMoneyField('price')}
+                  placeholder="0.00"
+                  aria-invalid={priceError ? true : undefined}
+                  aria-describedby={
+                    priceError
+                      ? 'product-selling-price-hint product-selling-price-error'
+                      : 'product-selling-price-hint'
+                  }
+                />
+              </div>
+              <span className="mm-hint" id="product-selling-price-hint">
+                The price charged to the customer. Blank saves as $0.00.
+              </span>
+              {priceError && (
+                <span
+                  className="mm-error-text"
+                  id="product-selling-price-error"
+                  role="alert"
+                >
+                  {priceError}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <p className="mm-hint">
+            Price is set directly, not derived from cost — for zero markup, enter
+            the same amount as unit cost (add a separate product for a service
+            fee).
+          </p>
+        </section>
+      ) : (
+        <section className="form-section">
+          <h2 className="mm-card-title">Margin &amp; stock</h2>
+
+          <div className="field-row">
+            <label className="mm-field">
+              <span className="mm-label">Markup margin (%)</span>
+              <input
+                type="number"
+                className="mm-input"
+                step="0.01"
+                min="0"
+                value={form.markup_margin}
+                onChange={(e) => handleChange('markup_margin', e.target.value)}
+                aria-label="Markup margin (%)"
+                placeholder={marginLoading ? 'Loading default…' : undefined}
+              />
+            </label>
+
+            <label className="mm-field">
+              <span className="mm-label">
+                Min stock <span className="required" aria-hidden="true">*</span>
+              </span>
+              <input
+                type="number"
+                className="mm-input"
+                step="1"
+                min="0"
+                value={form.min_stock}
+                onChange={(e) => handleChange('min_stock', e.target.value)}
+                aria-label="Min stock"
+                required
+              />
+            </label>
+          </div>
+        </section>
+      )}
 
       {isManagerOrAdmin && (
         <section className="form-section">
