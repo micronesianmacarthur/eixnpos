@@ -70,6 +70,9 @@ especially §7.
   to set the store's default target margin (15 by default), how it is saved, and
   how a receipt's retail price can be typed or derived from the unit cost and
   the product's margin.
+- [Pricing a non-stock product](docs/non-stock-pricing.md) — optional Unit Cost
+  versus explicit Selling Price, blank versus zero, zero markup with a separate
+  service-fee item, and the validation messages you may see.
 - [Customer settings and the On Account Limit default](docs/customer-settings.md)
   — where to set the store-wide default, how it pre-fills and can be overridden
   on the **New Customer** form, validation rules, and the settings API contract.

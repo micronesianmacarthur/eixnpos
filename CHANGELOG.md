@@ -6,6 +6,11 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
+- **Guide: pricing a non-stock product.** [Pricing a non-stock product](docs/non-stock-pricing.md)
+  explains the optional **Unit Cost** and explicit **Selling Price** on the
+  product form, blank versus zero, zero markup with a separate service-fee
+  product, validation messages, and the API contract.
+
 - **Remove a recorded payment before checkout.** Every row under *Recorded
   payments* in the cart now carries an `×` control, available to cashier,
   manager and admin. Removing a row calls

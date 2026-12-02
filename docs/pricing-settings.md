@@ -1,12 +1,16 @@
 # Pricing settings and derived retail price
 
 The **default target margin** is one store-wide percentage. A manager or admin
-sets it once in **Settings → Pricing**; the new-product form pre-fills each
-product's **Markup margin (%)** from it. The retail price itself is no longer
-entered on the product: you can type it when you **receive stock**, or leave it
-blank and have it **derived** from the received unit cost and the product's
-margin. Supplier and cost likewise belong to the receiving transaction, not to
-the catalog record.
+sets it once in **Settings → Pricing**; the new-stock-product form pre-fills
+each product's **Markup margin (%)** from it. For a **stock** product, the
+retail price is not entered on the product: you can type it when you
+**receive stock**, or leave it blank and have it **derived** from the received
+unit cost and the product's margin. Supplier and cost likewise belong to the
+receiving transaction, not to the stock catalog record.
+
+A **non-stock** product has no receiving flow. Its Unit Cost and Selling Price
+are entered directly on the product form and the margin is not used to derive
+them; see [Pricing a non-stock product](non-stock-pricing.md).
 
 For the release note, see [CHANGELOG.md](../CHANGELOG.md).
 
@@ -70,8 +74,8 @@ there keeps the `15%` fallback and leaves the form usable.
 
 ## How is the retail price calculated?
 
-The catalog record carries **no supplier, cost, or price input**. Those facts
-arrive with the stock:
+A **stock** catalog record carries **no supplier, cost, or price input**. Those
+facts arrive with the stock:
 
 1. Open **Inventory**, choose **Receive stock** for a product, and record the
    **Supplier**, **Unit cost**, **Quantity**, **Received date**, **Reference /
@@ -140,7 +144,7 @@ bypasses the formula and is saved verbatim.
 | Save shows an error instead of "Pricing settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
 | The margin field on a new product still shows an old default after Settings changed | The form pre-fills the margin once, when it loads; a form that is already open keeps the value it started with. | Reopen **New product**. If it still differs, check `GET /api/settings/pricing/`. |
 | The margin field starts at `15` though Settings holds another value | The product form could not read the settings, or the saved value is unusable. | Check `GET /api/settings/pricing/`. |
-| A product shows a `0.00` retail price | It has never been received, the receipt had a zero unit cost with a blank retail price, or a retail price of `0` was typed. | Receive stock with the intended unit cost and retail price. |
+| A product shows a `0.00` retail price | For a stock product, it has never been received, the receipt had a zero unit cost with a blank retail price, or a retail price of `0` was typed. For a non-stock product, its selling price was left blank or set to `0.00`. | For stock, receive stock with the intended unit cost and retail price. For non-stock, edit its **Selling Price**; see [Pricing a non-stock product](non-stock-pricing.md). |
 | The retail price changed after a receipt | The receipt carried a typed retail price, or it was blank and the price was derived from the latest unit cost and margin. A margin change also re-derives the price. | Check the receipt's **retail price** and **Markup margin (%)**; change the margin to adjust a derived price. |
 | A receipt was rejected with "unit_cost: This field is required." | The catalog no longer stores a cost to fall back to. | Enter the unit cost at receive time. |
 
@@ -182,9 +186,12 @@ it and falls back to `Decimal('15')` when the row is missing or corrupt;
 
 A supplied `price` is stored on the receipt line and becomes `Product.price`
 verbatim; omitting it or sending `null` keeps `Product.price` derived from the
-received unit cost and the product's margin. The catalog API
+received unit cost and the product's margin. For a stock product, the catalog API
 (`/api/products/`) returns `cost` and `price` **read-only**: values submitted
-for them are ignored. `Product.supplier` no longer exists.
+for them are ignored. A non-stock product instead takes its optional `cost`
+and explicit `price` from the catalog API; see
+[Pricing a non-stock product](non-stock-pricing.md). `Product.supplier` no
+longer exists.
 
 ### Calculation source
 

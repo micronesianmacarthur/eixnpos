@@ -36,10 +36,17 @@ original design record, see
 - Active and Non-stock
 
 Supplier, Cost, Retail price, the Suggested price hint and Initial stock are
-**not on the form**. The product API returns `cost` and `price` as read-only
-values; sending them on create or update has no effect. `Product.supplier` no
-longer exists — the supplier of a batch is stored on its receipt. A product
-with no receipts has a `0.00` price until its first receipt.
+**not on the stock product form**. For a stock product the API returns `cost`
+and `price` as read-only derived values; sending them on create or update has
+no effect. `Product.supplier` no longer exists — the supplier of a batch is
+stored on its receipt. A stock product with no receipts has a `0.00` price
+until its first receipt.
+
+**Non-stock products are different:** ticking **Non-stock product** replaces
+the margin and stock fields with an optional **Unit Cost** and an explicit
+**Selling Price**, entered on the product form because there is no receiving
+flow. See [Pricing a non-stock product](non-stock-pricing.md) for the fields,
+blank-versus-zero rules, and validation messages.
 
 If you need to put stock on hand, use **Receive stock** below. There is no
 create-time shortcut for initial stock.
