@@ -20,14 +20,27 @@ class Product(models.Model):
     category = models.ForeignKey('Category', null=True, blank=True, on_delete=models.SET_NULL, related_name='products')
     sku = models.CharField(max_length=64, unique=True, blank=True, null=True)
     description = models.TextField(blank=True)
-    # ``price`` and ``cost`` are *derived* values, not catalog inputs: the last
-    # received unit cost and the retail price computed from it plus
-    # ``markup_margin``. Receiving (POST /api/products/<id>/receive/) maintains
-    # them; neither is writable through the product API or the product form.
-    # They remain columns because sale line defaulting reads ``price`` and the
-    # legacy (pre-FIFO) cost fallback reads ``cost``.
+    # ``price`` (selling price) and ``cost`` (unit cost) mean different things
+    # per stock type.
+    #
+    # * Stock product: both are *derived* values — the last received unit cost
+    #   and the retail price computed from it plus ``markup_margin``. Receiving
+    #   (POST /api/products/<id>/receive/) maintains them and the product API
+    #   ignores them, so the catalog cannot drift from the transaction that
+    #   produced the stock.
+    # * Non-stock product: there is no receiving flow, so the catalog is the
+    #   only place they can come from. Both are writable through the product
+    #   API; the selling price is explicit (never derived from cost or margin)
+    #   and the unit cost is optional — ``NULL`` means "no cost recorded",
+    #   which is distinct from an explicit ``0.00``.
+    #
+    # The columns stay on the model because sale line defaulting reads
+    # ``price``, the sale line cost snapshot reads ``cost``, and the legacy
+    # (pre-FIFO) cost fallback reads ``cost``.
     price = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    cost = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cost = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0, null=True, blank=True,
+    )
     markup_margin = models.DecimalField(max_digits=5, decimal_places=2, default=10)
     min_stock = models.IntegerField(default=0)
     non_stock = models.BooleanField(default=False)

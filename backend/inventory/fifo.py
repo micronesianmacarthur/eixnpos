@@ -76,6 +76,12 @@ class FIFOAllocation:
 
 
 def _cents(value) -> Decimal:
+    # ``Product.cost`` is nullable (a non-stock product's unit cost is
+    # optional), and every caller passes it through here. Treat a missing cost
+    # as zero — the same reading ``price_from_cost`` gives it — so a stock
+    # product whose cost was never recorded cannot crash an allocation.
+    if value is None:
+        return Decimal('0.00')
     return Decimal(value).quantize(CENTS, rounding=ROUND_HALF_UP)
 
 

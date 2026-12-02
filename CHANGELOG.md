@@ -6,6 +6,21 @@ Changes are listed under `Unreleased` until a release is cut.
 
 ### Added
 
+- **Price a non-stock product from the catalog.** A non-stock product can now
+  carry an optional **Unit Cost** and an explicit **Selling Price**
+  (`POST`/`PATCH /api/products/`). Both were read-only while receiving derived
+  them; a non-stock product has no receiving flow, so the catalog is now the
+  pricing surface for those products only. `Product.cost` is nullable
+  (migration `products.0009_non_stock_unit_cost`): blank/`null` means "no cost
+  recorded" and stays distinct from an explicit `0.00`. A blank selling price
+  is stored as `0.00` (a free item); negative, over-precise, non-numeric and
+  oversized amounts are rejected with a field-level 400. Stock products are
+  unchanged — their cost and price remain derived by receiving, a catalog
+  payload that submits them is still ignored, and `markup_margin` no longer
+  re-derives a non-stock product's explicit price. Sale lines already snapshot
+  both values, so a non-stock sale records `unit_cost` / `unit_price` for COGS
+  and gross-profit reporting without any new sale-line column.
+
 - **Remove a recorded payment before checkout.** Every row under *Recorded
   payments* in the cart now carries an `×` control, available to cashier,
   manager and admin. Removing a row calls

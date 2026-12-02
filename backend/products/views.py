@@ -29,12 +29,24 @@ class ProductSerializer(serializers.ModelSerializer):
     is_low_stock = serializers.BooleanField(read_only=True)
     category_name = serializers.CharField(source='category.name', read_only=True, allow_null=True)
     sku = serializers.CharField(read_only=True)
-    # ``cost``/``price`` are derived from receiving (unit cost + markup margin).
-    # Declaring them read-only means a create/update silently ignores them
-    # instead of letting the catalog drift from the transaction that produced
-    # the stock.
-    cost = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    price = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    # ``cost`` (unit cost) and ``price`` (selling price) are *derived* for a
+    # stock product — receiving maintains them, so a stock catalog request that
+    # submits them is ignored (see ``to_internal_value``), exactly as when they
+    # were declared ``read_only``. A *non-stock* product has no receiving flow,
+    # so the catalog is the only place its pricing can come from: both fields
+    # are writable through this API when the product is (or becomes) non-stock.
+    # ``cost`` is optional and nullable — blank/absent means "no cost recorded"
+    # (NULL), which is distinct from an explicit 0.00. ``price`` is always a
+    # concrete amount: a blank/null selling price is stored as 0.00 (a free
+    # item) rather than rejected.
+    cost = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
+        required=False, allow_null=True,
+    )
+    price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal('0'),
+        required=False, allow_null=True,
+    )
     category = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.filter(active=True), required=True, allow_null=False
     )
@@ -46,14 +58,11 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = '__all__'
-        # Catalog-only create/edit. Supplier, cost and price are receiving and
-        # derived facts, not catalog definition (see
-        # docs/designs/catalog-receiving-fifo-design.md): they stay readable so
-        # existing records keep working, but a create/update that submits them
-        # is ignored rather than storing a stale catalog value. The receiving
-        # flow writes the unit cost on the ReceiptLine and maintains the
-        # last-known cost/price.
-        read_only_fields = ('supplier', 'cost', 'price')
+        # Catalog-only create/edit. Cost and price are writable only for a
+        # non-stock product (there is no receiving flow to price it) and stay
+        # derived/ignored for a stock product — see ``to_internal_value`` and
+        # ``validate``. See docs/designs/catalog-receiving-fifo-design.md.
+        read_only_fields = ('supplier',)
 
     def get_pack_parents(self, obj):
         # ``obj.pack_products`` is the set of pack parents (products whose
@@ -70,7 +79,60 @@ class ProductSerializer(serializers.ModelSerializer):
             for p in obj.pack_products.filter(active=True)
         ]
 
+    #: DRF's BooleanField truthy spellings, mirrored so the stock-type gate in
+    #: ``to_internal_value`` sees the same answer the field will.
+    _TRUTHY_VALUES = {'t', 'y', 'yes', 'true', 'on', '1'}
+
+    def _proposed_non_stock(self, data):
+        """The ``non_stock`` value this request results in.
+
+        Falls back to the stored flag on a PATCH that does not submit it, so a
+        partial update is priced against the product's current stock type.
+        """
+        if 'non_stock' in data:
+            raw = data.get('non_stock')
+            if isinstance(raw, str):
+                return raw.strip().lower() in self._TRUTHY_VALUES
+            return bool(raw)
+        instance = self.instance
+        return bool(instance.non_stock) if instance is not None else False
+
+    def to_internal_value(self, data):
+        """Resolve cost/price before field validation.
+
+        * Stock product: drop both keys. Its pricing is derived by receiving, so
+          a catalog request that submits it applies nothing — including a value
+          that would not parse, which is exactly what the previous
+          ``read_only`` declaration did.
+        * Non-stock product: keep them; a blank input (``""``, how a form spells
+          "leave this empty") means the same as null and is resolved in
+          ``_validate_pricing`` (cost -> NULL, price -> 0.00).
+        """
+        data = data.copy() if hasattr(data, 'copy') else dict(data)
+
+        blank_fields = set()
+        if self._proposed_non_stock(data):
+            for field in ('cost', 'price'):
+                raw = data.get(field)
+                if isinstance(raw, str) and not raw.strip():
+                    blank_fields.add(field)
+                    del data[field]
+        else:
+            for field in ('cost', 'price'):
+                if field in data:
+                    del data[field]
+
+        attrs = super().to_internal_value(data)
+        for field in blank_fields:
+            attrs[field] = None
+        return attrs
+
     def validate(self, attrs):
+        """Validate the pack mapping, then the non-stock pricing inputs."""
+        attrs = self._validate_pack_mapping(attrs)
+        return self._validate_pricing(attrs)
+
+    def _validate_pack_mapping(self, attrs):
         # Validate the *resulting* state, not just the submitted fields, so a
         # partial PATCH that touches one side of the pair is checked against the
         # other side's stored value.
@@ -118,12 +180,41 @@ class ProductSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def _validate_pricing(self, attrs):
+        """Validate the pricing a non-stock product may set through the catalog.
+
+        Runs on the *resulting* stock type, so a PATCH that flips ``non_stock``
+        is priced according to what the product becomes. Stock products never
+        arrive here with ``cost``/``price``: ``to_internal_value`` dropped them.
+        """
+        instance = self.instance
+        proposed_non_stock = attrs.get(
+            'non_stock',
+            instance.non_stock if instance is not None else False,
+        )
+        if not proposed_non_stock:
+            return attrs
+
+        # A blank unit cost on create means "no cost recorded" (NULL), which
+        # cost reporting surfaces as missing. An explicit 0.00 is a genuinely
+        # free unit and must stay distinguishable from NULL.
+        if instance is None and 'cost' not in attrs:
+            attrs['cost'] = None
+
+        # A selling price is always concrete: a blank/null one is a free item
+        # rather than an error (the API stays forgiving about blanks).
+        if 'price' in attrs and attrs['price'] is None:
+            attrs['price'] = Decimal('0')
+
+        return attrs
+
     def update(self, instance, validated_data):
         product = super().update(instance, validated_data)
-        # The price is derived from cost + margin, so changing the margin must
-        # re-derive it without waiting for the next receive. Nothing in the
-        # catalog request can supply a price directly.
-        if 'markup_margin' in validated_data:
+        # A stock price is derived from cost + margin, so changing the margin
+        # must re-derive it without waiting for the next receive. A non-stock
+        # product's selling price is explicit and authoritative: never
+        # re-derive (or round) it from cost or margin.
+        if 'markup_margin' in validated_data and not product.non_stock:
             derived_price = price_from_cost(product.cost, product.markup_margin)
             if product.price != derived_price:
                 product.price = derived_price
