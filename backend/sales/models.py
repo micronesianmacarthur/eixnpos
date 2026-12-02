@@ -674,6 +674,16 @@ class Payment(models.Model):
         null=True, blank=True,
         help_text='Timestamp the payment was voided.',
     )
+    # Operator who removed the payment, written by TransactionService.void_payment
+    # in the same atomic update as voided/voided_at. Nullable because rows voided
+    # before this audit column existed have no attributable operator, and a
+    # non-voided row never has one. PROTECT keeps a departed operator resolvable
+    # for the audit trail.
+    voided_by = models.ForeignKey(
+        User, related_name='voided_payments',
+        null=True, blank=True, on_delete=models.PROTECT,
+        help_text='Operator who removed this payment.',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     def remaining_refundable(self) -> Decimal:
