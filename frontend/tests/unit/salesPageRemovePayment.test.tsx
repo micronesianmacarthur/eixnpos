@@ -182,6 +182,18 @@ describe('SalesPage — recorded payment removal control', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^Remove .* payment of/ })).toHaveLength(1))
   })
 
+  it('hides the remove control from an authenticated user outside the POS roles', async () => {
+    // The endpoint 403s any role outside cashier/manager/admin
+    // (backend/sales/test_payment_removal.py: role='stock'). The UI must not
+    // offer a control whose only possible outcome is that 403.
+    currentRole.value = 'stock'
+    installApi()
+    await renderWithSale()
+
+    expect(screen.getByText('Recorded payments')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Remove .* payment of/ })).not.toBeInTheDocument()
+  })
+
   it('removes the row and recalculates the recorded total and remaining balance', async () => {
     installApi()
     const { user } = await renderWithSale()
