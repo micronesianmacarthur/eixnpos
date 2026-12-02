@@ -81,6 +81,27 @@
   margin-top: 24px;
 }
 
+/* Non-stock pricing: currency-prefixed amount inputs -------------------- */
+
+.money-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.money-input-prefix {
+  position: absolute;
+  left: 12px;
+  color: var(--mm-text-muted);
+  font-size: 14px;
+  pointer-events: none;
+}
+
+.mm-input.money-input-control {
+  padding-left: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
 .movements-section .mm-card-header {
   margin-bottom: 16px;
 }
