@@ -1,18 +1,11 @@
 # Customer settings and the On Account Limit default
 
 The **On Account Limit** is one store-wide money amount. A manager or admin sets
-it once in **Settings → Customers**; it is the default that pre-fills the
-per-customer **On Account Limit** field on the **New Customer** form, so a new
-on-account customer starts from the store policy instead of an ad-hoc number.
-
-> **Integration status.** The Settings tab, the persistence/API route
-> `GET/PATCH /api/settings/customers/`, and the New Customer pre-fill ship as
-> three sibling cards: `t_e454edd6` (tab and client rules), `t_169db074` (route,
-> `AppSetting` row and seed migration), and `t_c513fdac` (pre-fill). Each is
-> verified on its own branch with the endpoint mocked; until the branches are
-> merged into `integration/pos-v1` the tab shows its load-failed state
-> (**Try again**) and the New Customer form starts from 0. Nothing else on
-> either page breaks.
+it once in **Settings → Customers**. Every time you open **New customer**, the
+form starts the customer's own limit field from that amount — labelled
+**Credit limit** in this release — so a new customer starts from the store
+policy instead of an ad-hoc number. You can replace the amount for that one
+customer before creating them.
 
 ## Contents
 
@@ -30,6 +23,8 @@ on-account customer starts from the store policy instead of an ad-hoc number.
 2. Set **On Account Limit**. A fresh install starts at **0**, which means new
    customers get no credit until someone raises their limit.
 3. Select **Save**. You should see **"Customer settings saved."**
+
+![Settings → Customers with an On Account Limit of 1250.5 saved](images/settings-customers-tab.png)
 
 The input accepts a money amount from **0** to **9999999999.99** inclusive
 (10,000,000,000 minus one cent — the ceiling of the customer field, which is
@@ -70,16 +65,36 @@ unknown saved limit must not be silently overwritten by a save.
 
 ## What the value is used for
 
-It is a **default, not a constraint**. It pre-fills the On Account Limit field
-when a customer is created; that field belongs to the customer record
-(`credit_limit` in the current model — `on_account_limit` after T19's change
-set), so:
+It is a **default, not a constraint**. The **New customer** form reads
+`GET /api/settings/customers/` every time it opens, so it picks up the latest
+saved store value:
 
-- the value is copied into the new customer at create time and never re-read
-  afterwards — changing the Settings value does not touch existing customers;
-- the user may override it for that customer before saving;
+1. While the request is in flight the limit field is disabled and a hint reads
+   **"Loading the store default…"**; wait for it to finish.
+2. The field then shows the store amount. In the example below, the store
+   default is 1250.5.
+3. Type a different amount if this customer needs one. The amount you leave in
+   the field when you select **Create customer** is the one saved on that
+   customer.
+
+![New customer form with the store default pre-filled in the limit field](images/new-customer-prefilled-limit.png)
+
+![The same form after the limit is overridden to 900 for this customer](images/new-customer-limit-override.png)
+
+The default is copied into the customer at create time and is never re-read:
+
+- changing the Settings value does not touch existing customers;
+- **Edit** opens a customer with their own saved limit, not the store default;
 - credit enforcement at invoicing still reads each customer's own limit,
   unchanged by this setting.
+
+**Unset, zero, and load failures.** A fresh install starts at **0**, and a
+missing or corrupt setting row is also read as 0 — `0` is a valid value meaning
+"no credit allowed", not an error. If the form's `GET` fails, the field starts
+from 0 with the hint **"Could not load the store default; starting from 0."**
+and the form still saves; type a limit if you want one. If the Settings tab's
+`GET` fails, the tab hides its form and offers **Try again** so an unknown saved
+value cannot be overwritten.
 
 ## Troubleshooting
 
@@ -89,7 +104,10 @@ set), so:
 | "Enter an amount with at most 2 decimal places." | More than two fraction digits; trailing zeros do not count. | Enter `1250.50` or `1250.5`, not `1250.555`. |
 | "Failed to load customer settings. The default of 0 is used until they load." plus **Try again** | The initial `GET` failed — commonly because the backend route is not deployed yet (`/api/settings/customers/` is behind the same session auth as the rest of the API). The form is hidden so an unknown saved value cannot be overwritten. | Select **Try again**. If it keeps failing, check that the API service serves `GET /api/settings/customers/`. |
 | Save shows an error instead of "Customer settings saved." | Validation blocked the request, you lack manager/admin authority, or the `PATCH` failed. | Correct the value or ask a manager/admin to save it. |
-| New customers still start from the old limit | The New Customer form reads the default when it opens. | Reopen **New customer**; check `GET /api/settings/customers/`. |
+| New customer limit field is disabled with "Loading the store default…" | The form is still reading the store setting on open. | Wait a moment; the field enables when the read finishes. You can type a value as soon as it is enabled. |
+| New customer limit is 0 with "Could not load the store default; starting from 0." | The form could not read `GET /api/settings/customers/`. The default is advisory, so the form stays usable. | Type the customer's limit if it should not be 0, then create the customer. If this keeps happening, check that the API serves `GET /api/settings/customers/`. |
+| A customer's Edit form shows a different limit from Settings | Edit mode opens the customer's saved limit; the store default is only for new customers. | Nothing to fix. Change the customer's own limit here if needed. |
+| New customers still start from the old limit | The form reads the default when it opens, not when the Settings page saves. | Reopen **New customer**; check `GET /api/settings/customers/`. |
 
 ## Developer reference
 
@@ -136,8 +154,9 @@ assignment.
 - `frontend/tests/settings-customers.spec.ts` — the tab end-to-end against a
   mocked endpoint (load, save, validation, cancel, load failure, save failure,
   unsaved-changes guard).
-- Backend, once merged: `backend/business/services.py` (key
-  `default_on_account_limit`, `Decimal('0')` default, bounds,
-  `get_`/`set_default_on_account_limit`), `backend/business/views.py`
-  (`customer_settings_view`), `backend/business/settings_urls.py`, and a data
-  migration seeding the row — mirroring `default_target_margin_percent`.
+- Backend: `backend/business/services.py` (key `default_on_account_limit`,
+  `Decimal('0')` fallback, bounds, `get_`/`set_default_on_account_limit`),
+  `backend/business/views.py` (`customer_settings_view`),
+  `backend/business/settings_urls.py`, and migration `business.0005` seeding the
+  row — mirroring `default_target_margin_percent`. The customer's own limit is
+  the `credit_limit` field on the `Customer` model.
