@@ -402,6 +402,18 @@ describe('non-stock pricing form', () => {
     expect(screen.queryByRole('textbox', { name: /service fee/i })).toBeNull()
   })
 
+  it('formats a valid amount to 2dp when leaving the field', async () => {
+    routeApi(baseHandlers())
+    await openNonStockCreate()
+
+    await userEvent.clear(costField())
+    await userEvent.type(costField(), '5')
+    await userEvent.tab()
+
+    expect((costField() as HTMLInputElement).value).toBe('5.00')
+    expect((priceField() as HTMLInputElement).value).toBe('0.00')
+  })
+
   it('treats the default blank-cost / $0.00-price state as valid', async () => {
     routeApi(baseHandlers())
     await openNonStockCreate()

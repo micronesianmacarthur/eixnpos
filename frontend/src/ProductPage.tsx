@@ -292,6 +292,22 @@ export default function ProductPage() {
   const costError = form.non_stock && !costParse.ok ? costParse.error : '';
   const priceError = form.non_stock && !priceParse.ok ? priceParse.error : '';
 
+  /**
+   * Show a valid amount as 2dp currency once the operator leaves the field, so
+   * the input matches what is submitted. Invalid text is left untouched so the
+   * inline error keeps pointing at it; blank stays blank (cost = not recorded,
+   * price = $0.00, as the hint explains).
+   */
+  const normalizeMoneyField = (field: 'cost' | 'price') => {
+    if (form[field].trim() === '') return;
+    const cents = toCents(form[field]);
+    if (cents === null) return;
+    const formatted = formatCents(cents);
+    if (formatted !== form[field]) {
+      handleChange(field, formatted);
+    }
+  };
+
   const openCategoryModal = () => {
     setCategoryName('');
     setCategoryError('');
@@ -535,6 +551,7 @@ export default function ProductPage() {
                   min="0"
                   value={form.cost}
                   onChange={(e) => handleChange('cost', e.target.value)}
+                  onBlur={() => normalizeMoneyField('cost')}
                   placeholder="0.00"
                   aria-invalid={costError ? true : undefined}
                   aria-describedby={
@@ -574,6 +591,7 @@ export default function ProductPage() {
                   min="0"
                   value={form.price}
                   onChange={(e) => handleChange('price', e.target.value)}
+                  onBlur={() => normalizeMoneyField('price')}
                   placeholder="0.00"
                   aria-invalid={priceError ? true : undefined}
                   aria-describedby={
