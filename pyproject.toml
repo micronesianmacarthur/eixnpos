@@ -44,3 +44,4 @@ select = ["E", "F", "I", "UP", "B", "DJ", "EXE", "RUF"]
 # Migrations are generated snapshots: `dependencies` and `operations` are class attributes by
 # Django's design, not shared mutable state.
 "src/eixnpos/**/migrations/*.py" = ["RUF012"]
+"tests/**/migrations/*.py" = ["RUF012"]
