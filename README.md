@@ -6,7 +6,7 @@ It replaces the shop's previous Django till. Nothing is carried over from it: th
 
 ## Status
 
-**Specification stage.** The document set is written — `base.md`, ten feature PRDs, ten implementation specs, twenty-five ADRs, a glossary and a daily log — and no application code exists yet. `src/` holds a placeholder module; there is no `manage.py` and no SPA. Nothing here runs.
+**Specification stage.** The document set is written — `base.md`, ten feature PRDs, eleven implementation specs (the ten features plus the shared kernel), thirty-one ADRs, a glossary and a daily log — and no application code exists yet. `src/` holds a placeholder module; there is no `manage.py` and no SPA. Nothing here runs.
 
 The distribution, the Python package and the Django project are all `eixnpos`, and the repository name matches.
 

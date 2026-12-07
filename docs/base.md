@@ -159,7 +159,7 @@ Feature PRDs live in `prd/`, one per feature area. Implementation specs live in 
 
 Implementation specs — [`spec/README.md`](spec/README.md) holds the conventions they share (layout, money, time, auth, errors, audit, testing, build order):
 
-- [Users](spec/users.md) · [App Settings](spec/app-settings.md) · [Suppliers](spec/suppliers.md) · [Inventory](spec/inventory.md) · [Inventory Adjustments](spec/inventory-adjustments.md) · [Customers](spec/customers.md) · [Sales](spec/sales.md) · [Sales Manager](spec/sales-manager.md) · [Close Register](spec/close.md) · [Dashboard](spec/dashboard.md)
+- [Core](spec/core.md) · [Users](spec/users.md) · [App Settings](spec/app-settings.md) · [Suppliers](spec/suppliers.md) · [Inventory](spec/inventory.md) · [Inventory Adjustments](spec/inventory-adjustments.md) · [Customers](spec/customers.md) · [Sales](spec/sales.md) · [Sales Manager](spec/sales-manager.md) · [Close Register](spec/close.md) · [Dashboard](spec/dashboard.md)
 
 Vocabulary shared across PRDs is in [glossary.md](glossary.md); decisions with
 lasting architectural weight are recorded in [adr/](adr/).
