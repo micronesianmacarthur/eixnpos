@@ -7,14 +7,27 @@ from rest_framework.views import exception_handler as drf_exception_handler
 
 
 class BusinessRule(APIException):
-    """A 422 business-rule failure: stable snake_case code plus a human message."""
+    """A business-rule failure: stable snake_case code plus a human message.
+
+    Defaults to 422 — the "business rule" status in docs/spec/README.md §6. A PRD that
+    names a different status — a 409 state conflict, a 429 lockout — passes
+    ``status_code`` explicitly, so every refusal still renders the one envelope.
+    """
 
     status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    def __init__(self, code: str, message: str, fields: dict | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        fields: dict | None = None,
+        status_code: int | None = None,
+    ):
         self.code = code
         self.message = message
         self.fields = fields
+        if status_code is not None:
+            self.status_code = status_code
         super().__init__(detail=message)
 
 
