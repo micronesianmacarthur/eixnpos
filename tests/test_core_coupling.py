@@ -30,9 +30,15 @@ def test_importing_every_core_module_imports_no_app_module():
             "import django",
             "django.setup()",
             "import importlib",
-            *[f"importlib.import_module({m!r})" for m in CORE_MODULES],
             "import json",
-            "leaks = sorted(m for m in sys.modules if m.startswith('eixnpos.apps.'))",
+            # django.setup() imports every installed app; only modules added *by importing
+            # core* are a leak. Feature apps legitimately load with the app registry.
+            "baseline = set(sys.modules)",
+            *[f"importlib.import_module({m!r})" for m in CORE_MODULES],
+            "leaks = sorted(",
+            "    m for m in sys.modules",
+            "    if m.startswith('eixnpos.apps.') and m not in baseline",
+            ")",
             "print(json.dumps(leaks))",
         ]
     )

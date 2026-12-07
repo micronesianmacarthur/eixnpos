@@ -42,6 +42,7 @@ select = ["E", "F", "I", "UP", "B", "DJ", "EXE", "RUF"]
 "src/eixnpos/settings/dev.py" = ["F403", "F405"]
 "src/eixnpos/settings/prod.py" = ["F403", "F405"]
 # Migrations are generated snapshots: `dependencies` and `operations` are class attributes by
-# Django's design, not shared mutable state.
-"src/eixnpos/**/migrations/*.py" = ["RUF012"]
-"tests/**/migrations/*.py" = ["RUF012"]
+# Django's design, not shared mutable state, and generated `help_text` lines run past the style
+# width without being splittable without hand-editing the snapshot.
+"src/eixnpos/**/migrations/*.py" = ["RUF012", "E501"]
+"tests/**/migrations/*.py" = ["RUF012", "E501"]
