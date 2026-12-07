@@ -42,6 +42,7 @@ A card that fails any rule is **not dispatched**. The checker reads the board da
 
 - **Spec exists → create to `todo`.** `hermes kanban create` with the pointer block; no triage, no LLM decomposition. Break the work into one card per spec section (`§3`, `§4`, …) yourself, using the spec's own headings. This is how the Core work order was built: six cards, one per section, with `--parent` links only where one section genuinely waits on another.
 - **No spec, work genuinely unknown → `--triage`.** That starts a specifier; expect it to write a spec and propose children. Everything it produces must then pass the checker before dispatch.
+- **A decomposer's children inherit nothing.** The block lives in the parent body only; children arrive as prose with an assignee and start running. After any decomposition, edit each child to prepend the block with its own `read-first: §n`, link the section that must land first as a parent of the rest, and run the checker until it exits 0.
 - **Never triage an app that has a PRD and a spec.** It is already specified; triage only asks an agent to invent the layer that exists.
 
 The `decomposition:` line stays in the body as documentation of intent — `leaf` for a card that stands alone, one sentence otherwise — but the checker no longer enforces it, because it cannot tell a decomposition edge from a dependency edge.
