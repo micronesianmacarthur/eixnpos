@@ -41,3 +41,6 @@ select = ["E", "F", "I", "UP", "B", "DJ", "EXE", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 "src/eixnpos/settings/dev.py" = ["F403", "F405"]
 "src/eixnpos/settings/prod.py" = ["F403", "F405"]
+# Migrations are generated snapshots: `dependencies` and `operations` are class attributes by
+# Django's design, not shared mutable state.
+"src/eixnpos/**/migrations/*.py" = ["RUF012"]
