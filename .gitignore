@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# --- eixnpos -----------------------------------------------------------------
+node_modules/
+staticfiles/
+.tmp/
+# database dumps never belong in the tree
+*.sql

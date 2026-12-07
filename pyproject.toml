@@ -1,0 +1,29 @@
+[project]
+name = "eixnpos"
+version = "0.1.0"
+description = "A web point-of-sale for a single micro-retail shop"
+readme = "README.md"
+authors = [
+    { name = "MacArthur James", email = "macarthur@mypuc.fm" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "django>=6.1.4",
+    "djangorestframework>=3.18.3",
+    "mysqlclient>=2.3.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "eixnpos.settings.dev"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "factory-boy>=3.3.3",
+    "pytest-django>=4.14.0",
+    "pytest-randomly>=5.1.0",
+]
