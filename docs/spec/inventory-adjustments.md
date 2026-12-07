@@ -179,4 +179,4 @@ Errors use the README envelope; codes are stable snake_case: `open_adjustment_ex
 ## 11. Known gaps outside this spec
 
 - `spec/inventory.md` lists no audit table for the app, while `README.md` §7 requires one per app and its own test table asserts product-master edits are audited. Unresolved in the doc set; this feature records attribution on its own rows and depends on none of it.
-- `spec/sales-manager.md` is still marked "Draft for review" and must be settled before the app it specifies is built.
+- `spec/sales-manager.md` is marked `Drafted` on the owner's instruction; nobody has read it end to end against its PRD, so it is the one spec whose status is a label rather than a review.

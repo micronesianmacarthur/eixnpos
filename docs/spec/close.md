@@ -87,5 +87,5 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 | K1 | Attempt stored as JSON on one row | the shape is per-denomination and changes with the set; a child table for a disposable draft is overkill |
 | K2 | Expected cash recomputed inside the commit transaction | a sale completing mid-count must not produce a stale difference |
 | K3 | PDF generated from the record, not from live queries | the report must not change after posting |
-| K4 | Partial unique index for a running backup | "one run at a time" enforced by the database, not a boolean in the service |
+| K4 | A generated-column unique index for a running backup | MySQL has no partial index; "one run at a time" is enforced by the database, not a boolean in the service |
 | K5 | Export verified by SHA-256 re-read | "copied" must mean the bytes arrived, not that a write call returned |

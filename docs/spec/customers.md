@@ -78,7 +78,7 @@ Customer list/detail (header, credit profile, activity, purchase history, owner 
 
 | # | Decision | Why |
 | --- | --- | --- |
-| C1 | Partial unique index for the owner flag | "at most one active owner" enforced by the database, not a service comment |
+| C1 | A generated-column unique index for the owner flag | MySQL has no partial index; "at most one active owner" is enforced by the database, not a service comment |
 | C2 | `PAY-` uses `core.sequences`, not the sales app | the counter is infrastructure; sharing it through a kernel removes a service cycle |
 | C3 | `release_credit` returns `(credited, remainder)` | the cash-vs-credit split is a sales decision; customers supplies the number |
 | C4 | Customer deletion is impossible | archiving is the only exit, and the balance rule makes it honest |

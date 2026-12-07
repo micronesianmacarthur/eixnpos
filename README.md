@@ -6,7 +6,7 @@ It replaces the shop's previous Django till. Nothing is carried over from it: th
 
 ## Status
 
-**Specification stage.** The document set is written — `base.md`, ten feature PRDs, eleven implementation specs (the ten features plus the shared kernel), thirty-one ADRs, a glossary and a daily log — and no application code exists yet. `src/` holds a placeholder module; there is no `manage.py` and no SPA. Nothing here runs.
+**Foundation stage.** The document set is written — `base.md`, ten feature PRDs, twelve implementation specs (ten features, the shared kernel and the SPA shell), thirty-one ADRs, a glossary and a daily log. The Django project is scaffolded (`manage.py`, split settings, `/healthz`, the error envelope) and runs against MySQL 8.4; no feature app exists yet and the SPA (`web/`) is not started.
 
 The distribution, the Python package and the Django project are all `eixnpos`, and the repository name matches.
 
@@ -17,18 +17,18 @@ The distribution, the Python package and the Django project are all `eixnpos`, a
 | Frontend | TypeScript, React 19 + MUI 9, Vite |
 | Backend | Python ≥ 3.14, `uv`, Django, Django REST Framework |
 | Database | MySQL |
-| Deployment | One Docker container; Django serves the built SPA and the API from one origin |
+| Deployment | One web container plus a MySQL container on the shop host; Django serves the built SPA and the API from one origin ([ADR 0026](docs/adr/0026-mysql-is-its-own-container.md)) |
 
 One shop, one currency (USD), Pacific/Pohnpei, no sales tax on this install. The till must work with the internet down, so nothing loads from another origin at runtime.
 
-## Planned layout
+## Layout
 
 ```
-manage.py                 Django entry point
-src/eixnpos/              project package: settings/, urls.py, wsgi.py, asgi.py
-src/eixnpos/apps/         one Django app per feature
-src/eixnpos/core/         shared kernel: money, sequences, events, audit base, auth helper
-web/                      React 19 + MUI 9 SPA, built into static/ at image build
+manage.py                 Django entry point (present)
+src/eixnpos/              settings/, urls.py, wsgi.py, asgi.py (present)
+src/eixnpos/apps/         one Django app per feature — empty, the first app is users
+src/eixnpos/core/         shared kernel: money, sequences, events, audit, auth (package exists, helpers pending)
+web/                      React 19 + MUI 9 SPA, built into static/ at image build — not created yet
 docs/                     PRDs, specs, ADRs, glossary
 ```
 
@@ -36,7 +36,7 @@ docs/                     PRDs, specs, ADRs, glossary
 
 - [`docs/base.md`](docs/base.md) — the index: scope, stack, conventions, feature list.
 - [`docs/prd/`](docs/prd/) — one product requirements document per feature area.
-- [`docs/spec/`](docs/spec/) — implementation specs, one per PRD; conventions in [`docs/spec/README.md`](docs/spec/README.md).
+- [`docs/spec/`](docs/spec/) — implementation specs, one per feature PRD plus the shared kernel and the SPA shell; conventions in [`docs/spec/README.md`](docs/spec/README.md).
 - [`docs/adr/`](docs/adr/) — decisions with lasting architectural weight.
 - [`docs/ops/`](docs/ops/) — deployment, restore and cutover runbooks.
 - [`docs/glossary.md`](docs/glossary.md) — the shared vocabulary.

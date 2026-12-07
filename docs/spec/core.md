@@ -12,6 +12,7 @@
 | `eixnpos/core/events.py` | the `session_posted` signal | `core.events.session_posted` |
 | `eixnpos/core/audit.py` | `AuditBase` abstract model, `record(...)` helper | `AuditBase` ([`README.md`](README.md) §7) |
 | `eixnpos/core/auth.py` | `require_role(user, *roles)` | `core.auth` ([`README.md`](README.md) §5) |
+| `eixnpos/core/errors.py` | `BusinessRule` (422) and the single `exception_handler` | `REST_FRAMEWORK` ([`README.md`](README.md) §6) |
 
 Everything in `eixnpos.core.*`; no app imports another app to reach any of it.
 

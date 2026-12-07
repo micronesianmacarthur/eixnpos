@@ -7,7 +7,7 @@
 
 ## Context
 
-[`../base.md`](../base.md) says the v1 install is "one Docker container serving the SPA, the API and the admin from one origin", and that "the database is MySQL inside the same host". [`0014`](0014-single-origin-deployment.md) fixed the origin question — one web server, Django serving everything — and deliberately rejected a sidecar nginx.
+[`../base.md`](../base.md) said, when this was decided, that the v1 install is "one Docker container serving the SPA, the API and the admin from one origin", and that "the database is MySQL inside the same host". [`0014`](0014-single-origin-deployment.md) fixed the origin question — one web server, Django serving everything — and deliberately rejected a sidecar nginx.
 
 The database was never placed. Three shapes were live: a second container on the same host, both processes inside the one app container, or MySQL installed on the host with apt.
 

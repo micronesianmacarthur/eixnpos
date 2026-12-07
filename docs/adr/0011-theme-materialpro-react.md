@@ -13,7 +13,7 @@ template, **MaterialPro React Admin Free** (`wrappixel/materialpro-react-lite`),
 the React theme ecosystem is much larger and a one-person shop benefits from that more than from
 Material being first-party.
 
-No application code exists yet, so reversing the framework costs two documents and nothing else.
+No application code existed when this was decided, so reversing the framework costs two documents and nothing else.
 This ADR supersedes ADR 0010; the offline requirement it established is carried forward unchanged.
 
 The new template's `index.html` requests exactly one external resource (Poppins from Google Fonts),

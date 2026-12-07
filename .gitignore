@@ -227,3 +227,5 @@ staticfiles/
 .tmp/
 # database dumps never belong in the tree
 *.sql
+# kanban worktrees that land inside the repo
+.worktrees/

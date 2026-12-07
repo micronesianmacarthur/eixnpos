@@ -17,7 +17,7 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 | `/change-password` | forced or self-service change | signed in | users §3.6 |
 | `/dashboard` | landing view | signed in | [`../prd/dashboard.md`](../prd/dashboard.md) |
 | `/sale` | the till | signed in + session | [`../prd/sales.md`](../prd/sales.md) |
-| `/sales`, `/sales/:number` | sales manager list and detail | signed in | [`../prd/sales-manager.md`](../prd/sales-manager.md) |
+| `/sales-manager` | sales and returns list, detail as a drawer | signed in | [`../prd/sales-manager.md`](../prd/sales-manager.md) |
 | `/inventory`, `/inventory/products/:id` | catalogue | signed in | [`../prd/inventory.md`](../prd/inventory.md) |
 | `/inventory/receive`, `/repack`, `/opening-stock` | stock flows | manager/admin | inventory |
 | `/inventory/adjustments`, `/:id`, `/report` | counts, documents, variance | see [`inventory-adjustments.md`](../prd/inventory-adjustments.md) | that PRD |
