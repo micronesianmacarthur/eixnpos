@@ -48,8 +48,12 @@ Requires Python ≥ 3.14 and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv sync
-uv build --wheel        # builds the package; nothing runs yet
+cp .env.example .env    # then edit the two values marked change-me
+uv run python manage.py migrate
+uv run python manage.py runserver
 ```
+
+Local development needs MySQL 8.4; the connection values and the Django secret live in a gitignored `.env`. The SPA (`web/`) does not exist yet.
 
 Working agreements for agents and humans — separation of concerns, root hygiene, and how a completed task merges into `main` — are in [`AGENTS.md`](AGENTS.md).
 
