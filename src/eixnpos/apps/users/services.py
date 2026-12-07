@@ -167,6 +167,66 @@ def _create_user(
     return user
 
 
+def update_user(
+    actor: User,
+    user: User,
+    *,
+    version: int,
+    username: str | None = None,
+    display_name: str | None = None,
+    email: str | None = None,
+    phone: str | None = None,
+    reason: str | None = None,
+) -> User:
+    """Edit an account's identity fields, refusing a stale form (PRD §1.3, §9).
+
+    Only display name, email and phone are editable here; the username is immutable and a role
+    change has its own service because it needs a reason, the authority matrix and the
+    last-active-admin lock (`set_role`). `username` is accepted solely so a submitted one can
+    be refused with a field error rather than silently ignored.
+
+    `version` is the optimistic-locking token the form loaded: the row is locked and the token
+    compared before anything is written, so two operators editing the same account cannot both
+    save — the second gets `409 version_conflict` and reloads (PRD §9). One audit row is
+    written per field that actually changed; a save that changes nothing is a no-op and does
+    not bump the version.
+    """
+    require_role(actor)
+    reason = validation.clean_reason(reason, required=False)
+
+    with transaction.atomic():
+        target = _locked(user)
+        validation.assert_can_manage_account(actor, target)
+        validation.assert_active(target)
+        if target.version != version:
+            raise errors.version_conflict()
+        validation.assert_username_unmodified(target, username)
+
+        changes: dict[str, tuple[object, object]] = {}
+        if display_name is not None:
+            new_display_name = validation.clean_display_name(display_name)
+            if new_display_name != target.display_name:
+                changes["display_name"] = (target.display_name, new_display_name)
+                target.display_name = new_display_name
+        if email is not None:
+            new_email = validation.clean_email(email)
+            if new_email != target.email:
+                changes["email"] = (target.email, new_email)
+                target.email = new_email
+        if phone is not None:
+            new_phone = validation.clean_phone(phone)
+            if new_phone != target.phone:
+                changes["phone"] = (target.phone, new_phone)
+                target.phone = new_phone
+
+        if not changes:
+            return target
+        target.version += 1
+        target.save(update_fields=[*changes, "version"])
+        record_master_change(actor, target, UserAction.UPDATED, changes, reason=reason)
+    return target
+
+
 def set_role(actor: User, user: User, role: str, *, reason: str | None = None) -> User:
     """Change an account's role, flipping the derived Django flags in the same transaction.
 

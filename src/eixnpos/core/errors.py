@@ -1,5 +1,6 @@
 """The single API error envelope (docs/spec/README.md §6)."""
 
+from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -46,6 +47,12 @@ def exception_handler(exc, context):
         message = "The request is invalid."
     elif isinstance(exc, BusinessRule):
         code, message, fields = exc.code, exc.message, exc.fields
+    elif isinstance(exc, Http404):
+        # DRF turns a missing object into a 404 response but hands this handler the original
+        # `Http404`, which has neither `code` nor `detail`; without this branch the envelope
+        # would say `{"code": "error", "message": "Error"}` and the client could not branch on
+        # "the record is gone" (README §6).
+        code, message = "not_found", "Not found."
     elif isinstance(exc, PermissionDenied):
         code, message = "permission_denied", "You are not allowed to do that."
     else:
