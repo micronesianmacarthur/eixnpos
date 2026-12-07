@@ -261,9 +261,7 @@ def change_own_password(user: User, current: str, new: str) -> User:
         target = _locked(user)
         if not check_password(current or "", target.password):
             raise ValidationError({"current": ["The current password is incorrect."]})
-        validation.clean_password(
-            new, username=target.username, previous=current, field="new"
-        )
+        validation.clean_password(new, username=target.username, previous=current, field="new")
         target.password = make_password(new)
         target.must_change_password = False
         target.version += 1
@@ -279,14 +277,10 @@ def change_own_pin(user: User, current_password: str, new_pin: str) -> User:
     with transaction.atomic():
         target = _locked(user)
         if not check_password(current_password or "", target.password):
-            raise ValidationError(
-                {"current_password": ["The current password is incorrect."]}
-            )
+            raise ValidationError({"current_password": ["The current password is incorrect."]})
         validation.clean_pin(new_pin)
         if check_password(new_pin, target.pin_hash):
-            raise ValidationError(
-                {"new_pin": ["The new PIN must differ from the current PIN."]}
-            )
+            raise ValidationError({"new_pin": ["The new PIN must differ from the current PIN."]})
         fingerprint = pin_fingerprint(new_pin)
         try:
             validation.assert_pin_available(fingerprint, exclude_pk=target.pk)
@@ -346,9 +340,9 @@ def authenticate(
         return user, AUTH_OK
 
     User.objects.filter(pk=user.pk).update(failed_attempts=F("failed_attempts") + 1)
-    locked = User.objects.filter(
-        pk=user.pk, failed_attempts__gte=MAX_FAILED_ATTEMPTS
-    ).update(failed_attempts=0, locked_until=now + LOCKOUT_DURATION)
+    locked = User.objects.filter(pk=user.pk, failed_attempts__gte=MAX_FAILED_ATTEMPTS).update(
+        failed_attempts=0, locked_until=now + LOCKOUT_DURATION
+    )
     user.refresh_from_db(fields=["failed_attempts", "locked_until"])
     if locked:
         record_auth_event(user, UserAction.LOCKOUT_STARTED, client_ip=client_ip)
@@ -380,18 +374,14 @@ def _lock_target_and_admins(user: User) -> tuple[User, list[User]]:
     transaction the same lock order, so two concurrent demotions cannot deadlock each other.
     """
     rows = list(
-        User.objects.select_for_update()
-        .filter(Q(pk=user.pk) | Q(role=Role.ADMIN))
-        .order_by("pk")
+        User.objects.select_for_update().filter(Q(pk=user.pk) | Q(role=Role.ADMIN)).order_by("pk")
     )
     target = next(row for row in rows if row.pk == user.pk)
     admins = [row for row in rows if row.role == Role.ADMIN and row.is_active]
     return target, admins
 
 
-def _refuse_last_admin(
-    target: User, admins: list[User], *, new_role: str | None = None
-) -> None:
+def _refuse_last_admin(target: User, admins: list[User], *, new_role: str | None = None) -> None:
     """Refuse when the change would leave no active admin (PRD §2.5).
 
     The set was locked by `_lock_target_and_admins`, so counting it here is safe; `new_role`
