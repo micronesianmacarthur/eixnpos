@@ -1,0 +1,120 @@
+# Inventory — Implementation Spec
+
+- **Implements:** [`../prd/inventory.md`](../prd/inventory.md)
+- **Conventions:** [`README.md`](README.md) · **Depends on:** `suppliers`, `app_settings` · **Used by:** `sales`, `customers`, `dashboard`
+
+## 1. Models
+
+| Model | Key columns |
+| --- | --- |
+| `Category` | `name` unique, `is_archived` |
+| `Product` | `sku` unique (see §2), `name`, `kind` (`STOCKED`/`NON_STOCK`), `is_pass_through`, `category` FK, `supplier` FK (nullable, `PROTECT`), `tax_category` FK, `cost_price` DECIMAL(12,2) null, `retail_price` DECIMAL(12,2) null, `min_stock_level` DECIMAL(10,3) null, `on_hand_qty` DECIMAL(10,3) (denormalised), `is_active`, `version` |
+| `FifoLayer` | `product`, `qty_received`, `qty_remaining`, `unit_cost` DECIMAL(12,2), `received_at`, `source_type`, `source_id` |
+| `StockMovement` | `product`, `qty_delta` DECIMAL(10,3), `source_type`, `source_id`, `unit_cost`, `on_hand_after`, `operator`, `at`, `note` |
+| `ReceivingRecord` | `supplier`, `supplier_ref` varchar, `operator`, `at`, `owner_contribution_amount` (null) |
+| `ReceivingLine` | `record`, `product`, `qty`, `unit_cost`, `retail_price`, `update_master` |
+| `RepackMapping` | `parent`, `child`, `ratio` DECIMAL(10,3), unique `(parent, child)` |
+| `OwnerContribution` | `record`, `amount`, `remaining`, `at` |
+| `SettlementApplication` | `contribution`, `amount`, `operator`, `at`, unique per (contribution, at) |
+| `InventoryAuditEntry` | extends `AuditBase`: `actor`, `at`, `action`, `field`, `old_value`, `new_value`, `reason`, subject FK; append-only, read-only in the admin |
+
+Mutable: `Product` (audited), `Category`, `RepackMapping` (archive only). Immutable: everything else.
+
+## 2. SKU generation (PRD leaves the padding rule to this spec)
+
+```
+sku(product_id, category_name):
+  first      = category_name[0]                          # 'B'
+  consonants = [c for c in category_name[1:] if c not in 'AEIOU']   # 'VR'
+  two        = ''.join(consonants[:2]).ljust(2, 'X')     # 'VR' | 'LX' | 'XX'
+  return f"{first}{two}-{product_id:04d}".lower()        # 'bvr-0042'
+```
+
+Deterministic, no uniqueness retry: the 4-digit id is unique, so collisions are impossible while ids stay < 10 000. Past 9 999 the field widens rather than truncating (`f"{id:04d}"` produces 5 digits naturally) — a test pins that behaviour.
+
+## 3. FIFO consumption and restore
+
+`consume_fifo(product_id, qty, source) -> list[(layer_id, qty, unit_cost)]`
+
+1. `SELECT … FROM fifo_layer WHERE product_id=? AND qty_remaining>0 ORDER BY received_at, id FOR UPDATE`;
+2. take from the oldest until `qty` is met;
+3. if the sum is short → raise `insufficient_stock` naming the product and the shortfall, before any write;
+4. decrement `qty_remaining`, write one `StockMovement` per layer consumed, decrement `on_hand_qty`.
+
+`restore_stock(product_id, qty, unit_cost, source)` creates **a new layer** at the supplied cost (ADR 0004/§3.2 of the PRD), writes a movement, increments `on_hand_qty`. It never re-increments an old layer — that layer may already have been consumed downstream.
+
+Negative stock is prevented by (3) plus a `CHECK (on_hand_qty >= 0)` on `Product` as a belt-and-braces guard.
+
+## 4. Receiving
+
+`post_receiving(actor, header, lines)` — one transaction:
+
+1. supplier must be active (`suppliers.services.assert_active`);
+2. per line: resolve product by id or create it (new-product line), validate qty > 0, cost ≥ 0, retail ≥ 0;
+3. insert record + lines; create a FIFO layer per line; movement `RECEIVE`; increment `on_hand_qty`;
+4. if `update_master` → write `cost_price`, `retail_price`, `supplier`, `min_stock_level` on the product **inside the same transaction**;
+5. owner-funded header → create `OwnerContribution` with `remaining = amount`;
+6. `Idempotency-Key` `inventory.receive`.
+
+Retail prefill: `retail = cost × (1 + default_margin/100)` rounded half-up, only as a **prefill** in the UI payload; the stored value is whatever the operator saved.
+
+## 5. Repack
+
+`execute_repack(actor, mapping_id, qty_parent)` — one transaction: consume parent FIFO (`REPACK_CONSUME`), compute `child_qty = qty_parent × ratio`, total cost = Σ consumed cost, `child_unit_cost = round_half_up(total / child_qty)`, create a child layer at that cost and a `REPACK_CREATE` movement. The rounding remainder is written into the movement's `note` (`remainder 0.0013`) rather than dropped (PRD §3.3). Reverse repack is the mirror image. Cycle prevention: a child may have exactly one parent, checked at mapping creation under a lock on the child row.
+
+## 6. Opening stock
+
+`manage.py import_opening_stock --csv path` — create-only: `name,category,cost,qty,price,min_stock`; unknown categories are an error, not an auto-create; product rows are created with `opening_stock` source layers and movements; the whole file is one transaction (all-or-nothing).
+
+## 7. API
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET/POST` | `/api/products` · `/api/products/{id}` | list with search/filters (category, supplier, kind, status, low-stock); create/edit with optimistic locking |
+| `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
+| `GET/POST` | `/api/categories` | archive only |
+| `GET/POST` | `/api/receivings` | list + post (the receive screen) |
+| `GET` | `/api/receivings/{id}` | detail (supplier, lines, operator, at) |
+| `GET/POST` | `/api/repacks/mappings` | define mapping (validator: single parent, no cycle) |
+| `POST` | `/api/repacks/execute` | `{mapping_id, qty}` |
+| `GET` | `/api/products/low-stock` | the authoritative list the dashboard counts |
+| `GET` | `/api/products/{id}/movements` | ledger, paginated |
+| `POST` | `/api/contributions/{id}/settle` | manager/admin only; reduces the owner's credit through `customers.services.apply_settlement_credit(amount)`, taking the inventory row lock first (README rule 6) |
+
+## 8. Frontend
+
+**Receive** (`/inventory/receive`, three stacked cards, per PRD §2.6): `ReceiveHeader` (supplier combobox + quick-create, reference number, owner contribution toggle), `ProductSearch` (debounced server search, ≤ 15 hits, click or Enter appends), `LineTable` (per-line product combobox or new-product mode, qty/cost/retail/min, Update master, remove), footer total and submit. Rows live in local state keyed by a client id; the server treats those ids as untrusted and never renders Django form widgets for line fields. A failed post returns the submitted rows with field errors so the form rehydrates rather than resets.
+
+**Repack** (`/inventory/repack`, two columns, per PRD §4.7): `DirectionSwitch`, `MappingPicker` (read-only when it exists, inline create when it does not, manager/admin only), `QuantityInput`, `RepackPreview` (layers consumed and created, resulting unit cost — no editable cost), `Confirm`. The preview is a server response, not a client calculation: the same code path that will execute produces the numbers the operator approves.
+
+Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
+
+Responsive: cards stack below 1024 px without clipping controls; the till target is 1366 × 768 and nothing in either screen may need horizontal scrolling at 1024 px.
+
+## 9. Tests
+
+| Invariant | Test |
+| --- | --- |
+| SKU | `BEVERAGES #42 → bvr-0042`, `OIL → olx-…`, one-letter category → `bxx-…`, id 10 000 widens |
+| FIFO order | two layers at different costs are consumed oldest-first, split across a line |
+| Insufficient stock | sale larger than on-hand is rejected before any row is written |
+| Negative stock | direct `on_hand_qty` decrement below zero fails the check constraint |
+| Restore | void creates a new layer at the captured cost; old layers are untouched |
+| Receiving atomicity | a failing line leaves no record, no layer, no movement |
+| Update master | ticked line rewrites the product; unticked leaves it; both audited |
+| Repack | cost remainder recorded, child cost rounds half-up, mapping cycle rejected |
+| Concurrency | two concurrent receivings of the same product both commit with correct on-hand |
+| Archived product | still resolves on old records; excluded from pickers |
+| Coupling | `import inventory.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+| Receive layout | three cards; per-line product search capped at 15; rows and field errors preserved on a failed post |
+| Repack preview | server-computed; cost read-only; switching direction swaps which side is consumed |
+
+## 10. Decisions where the PRD is silent
+
+| # | Decision | Why |
+| --- | --- | --- |
+| I1 | SKU padding rule = pad with `X` | the PRD asks for determinism; `X` cannot collide with a real consonant |
+| I2 | `on_hand_qty` denormalised + check constraint | read speed at the till; correctness enforced at the DB, not in a comment |
+| I3 | Restore creates a layer, never re-increments one | the original layer may be consumed downstream |
+| I4 | Opening-stock import is all-or-nothing | a half-imported catalogue is worse than a failed one |
+| I5 | `supplier` FK is `PROTECT` | suppliers are archived, never deleted |

@@ -1,0 +1,91 @@
+# Deployment — v1
+
+How the shop's install is built, configured and started. Decisions behind it: [ADR 0026](../adr/0026-mysql-is-its-own-container.md) (two containers), [ADR 0027](../adr/0027-plain-http-on-shop-lan.md) (plain HTTP on the LAN), [ADR 0028](../adr/0028-one-env-file-holds-the-secrets.md) (one `.env`), [ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md) (manual upgrades), [ADR 0014](../adr/0014-single-origin-deployment.md) (one origin).
+
+## 1. What runs
+
+One shop host, two containers started together by one compose file:
+
+| Service | Image | Serves |
+| --- | --- | --- |
+| `app` | this repository, pinned tag | Django, the built SPA at `/`, the API at `/api/`, the admin at `/admin/` |
+| `db` | MySQL 8.4 LTS, pinned tag | the database, on a named volume, **no host port** |
+
+No second web server, no reverse proxy, no CDN. Phones and tablets are read clients on the same LAN ([`../base.md`](../base.md) "Deployment profile").
+
+## 2. Host requirements
+
+- **Any machine that runs Docker** — Windows 10/11 or macOS with Docker Desktop, or Linux with Docker Engine and the Compose plugin. The shop's workstation or a small always-on machine on the shop LAN.
+- **The host OS does not enter the application.** The images are Linux images and Docker supplies their runtime, so the app behaves identically on every host. No host path is baked into the image, the database and export directories are mounted volumes, and every command in these runbooks works in `cmd`, PowerShell and a POSIX shell alike.
+- A fixed IP, or a DHCP reservation — every client's bookmark points at `http://<host>:8080`, and an IP that moves is a support call.
+- Two volumes of disk: the MySQL data path, and the backup export directory.
+- WPA2 Wi-Fi with no guest or open SSID on the same segment ([ADR 0027](../adr/0027-plain-http-on-shop-lan.md)).
+- Outbound internet is needed **only** to pull images. At runtime nothing external is contacted.
+
+## 3. Files on the host
+
+```
+<deployment-dir>/compose.yaml    # services, volume paths, image tags, no secrets
+<deployment-dir>/.env            # readable by the shop's login account only (ADR 0028)
+<deployment-dir>/data/mysql/     # the database volume's host path
+<deployment-dir>/export/         # backup export directory (the app writes dumps here)
+```
+
+`<deployment-dir>` is any directory the shop's login account owns — `/srv/eixnpos` on Linux or macOS, `C:\eixnpos` on Windows. Inside the containers these are always POSIX paths (the export directory appears as `/export`, per [`../prd/app-settings.md`](../prd/app-settings.md) §6.3); the app never sees a Windows path, and nothing in the image depends on the host's layout.
+
+`.env` carries `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=0`, `DJANGO_ALLOWED_HOSTS=<host-ip>,localhost`. The app refuses to start without the secret key or the database password; the image carries no default for either.
+
+## 4. Network
+
+- The app publishes **host port 8080**; staff open `http://<host>:8080`.
+- MySQL publishes **no host port** and is reachable only from `app` over the compose network.
+- HTTP only. The cookie is `HttpOnly`, `SameSite=Lax`, **not** `Secure`; if TLS ever arrives, those two settings move together (cookie flag and origin) and [ADR 0027](../adr/0027-plain-http-on-shop-lan.md) is superseded.
+- The app is never port-forwarded, tunnelled or given a public name.
+
+## 5. Image build
+
+One multi-stage build, reproducible from a clean checkout:
+
+1. `web/`: `npm ci` and `vite build` — the SPA is compiled in the image build, never at runtime.
+2. Python stage: dependencies from `uv.lock`, then `collectstatic`.
+3. The image is tagged with a version, and **the compose file pins that tag** — that pin is what makes rollback possible ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md)).
+
+Build-time guards that belong to the build, not to review:
+
+- a check that no built HTML, CSS or JS contains an `http(s)://` reference, so a reintroduced CDN fails the build;
+- the CSP from [`../base.md`](../base.md) "Theme" served on every HTML response.
+
+## 6. First start
+
+```sh
+cd <deployment-dir>
+docker compose up -d          # starts db, waits for it, then app
+docker compose exec app python manage.py migrate
+docker compose exec app python manage.py bootstrap-admin   # interactive, first admin only
+```
+
+Then open `http://<host>:8080`, sign in, and complete the first-run Business Info card.
+
+## 7. Migrations
+
+**Migrations never run automatically** on container start. A restart must not change the schema, and a new tag must not apply migrations before its dump exists. They run as an explicit step of a deploy ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md)) or of the first start above.
+
+## 8. Health, logs and the nightly dump
+
+- `GET /healthz` returns `200 {"status":"ok","db":true}` when the database answers and `503` when it does not. It is registered **before** the SPA fallback, so it never returns `index.html` ([ADR 0014](../adr/0014-single-origin-deployment.md) §5).
+- The compose healthcheck calls it; `docker compose ps` therefore says whether the till is usable.
+- Both containers log to stdout; the compose file caps the json-file driver (`max-size`, `max-file`) so a log cannot fill the disk. To look: `docker compose logs --since 2h app`.
+- No log ships anywhere in v1. The export directory and the dashboard's backup card are the only outbound records.
+- **The nightly dump is a scheduler entry on the host** — cron on Linux or macOS, Task Scheduler on Windows — calling the app's backup management command ([`../spec/close.md`](../spec/close.md) §6), not something the app schedules for itself. The entry lives beside the compose file, so a rebuilt host recreates it; the app records the run and verifies the hash, and the 30-day rule in [ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md) applies to what that job writes.
+
+## 9. MySQL
+
+Pinned to MySQL 8.4 LTS, `utf8mb4` with `utf8mb4_0900_ai_ci` — the collation [`../spec/users.md`](../spec/users.md) assumes for case-insensitive usernames. Timestamps are stored UTC (`USE_TZ`); the shop timezone lives in App Settings and is applied in queries and in the browser, never by the database's own zone.
+
+## 10. Offline, verified
+
+The till must work with the internet down ([`../base.md`](../base.md) "Theme"). Verified twice, as the base doc requires: load the production build with networking disabled and confirm every screen renders, and keep the build-time `http(s)://` check above green. Blocking the shop's uplink is a valid test and a good one.
+
+## 11. What v1 does not do
+
+No TLS, no remote access, no automatic updates, no second host, no log aggregation, no backup-retention UI. Retention is a documented host policy ([ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md)); the app records runs and verifies the file's hash, nothing more.

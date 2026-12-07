@@ -1,0 +1,84 @@
+# Customers — Implementation Spec
+
+- **Implements:** [`../prd/customers.md`](../prd/customers.md)
+- **Conventions:** [`README.md`](README.md) · **Depends on:** `app_settings` · **Used by:** `sales`, `inventory` (owner settlement), `close`
+
+## 1. Models
+
+**`Customer`**
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `name` | varchar(150), not null | uppercased |
+| `email`, `phone` | varchar, null | |
+| `address` | varchar(500), null | |
+| `credit_enabled` | bool | default off |
+| `credit_limit` | DECIMAL(12,2) | 0 when disabled; `> 0` when enabled |
+| `credit_balance` | DECIMAL(12,2) | `0 <= balance <= limit`, enforced by `CHECK` |
+| `initial_balance_set_at` | datetime, null | initial balance only at creation |
+| `is_owner` | bool | at most one active owner |
+| `is_active`, `version` | | archive flag + optimistic locking |
+
+Constraints: `CHECK (credit_balance >= 0 AND credit_balance <= credit_limit)`, `CHECK (NOT credit_enabled OR credit_limit > 0)`, and a unique index over a generated column `owner_marker = IF(is_owner = 1 AND is_active = 1, 1, NULL)` — MySQL has no partial index.
+
+**`CustomerPayment`**: `number` (per-store `PAY-` sequence from `core.sequences`), `customer`, `amount`, `method`, `note`, `operator`, `at`, `balance_after`. Immutable.
+
+**`CustomerAuditEntry`** extends `AuditBase`.
+
+## 2. Services
+
+| Function | Invariants |
+| --- | --- |
+| `create(actor, data)` | credit enabled ⇒ limit > 0; initial balance ≤ limit, only at creation; audit |
+| `update(actor, customer, data, reason)` | limit changes require a reason; limit ≥ current balance; optimistic lock |
+| `archive(actor, id, reason)` | **refused while `credit_balance != 0`** with the PRD's message; the owner cannot be archived while flagged |
+| `set_owner(actor, id)` | clears the previous owner in the same transaction, then sets the new one |
+| `charge_account(customer_id, amount, sale)` | `select_for_update`; rejects when `available < amount`; increments balance; writes an account-activity row referencing the sale |
+| `release_credit(customer_id, amount, reversal)` | reverses **up to the outstanding balance**; returns `(credited, remainder_to_cash)`; never drives the balance negative |
+| `record_payment(actor, customer_id, amount, method, note)` | `0 < amount <= balance`; decrements; allocates the next `PAY-` number inside the transaction; `Idempotency-Key` `customers.payment` |
+
+`release_credit` is the only function Sales calls during a void or return; it returns both numbers so the caller can allocate the remainder to cash (PRD §9.4/§10.4).
+
+## 3. Numbering
+
+Format: `PAY-` + 6-digit zero-padded integer, allocated by `core.sequences.next_number('payment')` inside the payment transaction. Customers does **not** import `sales` for a number any more — the counter lives in the shared kernel, which is what breaks the old sales ↔ customers cycle.
+
+## 4. API
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET/POST` | `/api/customers` | 25/page; search name; filters status/owner/credit |
+| `GET/PATCH` | `/api/customers/{id}` | detail; optimistic locking |
+| `POST` | `/api/customers/{id}/archive` · `/restore` · `/owner` | reason where the PRD requires |
+| `GET/POST` | `/api/customers/{id}/payments` | list + record a payment |
+| `GET` | `/api/customers/{id}/activity` | chronological ledger with running balance |
+| `GET` | `/api/customers/{id}/purchases` | completed sales, paginated (delegates to `sales.services`) |
+| `GET` | `/api/customers/search?q=` | the till's F2 modal: name only, ~20 results, credit hint |
+
+## 5. Frontend
+
+Customer list/detail (header, credit profile, activity, purchase history, owner panel), the search modal used by the till, and the pay-on-account form with its `PAY-` receipt view.
+
+## 6. Tests
+
+| Invariant | Test |
+| --- | --- |
+| Balance floor/ceiling | charge over available credit → 422; check constraint blocks a direct negative write |
+| Archive with balance | blocked with the exact message; allowed at zero |
+| Single owner | setting a second owner clears the first inside one transaction |
+| Payment | `PAY-000001`; amount > balance and ≤ 0 rejected; balance after is exact |
+| Credit release | balance 30, reversal 50 → credited 30, remainder 20 to cash |
+| Initial balance | accepted only at creation; a later PATCH cannot set it |
+| Concurrency | two payments on one customer serialise; two charges cannot both pass the limit |
+| Authority | cashier can record a payment and read everything, cannot edit/archive/set owner |
+| Owner panel | contributions and settlements render; settlement is manager/admin only |
+| Coupling | `import customers.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+
+## 7. Decisions where the PRD is silent
+
+| # | Decision | Why |
+| --- | --- | --- |
+| C1 | Partial unique index for the owner flag | "at most one active owner" enforced by the database, not a service comment |
+| C2 | `PAY-` uses `core.sequences`, not the sales app | the counter is infrastructure; sharing it through a kernel removes a service cycle |
+| C3 | `release_credit` returns `(credited, remainder)` | the cash-vs-credit split is a sales decision; customers supplies the number |
+| C4 | Customer deletion is impossible | archiving is the only exit, and the balance rule makes it honest |
