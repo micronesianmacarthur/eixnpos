@@ -20,8 +20,8 @@
 `expected_cash(session_id)` — composed from two owner functions, never from tables:
 
 ```python
-flow     = sales.services.reporting.cash_flow_in_session(session_id)   # {"tendered": D, "refunded": D}
-payments = customers.services.cash_payments_in_session(session_id)     # Decimal
+flow = sales.services.reporting.cash_flow_in_session(session_id)  # {"tendered": D, "refunded": D}
+payments = customers.services.cash_payments_in_session(session_id)  # Decimal
 expected = session.opening_float + flow["tendered"] - flow["refunded"] + payments
 ```
 

@@ -1,0 +1,108 @@
+# Frontend — Implementation Spec
+
+- **Implements:** the SPA every feature PRD assumes. No single PRD owns it; this document owns the shell, the client and the shared conventions, and each feature spec owns its screens.
+- **Conventions:** [`README.md`](README.md) · **ADRs:** [0010](../adr/0010-theme-and-offline.md), [0011](../adr/0011-theme-materialpro-react.md), [0014](../adr/0014-single-origin-deployment.md), [0027](../adr/0027-plain-http-on-shop-lan.md)
+
+## 1. Stack and build
+
+React 19 + TypeScript, MUI 9, Vite, Router 7, ApexCharts 5, `react-mui-sidebar` ([ADR 0011](../adr/0011-theme-materialpro-react.md)). `web/` builds to `dist/`, which the image build collects into `staticfiles` — the SPA is never built at runtime ([`../ops/deployment.md`](../ops/deployment.md) §5).
+
+Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self-hosted with `@font-face`, icons only from bundled `@tabler/icons-react` / `@mui/icons-material`, `@iconify/react` absent, no CDN, no analytics, no Google Fonts. `npm` with a committed `package-lock.json`; the build fails if the output references an external URL.
+
+## 2. Routes
+
+| Path | Screen | Guard | Owner |
+| --- | --- | --- | --- |
+| `/login` | sign-in | none | [`../prd/users.md`](../prd/users.md) §3.1 |
+| `/change-password` | forced or self-service change | signed in | users §3.6 |
+| `/dashboard` | landing view | signed in | [`../prd/dashboard.md`](../prd/dashboard.md) |
+| `/sale` | the till | signed in + session | [`../prd/sales.md`](../prd/sales.md) |
+| `/sales`, `/sales/:number` | sales manager list and detail | signed in | [`../prd/sales-manager.md`](../prd/sales-manager.md) |
+| `/inventory`, `/inventory/products/:id` | catalogue | signed in | [`../prd/inventory.md`](../prd/inventory.md) |
+| `/inventory/receive`, `/repack`, `/opening-stock` | stock flows | manager/admin | inventory |
+| `/inventory/adjustments`, `/:id`, `/report` | counts, documents, variance | see [`inventory-adjustments.md`](../prd/inventory-adjustments.md) | that PRD |
+| `/suppliers`, `/customers`, `/customers/:id` | records | signed in (writes gated) | suppliers, customers |
+| `/users` | staff | manager/admin | users §5 |
+| `/settings` | App Settings tabs | manager/admin | [`../prd/app-settings.md`](../prd/app-settings.md) |
+| `/close` | three-step close | signed in | [`../prd/close.md`](../prd/close.md) |
+| `/receipt/:number` | on-screen receipt | signed in | sales §11 |
+| `/403`, `*` | forbidden, not found | — | [`../base.md`](../base.md) "Navigation" |
+
+Every area is addressable by URL; a deep link into an area the role cannot see renders `/403`, never a silent redirect. The menu is the flat list in [`../base.md`](../base.md) "Navigation" — no sub-menus, no new top-level items.
+
+## 3. Guards
+
+- **Auth**: no session → `/login?returnTo=<path>`; after sign-in the user lands on `/dashboard` whatever their role, unless `must_change_password` is set.
+- **Password**: `must_change_password` forces `/change-password` for every other route.
+- **Role**: the capability matrix in [`../prd/users.md`](../prd/users.md) is the authority. The gate hides the menu item *and* renders `/403` on a direct URL; it is an affordance, the server is the control.
+- **Session expiry**: any `401` from the API returns to `/login` with `returnTo`; unsaved state is not preserved, and the login screen says the session ended.
+- **Cart**: leaving `/sale` with a non-empty cart asks before navigating away ([`../base.md`](../base.md) "Navigation"); carts are not persisted (ADR 0006).
+
+## 4. API client
+
+One module, `web/src/api/client.ts`, used by every screen:
+
+- Base path `/api`, same origin, cookies included; the CSRF token is read from the `csrftoken` cookie and sent as `X-CSRFToken` on every unsafe method ([ADR 0014](../adr/0014-single-origin-deployment.md)).
+- `apiFetch<T>(path, { method, body, idempotencyKey })` returns parsed JSON or throws a typed `ApiError` carrying `code`, `message`, `fields` from the envelope in [`README.md`](README.md) §6.
+- **Idempotency keys** are generated with `crypto.randomUUID()` when the user's intent starts, kept while the request is retried, and never regenerated on retry. Scopes are the spec's strings (`sales.complete`, `inventory.adjustment`, `customers.payment`).
+- **Error mapping** is one table, not per-screen guesswork:
+
+| Status / code | UI |
+| --- | --- |
+| `401` | return to `/login?returnTo=` |
+| `403` | inline "You are not allowed to do that"; never a silent no-op |
+| `404` | the screen's empty state; `/403` only for a route the role cannot open |
+| `409` | inline conflict naming the state that changed, plus a refresh action |
+| `422` | field errors bound to their inputs; the rest of the form keeps its state |
+| network / `5xx` | offline banner with Retry; the form keeps its values |
+
+- Nothing but the client talks to `fetch`. A component that calls `fetch` directly is a defect.
+
+## 5. Money, quantity, time
+
+- Money crosses the API as a **string** (`"1234.50"`) and is parsed with **big.js**; it is never put into a JS `number` ([ADR 0013](../adr/0013-money-storage.md)).
+- **The client never computes a total that matters.** Sale total, pagination totals, expected cash, variance value and stock value all come from the server. A client-side subtotal may exist only as a display hint and is never submitted.
+- Formatting is one helper: currency code from App Settings, 2dp, `Intl.NumberFormat` on a fixed string.
+- Quantities are 3dp; trailing zeros are trimmed for display, never for submission.
+- Timestamps arrive as ISO-8601 with the **shop offset**; the client renders them as-is. It never calls `toLocaleString` with the browser's zone, and never re-derives "today" from the device clock ([`../base.md`](../base.md) "Time conventions").
+
+## 6. State
+
+- **TanStack Query v5** for server state: one query key per resource, `staleTime: 0` for anything the session or stock changes, refetch on window focus for the dashboard, mutations invalidate the keys they touch.
+- **No global store** in v1. The cart lives in the Sale screen's context; form state is local; settings are fetched per page load and cached by Query.
+- No drafts and no local persistence of business data (ADR 0006); the only thing stored on the device is the theme preference and the collapsed-menu state ([`../base.md`](../base.md) "Navigation").
+
+## 7. Conventions every screen follows
+
+- All text input is uppercased as typed, except username, password, email and website ([`../base.md`](../base.md) "Input conventions"); the note fields on adjustments and receiving follow the uppercase rule.
+- Money inputs are `type="text"` with `inputMode="decimal"`, validated as strings.
+- Dialogs are MUI `Dialog`s with a focus trap, `Esc` to close, and no dismiss while a destructive request is in flight.
+- Keyboard and mouse have parity: every action reachable by keyboard, shortcuts from `ShortcutBinding` where a PRD names one.
+- Colour is never the only signal; badges carry text.
+- Loading, empty and error states are designed per screen, not defaulted to a spinner.
+
+## 8. Offline
+
+- The app is served from the shop host, so "offline" means the internet is down, not the server ([ADR 0027](../adr/0027-plain-http-on-shop-lan.md)). **No service worker in v1**: there is nothing remote to cache.
+- A failed request raises the offline banner and retries; a request that never reached the server is safe to retry with the same idempotency key.
+- The build-time check that `dist/` contains no `http(s)://` reference, and the CSP served by Django, are the guards that keep this true ([`../ops/deployment.md`](../ops/deployment.md) §5, §10).
+
+## 9. Tests
+
+- **Vitest + Testing Library** for components and hooks; **MSW** mocks the API at the network boundary, so the client, the error mapping and the query layer are exercised together.
+- Assert the things that break: money formatting from strings, the error table in §4, the guard redirects, the cart-leave warning, uppercase input.
+- **Playwright** joins when the sale screen exists: one end-to-end path (sign in, ring a sale, void it) as the smoke test CI can run.
+- A screen's PRD acceptance criteria are the test list; this document adds the shell-level ones above.
+
+## 10. Decisions where no PRD speaks
+
+| # | Decision | Why |
+| --- | --- | --- |
+| F1 | big.js for money in the browser | exact decimal parsing without a 30 kB bignum library; all authoritative maths stays server-side |
+| F2 | TanStack Query for server state | the dashboard, lists and session bar all need refetch-on-focus and invalidation; hand-rolled caching is where stale figures come from |
+| F3 | No global store | the only shared client state is the cart; a store would invite business rules into the browser |
+| F4 | Idempotency keys are UUIDs generated per intent | stable across retries, unique across devices, no coordination |
+| F5 | No service worker | offline means no internet, not a cold server; a worker would cache stale stock figures |
+| F6 | MSW for tests | the client's error handling is the thing under test, so the network must be a seam |
+| F7 | A 401 discards unsaved state | preserving it would put a half-typed sale into the next session silently |
+| F8 | No numbers for money, anywhere | one rule removes the class of bug where 0.1 + 0.2 ≠ 0.3 |

@@ -23,6 +23,7 @@ How to work in this repository. The document set in `docs/` is the source of tru
 - **The frontend talks REST only** — no Django templates for app screens, no shared internal state, no business rules re-implemented in React.
 - **Cross-app edges are declared.** The coupling table in `docs/spec/README.md` §2.1 is the complete graph; adding an edge updates that table in the same change, and a two-way edge needs a named lock order.
 - Money is `Decimal`/`DECIMAL(12,2)`, quantities `DECIMAL(10,3)`, rounding half-up at money boundaries, never a float. Timestamps are stored UTC and bucketed server-side in the shop timezone. Both rules are in the conventions file; do not re-derive them per feature.
+- **The SPA follows [`docs/spec/frontend.md`](docs/spec/frontend.md)**: one API client, TanStack Query for server state, big.js for money strings, the error table in its §4, and no business maths in the browser.
 
 ## 3. The root stays clean
 
@@ -55,10 +56,13 @@ Requires Python ≥ 3.14 and `uv`; MySQL is the database. The SPA is React 19 + 
 
 ```sh
 uv sync                       # dependencies
+uv run ruff check . && uv run ruff format .    # lint and format (the only style gate)
 uv run pytest                 # the suite (pytest-django + factory_boy)
 uv run python manage.py makemigrations <app>   # one app at a time, never all at once
 uv run python manage.py migrate                # apply
 ```
+
+Local development needs MySQL 8.4; the connection and the Django secret live in a gitignored `.env` in the repo root, which `settings/base.py` loads when present. On the shop host the same variables come from compose ([`docs/ops/deployment.md`](docs/ops/deployment.md) §3).
 
 - **Every migration must run on an empty database** before the next app's work begins (`docs/spec/README.md` §9).
 - **Commit the migration with the change that needs it**, on the same branch. A model change without its migration is not a finished task.
@@ -68,7 +72,9 @@ uv run python manage.py migrate                # apply
 
 ## 5. Git, kanban and merging
 
-- Work comes from the kanban board `eixnpos-dev` (default workdir this repository). One card, one branch — `wt/<task-id>` when the board provides a worktree. Do not mix two cards on one branch.
+- Work comes from the kanban board `eixnpos-dev` (default workdir this repository). **One card per app** in the build order, split into sub-cards only when a card will not fit in a day.
+- **A big or vague card goes to triage.** `hermes kanban create --triage "<title>"` parks it for a specifier to flesh out and `hermes kanban decompose <id>` to split it; a small, already-specified card is created straight to `todo`. Do not hand-decompose a triage card in a branch.
+- One card, one branch — `wt/<task-id>` when the board provides a worktree. Do not mix two cards on one branch.
 - `main` receives merges only. Do not work on `main`, and do not rewrite it.
 - **A completed kanban task merges into `main`** with a merge commit, never a rebase or a squash:
 

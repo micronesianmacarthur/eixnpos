@@ -27,7 +27,7 @@ Everything in `eixnpos.core.*`; no app imports another app to reach any of it.
 `NumberSequence(name varchar(32) primary key, next_value int)`.
 
 ```python
-def next_number(name: str) -> int:      # inside the caller's transaction
+def next_number(name: str) -> int:  # inside the caller's transaction
     row = NumberSequence.objects.select_for_update().get(name=name)
     row.next_value += 1
     row.save(update_fields=["next_value"])

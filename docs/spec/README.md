@@ -125,6 +125,7 @@ Each app's migrations must run on an empty database before the next begins; `use
 | Spec | Status |
 | --- | --- |
 | [`core.md`](core.md) | drafted — shared kernel, no PRD |
+| [`frontend.md`](frontend.md) | drafted — the SPA shell, no PRD |
 | [`users.md`](users.md) | drafted |
 | [`app-settings.md`](app-settings.md) | drafted |
 | [`suppliers.md`](suppliers.md) | drafted |
