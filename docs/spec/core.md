@@ -37,6 +37,7 @@ def next_number(name: str) -> int:  # inside the caller's transaction
 
 - Names: `sale`, `return`, `payment`, `session`, `adjustment`. Adding one is a migration plus a row.
 - **Gapless per store except for rolled-back transactions**, which reuse nothing and leave no gap: the increment rolls back with the caller ([`sales.md`](sales.md) §2).
+- `next_number` refuses to run outside a transaction (`TransactionManagementError`): under autocommit MySQL releases the row lock at the end of the statement, so the read and the write could straddle another caller and hand out a number twice. Every caller already allocates inside its own `transaction.atomic()`.
 - Display pads are presentation only: `000123` for a sale, `RET-000123`, `PAY-000001`, `ADJ-000001`, `S-000012`. The stored value is an integer and widens past six digits rather than wrapping.
 
 ## 4. Events

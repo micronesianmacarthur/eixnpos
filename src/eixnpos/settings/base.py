@@ -23,6 +23,8 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    # The shared kernel owns NumberSequence and its migrations, but is not a feature app.
+    "eixnpos.core",
     # apps are added here as they are built, in the order of docs/spec/README.md §9.
     # AUTH_USER_MODEL is set with the users app — a now-or-never decision (ADR 0001).
 ]
