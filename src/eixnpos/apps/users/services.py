@@ -328,11 +328,7 @@ def authenticate(
     now = timezone.now()
     if user.locked_until and user.locked_until > now:
         return user, AUTH_LOCKED
-    if user.locked_until:
-        # The lock ran out; clearing is an audited event (PRD §3.3).
-        User.objects.filter(pk=user.pk).update(locked_until=None, failed_attempts=0)
-        user.refresh_from_db(fields=["locked_until", "failed_attempts"])
-        record_auth_event(user, UserAction.LOCKOUT_CLEARED, client_ip=client_ip)
+    _clear_expired_lock(user, client_ip=client_ip)
 
     if not user.is_active:
         record_auth_event(user, UserAction.SIGN_IN_FAILED, client_ip=client_ip)
@@ -350,16 +346,68 @@ def authenticate(
         record_auth_event(user, UserAction.SIGN_IN, client_ip=client_ip)
         return user, AUTH_OK
 
-    User.objects.filter(pk=user.pk).update(failed_attempts=F("failed_attempts") + 1)
-    locked = User.objects.filter(pk=user.pk, failed_attempts__gte=MAX_FAILED_ATTEMPTS).update(
-        failed_attempts=0, locked_until=now + LOCKOUT_DURATION
-    )
-    user.refresh_from_db(fields=["failed_attempts", "locked_until"])
-    if locked:
-        record_auth_event(user, UserAction.LOCKOUT_STARTED, client_ip=client_ip)
+    if _register_credential_failure(user, client_ip=client_ip):
         return user, AUTH_LOCKED
     record_auth_event(user, UserAction.SIGN_IN_FAILED, client_ip=client_ip)
     return user, AUTH_INVALID
+
+
+def verify_approver(actor: User, username: str, pin: str, *, client_ip: str | None = None) -> User:
+    """Re-authenticate a supervisor for one override and return the approver (PRD §4.2-§4.6).
+
+    The modal collects the approver's username and PIN, never a password, so the approval takes
+    seconds at the counter; an admin PIN is accepted here and nowhere else (ADR 0003). The
+    approver must be an active manager or admin and a different account from the actor —
+    `validation.assert_approver_eligible` owns that rule and its messages. A wrong PIN counts
+    on the *approver's* counter, the same `failed_attempts` a sign-in increments, and the same
+    ten-minute lock follows; the operator who asked for approval is never locked or charged.
+
+    Success clears the counter and audits `approval_granted` with the approver as the actor and
+    the operator as the subject, so the operator's trail names who authorised the action. Every
+    refusal is audited as `approval_rejected` where the approver resolved; an unknown username
+    has no account to attach a row to, exactly like a failed sign-in.
+
+    Nothing here creates, touches or destroys a session — the operator stays signed in and the
+    approver never becomes one. The immutable `Approval` row itself (§4.4) is the sales app's
+    table (spec README §2), so it is written by the caller inside its own transaction; this
+    function is the eligibility and re-authentication half of the contract.
+    """
+    username = (username or "").strip()
+    if not username or not pin:
+        raise errors.approver_credentials()
+
+    approver = User.objects.filter(username__iexact=username).first()
+    if approver is None:
+        raise errors.approver_credentials()
+
+    if approver.locked_until and approver.locked_until > timezone.now():
+        raise errors.locked(approver.locked_until)
+    _clear_expired_lock(approver, client_ip=client_ip)
+
+    try:
+        validation.assert_approver_eligible(actor, approver)
+    except BusinessRule as refusal:
+        record_auth_event(actor, UserAction.APPROVAL_REJECTED, actor=approver, client_ip=client_ip)
+        raise refusal from None
+
+    if check_password(pin, approver.pin_hash):
+        with transaction.atomic():
+            User.objects.filter(pk=approver.pk).update(failed_attempts=0, locked_until=None)
+            record_auth_event(
+                actor, UserAction.APPROVAL_GRANTED, actor=approver, client_ip=client_ip
+            )
+        approver.refresh_from_db(fields=["failed_attempts", "locked_until"])
+        return approver
+
+    with transaction.atomic():
+        locked = _register_credential_failure(approver, client_ip=client_ip)
+        if not locked:
+            record_auth_event(
+                actor, UserAction.APPROVAL_REJECTED, actor=approver, client_ip=client_ip
+            )
+    if locked:
+        raise errors.locked(approver.locked_until)
+    raise errors.approver_credentials()
 
 
 # ---------------------------------------------------------------------------------- helpers
@@ -370,6 +418,39 @@ def pin_fingerprint(pin: str) -> str:
     return hmac.new(
         settings.SECRET_KEY.encode("utf-8"), pin.encode("utf-8"), hashlib.sha256
     ).hexdigest()
+
+
+def _clear_expired_lock(user: User, *, client_ip: str | None) -> None:
+    """Clear a lock whose window has passed; the clear is an audited event (PRD §3.3).
+
+    Runs before a credential is checked, so a sign-in and an approval re-authentication release
+    the same lock at the same moment and leave the same trail. A live lock is left alone; the
+    caller refuses with `429`.
+    """
+    if user.locked_until is None or user.locked_until > timezone.now():
+        return
+    User.objects.filter(pk=user.pk).update(locked_until=None, failed_attempts=0)
+    user.refresh_from_db(fields=["locked_until", "failed_attempts"])
+    record_auth_event(user, UserAction.LOCKOUT_CLEARED, client_ip=client_ip)
+
+
+def _register_credential_failure(user: User, *, client_ip: str | None) -> bool:
+    """Count one failed credential and lock at the threshold; `True` when this attempt locked.
+
+    One counter per account counts password failures and PIN failures alike, at sign-in and in
+    the approval modal (PRD §3.3, §4.6); `F()` keeps parallel attempts from losing an increment.
+    The lock start is audited here rather than by the caller because it belongs to the account
+    that was locked, not to whoever was checking the credential.
+    """
+    now = timezone.now()
+    User.objects.filter(pk=user.pk).update(failed_attempts=F("failed_attempts") + 1)
+    locked = User.objects.filter(pk=user.pk, failed_attempts__gte=MAX_FAILED_ATTEMPTS).update(
+        failed_attempts=0, locked_until=now + LOCKOUT_DURATION
+    )
+    user.refresh_from_db(fields=["failed_attempts", "locked_until"])
+    if locked:
+        record_auth_event(user, UserAction.LOCKOUT_STARTED, client_ip=client_ip)
+    return bool(locked)
 
 
 def _locked(user: User) -> User:

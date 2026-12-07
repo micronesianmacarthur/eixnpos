@@ -46,6 +46,7 @@ def render(exc):
         (errors.approver_is_actor, status.HTTP_403_FORBIDDEN, errors.APPROVER_INELIGIBLE),
         (errors.approver_archived, status.HTTP_403_FORBIDDEN, errors.APPROVER_INELIGIBLE),
         (errors.approver_role, status.HTTP_403_FORBIDDEN, errors.APPROVER_INELIGIBLE),
+        (errors.approver_credentials, status.HTTP_403_FORBIDDEN, errors.APPROVER_INELIGIBLE),
         (errors.invalid_credentials, status.HTTP_401_UNAUTHORIZED, errors.INVALID_CREDENTIALS),
     ],
 )
