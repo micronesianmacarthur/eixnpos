@@ -67,29 +67,11 @@ def check(db_path: Path) -> tuple[list[tuple[str, str, str]], int]:
         if "read-first" in block and "§" not in block["read-first"]:
             problems.append((tid, "sections", "read-first names no § section"))
 
-        for pid in parents.get(tid, ()):
-            parent_block = parse_block(tasks[pid]["body"])
-            for key in ("app", "spec"):
-                mine, theirs = block.get(key), parent_block.get(key)
-                if mine and theirs and mine != theirs:
-                    problems.append(
-                        (tid, "inheritance", f"{key} '{mine}' != parent {pid} '{theirs}'")
-                    )
-
         for match in GREENFIELD_RE.finditer(body):
             if (REPO / match.group(1)).exists():
                 problems.append(
                     (tid, "greenfield", f"asks to write {match.group(1)}, which already exists")
                 )
-
-        if tid in children and "decomposition" not in block:
-            problems.append((tid, "shape", "has children but no 'decomposition:' line"))
-        if (
-            tid not in parents
-            and tid not in children
-            and block.get("decomposition", "").lower() != "leaf"
-        ):
-            problems.append((tid, "shape", "standalone card must say 'decomposition: leaf'"))
 
     return problems, checked
 

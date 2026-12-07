@@ -32,23 +32,19 @@ existing: PRD and spec are final — implement against them; do not create or re
 | Pointers present | a card body lacks `app`, `prd`, `spec` or `read-first` |
 | Pointers resolve | a `spec` or `prd` path does not exist (relative to the repo root) |
 | Sections named | `read-first` contains no `§` reference |
-| Inheritance | a child's `app` or `spec` differs from its parent's |
 | No greenfield rewrite | the body says "write `<path>`" or "file exists at `<path>`" and that path already exists |
-| Shape | a root card (no parent) has no children |
+
+The checker deliberately does **not** validate the task tree: a parent link on this board means a dependency as often as it means a decomposition, and the link table carries no kind. It validates that every card names its inputs; the tree is a person's job.
 
 A card that fails any rule is **not dispatched**. The checker reads the board database read-only and never writes.
 
 ## 3. Triage, or straight to todo
 
-- **Spec exists → create to `todo`.** `hermes kanban create` with the pointer block; no triage, no LLM decomposition. Break the work into one card per spec section (`§3`, `§4`, …) yourself, using the spec's own headings.
+- **Spec exists → create to `todo`.** `hermes kanban create` with the pointer block; no triage, no LLM decomposition. Break the work into one card per spec section (`§3`, `§4`, …) yourself, using the spec's own headings. This is how the Core work order was built: six cards, one per section, with `--parent` links only where one section genuinely waits on another.
 - **No spec, work genuinely unknown → `--triage`.** That starts a specifier; expect it to write a spec and propose children. Everything it produces must then pass the checker before dispatch.
 - **Never triage an app that has a PRD and a spec.** It is already specified; triage only asks an agent to invent the layer that exists.
 
-The decomposition sentence that belongs in such a card, in the body, below the pointer block:
-
-```
-decomposition: one child per spec section; each child repeats this pointer block and names its section; do not create or rewrite documents
-```
+The `decomposition:` line stays in the body as documentation of intent — `leaf` for a card that stands alone, one sentence otherwise — but the checker no longer enforces it, because it cannot tell a decomposition edge from a dependency edge.
 
 ## 4. Running the checker
 
@@ -57,7 +53,7 @@ python3 scripts/check_kanban_cards.py --board eixnpos-dev          # human outpu
 python3 scripts/check_kanban_cards.py --board eixnpos-dev --json   # machine output
 ```
 
-Run it **before every `hermes kanban dispatch`**, before switching a board back to active, and after any decomposition. A board is only safe to dispatch when this exits 0.
+**Create the card without `--assignee`, run the checker, then `hermes kanban assign <id> <profile>`.** Dispatch fires the moment a card has an assignee — the active board does not gate it — so an assigned card is a started card. The only safe order is: create unassigned, check, assign.
 
 ## 5. A card, complete
 
