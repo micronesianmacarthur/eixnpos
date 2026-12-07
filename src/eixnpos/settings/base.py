@@ -3,7 +3,11 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
+# dev convenience; on the shop host these come from compose (ADR 0028)
+load_dotenv(BASE_DIR / ".env")
 
 DEBUG = False
 
@@ -67,15 +71,17 @@ DATABASES = {
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
-     "OPTIONS": {"min_length": 8}},
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 8},
+    },
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"          # every timestamp is stored UTC (base.md "Time conventions")
-USE_I18N = False           # English only in v1
+TIME_ZONE = "UTC"  # every timestamp is stored UTC (base.md "Time conventions")
+USE_I18N = False  # English only in v1
 USE_TZ = True
 
 STATIC_URL = "static/"
@@ -85,7 +91,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
-SESSION_COOKIE_SECURE = False   # no TLS on the shop LAN (ADR 0027); moves with the origin
+SESSION_COOKIE_SECURE = False  # no TLS on the shop LAN (ADR 0027); moves with the origin
 CSRF_COOKIE_SECURE = False
 X_FRAME_OPTIONS = "DENY"
 

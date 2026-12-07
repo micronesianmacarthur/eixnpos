@@ -38,7 +38,8 @@ def main(root: str) -> int:
 
     for doc, target in broken:
         print(f"broken: {doc} -> {target}")
-    print(f"{total} relative links checked in {len(list(base.rglob('*.md')))} files, {len(broken)} broken")
+    files = len(list(base.rglob("*.md")))
+    print(f"{total} relative links checked in {files} files, {len(broken)} broken")
     return 1 if broken else 0
 
 

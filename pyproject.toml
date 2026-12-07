@@ -11,6 +11,7 @@ dependencies = [
     "django>=6.1.4",
     "djangorestframework>=3.18.3",
     "mysqlclient>=2.3.2",
+    "python-dotenv>=1.2.4",
 ]
 
 [build-system]
@@ -26,4 +27,17 @@ dev = [
     "factory-boy>=3.3.3",
     "pytest-django>=4.14.0",
     "pytest-randomly>=5.1.0",
+    "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = [".venv", "staticfiles", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "DJ", "EXE", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/eixnpos/settings/dev.py" = ["F403", "F405"]
+"src/eixnpos/settings/prod.py" = ["F403", "F405"]
