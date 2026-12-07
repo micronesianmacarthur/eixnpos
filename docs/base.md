@@ -101,6 +101,7 @@ Three runbooks, each with the decisions behind it:
 - [Deployment](ops/deployment.md) — host, compose, `.env`, image build, ports, health, logs, upgrades ([ADR 0026](adr/0026-mysql-is-its-own-container.md), [0028](adr/0028-one-env-file-holds-the-secrets.md), [0029](adr/0029-upgrades-are-manual-dump-first.md)).
 - [Restore](ops/restore.md) — the quarterly drill and the in-place restore, with a drill log.
 - [Cutover](ops/cutover.md) — what is staged days before and what is measured in the go-live window ([ADR 0031](adr/0031-cutover-is-staged.md), [ADR 0015](adr/0015-fresh-ledger.md)).
+- [Board cards](ops/cards.md) — the pointer block every card carries, and the checker (`scripts/check_kanban_cards.py`) that must pass before dispatch.
 
 ## Time conventions
 

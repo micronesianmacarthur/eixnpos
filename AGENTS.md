@@ -73,7 +73,7 @@ Local development needs MySQL 8.4; the connection and the Django secret live in 
 ## 5. Git, kanban and merging
 
 - Work comes from the kanban board `eixnpos-dev` (default workdir this repository). **One card per app** in the build order, split into sub-cards only when a card will not fit in a day.
-- **A big or vague card goes to triage.** `hermes kanban create --triage "<title>"` parks it for a specifier to flesh out and `hermes kanban decompose <id>` to split it; a small, already-specified card is created straight to `todo`. Do not hand-decompose a triage card in a branch.
+- **Every card carries the pointer block from [`docs/ops/cards.md`](docs/ops/cards.md)** — `app:`, `prd:`, `spec:`, `read-first:` naming sections — and the board must pass `python3 scripts/check_kanban_cards.py --board eixnpos-dev` before anything is dispatched. A card is a work order: on this machine a triage card is decomposed and dispatched within a minute, so triage is only for work that has no spec yet, and a card for an app that already has a PRD and spec goes straight to `todo`.
 - One card, one branch — `wt/<task-id>` when the board provides a worktree. Do not mix two cards on one branch.
 - `main` receives merges only. Do not work on `main`, and do not rewrite it.
 - **A completed kanban task merges into `main`** with a merge commit, never a rebase or a squash:
