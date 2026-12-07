@@ -23,11 +23,12 @@ from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.sessions.models import Session
 from django.db import IntegrityError, transaction
-from django.db.models import F, Q
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
+from eixnpos.core import idempotency
 from eixnpos.core.auth import require_role
 from eixnpos.core.errors import BusinessRule
 
@@ -37,6 +38,11 @@ from .models import Role, User, UserAction
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_DURATION = timedelta(minutes=10)
+
+#: Idempotency scopes (spec/README §6). The create scope is named by users.md §2; the reset
+#: procedure's scope follows the same `<app>.<operation>` shape.
+CREATE_SCOPE = "users.create"
+RESET_CREDENTIALS_SCOPE = "users.reset_credentials"
 
 AUTH_OK = "ok"
 AUTH_INVALID = "invalid_credentials"
@@ -57,14 +63,72 @@ def create_user(
     role: str = Role.CASHIER,
     email: str = "",
     phone: str = "",
+    idempotency_key: str | None = None,
 ) -> User:
     """Create an active account; the creator's authority bounds the role (spec §2, PRD §1.2).
 
     The initial password is chosen by someone else, so the account starts with
     `must_change_password` set. The role is the only identity attribute the caller supplies;
     `is_staff`/`is_superuser` are derived from it in the same insert (ADR 0001).
+
+    A submission carrying an `Idempotency-Key` runs once (spec §2; spec/README §6): a retry
+    returns the account the first submission created, and the same key with a different body is
+    `409 idempotency_key_reused`. The claim commits with the insert, so a refused creation
+    leaves no key behind and the corrected retry works.
     """
     require_role(actor)
+    if idempotency_key is None:
+        return _create_user(
+            actor,
+            username=username,
+            display_name=display_name,
+            password=password,
+            pin=pin,
+            role=role,
+            email=email,
+            phone=phone,
+        )
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={
+            "username": username,
+            "display_name": display_name,
+            "email": email,
+            "phone": phone,
+            "role": role,
+            "password": password,
+            "pin": pin,
+        },
+    )
+    with idempotency.guard(CREATE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return claim.result(User)
+        user = _create_user(
+            actor,
+            username=username,
+            display_name=display_name,
+            password=password,
+            pin=pin,
+            role=role,
+            email=email,
+            phone=phone,
+        )
+        claim.complete(user)
+    return user
+
+
+def _create_user(
+    actor: User,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    pin: str,
+    role: str,
+    email: str,
+    phone: str,
+) -> User:
+    """The insert `create_user` guards; the field rules run here, inside the claim."""
     role = validation.clean_role(role)
     validation.assert_can_assign_role(actor, role)
     username = validation.clean_username(username)
@@ -196,6 +260,58 @@ def restore_user(actor: User, user: User, reason: str | None = None) -> User:
     return target
 
 
+def update_user(
+    actor: User,
+    user: User,
+    *,
+    version: int,
+    display_name: str | None = None,
+    email: str | None = None,
+    phone: str | None = None,
+    reason: str | None = None,
+) -> User:
+    """Edit identity fields with the optimistic-locking token the form loaded (PRD §1.3, §9).
+
+    Usernames and credentials are never editable here: a rename is forbidden (PRD §1.4) and
+    credentials move through the reset actions or My account. The target row is locked, so two
+    concurrent saves are serialised; the second sees the bumped `version` and is refused with
+    `409 version_conflict` instead of silently overwriting the first (PRD §9). Only named
+    fields are considered, and only changed ones are audited — one row per field (PRD §7).
+    """
+    require_role(actor)
+    reason = validation.clean_reason(reason, required=False)
+
+    with transaction.atomic():
+        target = _locked(user)
+        validation.assert_can_manage_account(actor, target)
+        validation.assert_active(target)
+        if target.version != version:
+            raise errors.version_conflict()
+
+        changes: dict[str, tuple[object, object]] = {}
+        if display_name is not None:
+            cleaned_name = validation.clean_display_name(display_name)
+            if cleaned_name != target.display_name:
+                changes["display_name"] = (target.display_name, cleaned_name)
+        if email is not None:
+            cleaned_email = validation.clean_email(email)
+            if cleaned_email != target.email:
+                changes["email"] = (target.email, cleaned_email)
+        if phone is not None:
+            cleaned_phone = validation.clean_phone(phone)
+            if cleaned_phone != target.phone:
+                changes["phone"] = (target.phone, cleaned_phone)
+        if not changes:
+            return target
+
+        for field, (_, new_value) in changes.items():
+            setattr(target, field, new_value)
+        target.version += 1
+        target.save(update_fields=[*changes, "version"])
+        record_master_change(actor, target, UserAction.UPDATED, changes, reason=reason or None)
+    return target
+
+
 def reset_credentials(
     actor: User,
     user: User,
@@ -203,13 +319,42 @@ def reset_credentials(
     value: str,
     *,
     reason: str | None = None,
+    idempotency_key: str | None = None,
 ) -> User:
     """Reset another account's password or PIN within the actor's authority (spec §2).
 
     A password reset sets `must_change_password`; a PIN reset does not. The value is never
     returned and never audited — the row records that a reset happened, not what it was.
+
+    A submission carrying an `Idempotency-Key` runs once (spec §2; spec/README §6): a retry
+    returns the target account without touching the credential again. The key is claimed and
+    released in the reset's own transaction, and the fingerprint is an HMAC, so the table never
+    holds a credential the body carried.
     """
     require_role(actor)
+    if idempotency_key is None:
+        return _reset_credentials(actor, user, kind, value, reason=reason)
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={"target": user.pk, "kind": kind, "value": value, "reason": reason},
+    )
+    with idempotency.guard(RESET_CREDENTIALS_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return claim.result(User)
+        target = _reset_credentials(actor, user, kind, value, reason=reason)
+        claim.complete(target)
+    return target
+
+
+def _reset_credentials(
+    actor: User,
+    user: User,
+    kind: str,
+    value: str,
+    *,
+    reason: str | None = None,
+) -> User:
+    """The reset `reset_credentials` guards; the authority and policy checks run here."""
     reason = validation.clean_reason(reason)
     if kind not in {"password", "pin"}:
         raise ValidationError({"kind": ["Kind must be 'password' or 'pin'."]})
@@ -328,7 +473,8 @@ def authenticate(
     now = timezone.now()
     if user.locked_until and user.locked_until > now:
         return user, AUTH_LOCKED
-    _clear_expired_lock(user, client_ip=client_ip)
+    if _clear_expired_lock(user, client_ip=client_ip):
+        return user, AUTH_LOCKED
 
     if not user.is_active:
         record_auth_event(user, UserAction.SIGN_IN_FAILED, client_ip=client_ip)
@@ -382,7 +528,8 @@ def verify_approver(actor: User, username: str, pin: str, *, client_ip: str | No
 
     if approver.locked_until and approver.locked_until > timezone.now():
         raise errors.locked(approver.locked_until)
-    _clear_expired_lock(approver, client_ip=client_ip)
+    if _clear_expired_lock(approver, client_ip=client_ip):
+        raise errors.locked(approver.locked_until)
 
     try:
         validation.assert_approver_eligible(actor, approver)
@@ -420,37 +567,57 @@ def pin_fingerprint(pin: str) -> str:
     ).hexdigest()
 
 
-def _clear_expired_lock(user: User, *, client_ip: str | None) -> None:
-    """Clear a lock whose window has passed; the clear is an audited event (PRD §3.3).
+def _clear_expired_lock(user: User, *, client_ip: str | None) -> bool:
+    """Clear a lock whose window has passed; `True` when a live lock remains.
 
-    Runs before a credential is checked, so a sign-in and an approval re-authentication release
-    the same lock at the same moment and leave the same trail. A live lock is left alone; the
-    caller refuses with `429`.
+    The clear is an audited event (PRD §3.3) and is conditional on the row still carrying the
+    expired instant: a lock a parallel attempt installed a moment ago must survive, which is
+    why this reads back after the update instead of trusting the instance it was handed.
     """
-    if user.locked_until is None or user.locked_until > timezone.now():
-        return
-    User.objects.filter(pk=user.pk).update(locked_until=None, failed_attempts=0)
+    if user.locked_until is None:
+        return False
+    now = timezone.now()
+    if user.locked_until > now:
+        return True
+    cleared = User.objects.filter(
+        pk=user.pk, locked_until__isnull=False, locked_until__lte=now
+    ).update(locked_until=None, failed_attempts=0)
     user.refresh_from_db(fields=["locked_until", "failed_attempts"])
-    record_auth_event(user, UserAction.LOCKOUT_CLEARED, client_ip=client_ip)
+    if cleared:
+        record_auth_event(user, UserAction.LOCKOUT_CLEARED, client_ip=client_ip)
+    return bool(user.locked_until and user.locked_until > now)
 
 
 def _register_credential_failure(user: User, *, client_ip: str | None) -> bool:
-    """Count one failed credential and lock at the threshold; `True` when this attempt locked.
+    """Count one failed credential and lock at the threshold; `True` when the account is locked.
 
     One counter per account counts password failures and PIN failures alike, at sign-in and in
-    the approval modal (PRD §3.3, §4.6); `F()` keeps parallel attempts from losing an increment.
+    the approval modal (PRD §3.3, §4.6). The row is locked for the read-increment-check, so
+    parallel failures cannot lose an increment, cannot pass the threshold without locking, and
+    cannot start a second lockout window after one has been installed (PRD §9). A racing
+    attempt that only discovers the lock here is refused without touching the counter, exactly
+    like one that saw `locked_until` before it arrived.
+
     The lock start is audited here rather than by the caller because it belongs to the account
     that was locked, not to whoever was checking the credential.
     """
     now = timezone.now()
-    User.objects.filter(pk=user.pk).update(failed_attempts=F("failed_attempts") + 1)
-    locked = User.objects.filter(pk=user.pk, failed_attempts__gte=MAX_FAILED_ATTEMPTS).update(
-        failed_attempts=0, locked_until=now + LOCKOUT_DURATION
-    )
+    with transaction.atomic():
+        row = _locked(user)
+        if row.locked_until and row.locked_until > now:
+            user.refresh_from_db(fields=["failed_attempts", "locked_until"])
+            return True
+        row.failed_attempts += 1
+        if row.failed_attempts >= MAX_FAILED_ATTEMPTS:
+            row.failed_attempts = 0
+            row.locked_until = now + LOCKOUT_DURATION
+            row.save(update_fields=["failed_attempts", "locked_until"])
+            user.refresh_from_db(fields=["failed_attempts", "locked_until"])
+            record_auth_event(row, UserAction.LOCKOUT_STARTED, client_ip=client_ip)
+            return True
+        row.save(update_fields=["failed_attempts"])
     user.refresh_from_db(fields=["failed_attempts", "locked_until"])
-    if locked:
-        record_auth_event(user, UserAction.LOCKOUT_STARTED, client_ip=client_ip)
-    return bool(locked)
+    return False
 
 
 def _locked(user: User) -> User:
