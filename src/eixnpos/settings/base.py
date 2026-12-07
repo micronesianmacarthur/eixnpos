@@ -39,6 +39,11 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # The session gates run after authentication (they read request.user) and before the views:
+    # no session is a 401/redirect, a 12-hour-old session ends, and the forced-change flag
+    # blocks every other route (users.md §3, PRD §3.6).
+    "eixnpos.apps.users.middleware.SessionPolicyMiddleware",
+    "eixnpos.apps.users.middleware.MustChangePasswordMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

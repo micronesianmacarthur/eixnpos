@@ -3,7 +3,7 @@
 from django.contrib import admin
 from django.db import Error, connection
 from django.http import JsonResponse
-from django.urls import path
+from django.urls import include, path
 
 
 def healthz(request):
@@ -18,4 +18,5 @@ def healthz(request):
 urlpatterns = [
     path("healthz", healthz, name="healthz"),
     path("admin/", admin.site.urls),
+    path("api/auth/", include("eixnpos.apps.users.auth_urls")),
 ]

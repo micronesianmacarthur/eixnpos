@@ -254,19 +254,30 @@ def reset_credentials(
 
 
 def change_own_password(user: User, current: str, new: str) -> User:
-    """Change the signed-in user's own password after proving the current one (PRD §3.7)."""
+    """Change the signed-in user's own password after proving the current one (PRD §3.7).
+
+    The trail distinguishes the two reasons the owner sets a password: a change made while the
+    forced-change flag is set is that forced change being completed (PRD §3.6), and a voluntary
+    one is a self-change (PRD §3.7). One event, one row, named for what actually happened.
+    """
     require_role(user)
 
     with transaction.atomic():
         target = _locked(user)
         if not check_password(current or "", target.password):
             raise ValidationError({"current": ["The current password is incorrect."]})
+        forced = target.must_change_password
         validation.clean_password(new, username=target.username, previous=current, field="new")
         target.password = make_password(new)
         target.must_change_password = False
         target.version += 1
         target.save(update_fields=["password", "must_change_password", "version"])
-        record_master_change(target, target, UserAction.SELF_PASSWORD_CHANGE)
+        action = (
+            UserAction.FORCED_PASSWORD_CHANGE_COMPLETED
+            if forced
+            else UserAction.SELF_PASSWORD_CHANGE
+        )
+        record_master_change(target, target, action)
     return target
 
 

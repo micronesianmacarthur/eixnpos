@@ -532,7 +532,18 @@ def test_change_own_password_requires_the_current_password_and_clears_the_flag()
     cashier.refresh_from_db()
     assert check_password("a new strong password", cashier.password)
     assert cashier.must_change_password is False
+    # The flag was set by someone else, so this is the forced change completing (PRD §3.6);
+    # a voluntary change is the self-change row, asserted below.
+    assert audit_rows(cashier, UserAction.FORCED_PASSWORD_CHANGE_COMPLETED).exists()
+
+
+def test_a_voluntary_password_change_is_recorded_as_a_self_change():
+    cashier = make_user("cashier")
+
+    services.change_own_password(cashier, PASSWORD, "a new strong password")
+
     assert audit_rows(cashier, UserAction.SELF_PASSWORD_CHANGE).exists()
+    assert not audit_rows(cashier, UserAction.FORCED_PASSWORD_CHANGE_COMPLETED).exists()
 
 
 @pytest.mark.parametrize(

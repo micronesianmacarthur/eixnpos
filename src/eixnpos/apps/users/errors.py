@@ -21,7 +21,6 @@ from datetime import datetime
 
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.exceptions import AuthenticationFailed
 
 from eixnpos.core.errors import BusinessRule
 
@@ -36,6 +35,12 @@ ARCHIVED_USER = "archived_user"
 VERSION_CONFLICT = "version_conflict"
 APPROVER_INELIGIBLE = "approver_ineligible"
 INVALID_CREDENTIALS = "invalid_credentials"
+NOT_AUTHENTICATED = "not_authenticated"
+SESSION_EXPIRED = "session_expired"
+
+#: PRD §3.4 names the two session endings; the messages keep its wording.
+SESSION_ENDED_MESSAGE = "Your session has ended. Sign in again."
+SESSION_ABSOLUTE_MESSAGE = "Your session reached its 12-hour limit. Sign in again."
 
 
 def pin_in_use() -> BusinessRule:
@@ -155,12 +160,37 @@ def approver_role() -> BusinessRule:
     )
 
 
-def invalid_credentials() -> AuthenticationFailed:
+def invalid_credentials() -> BusinessRule:
     """401: one generic sign-in failure, identical for every cause (PRD §3.1).
 
-    ``AuthenticationFailed`` is DRF's 401 exception; setting its ``code`` keeps the
-    envelope's code stable while the handler preserves the PRD's exact message.
+    Deliberately a plain ``BusinessRule`` rather than DRF's ``AuthenticationFailed``: DRF
+    downgrades an authentication exception to ``403`` when the view has no authenticator able
+    to send a ``WWW-Authenticate`` challenge, and session authentication sends none. The
+    sign-in endpoint must answer ``401`` (users.md §7), so the status is set here instead.
     """
-    error = AuthenticationFailed("Username or secret is incorrect.")
-    error.code = INVALID_CREDENTIALS
-    return error
+    return BusinessRule(
+        INVALID_CREDENTIALS,
+        "Username or secret is incorrect.",
+        status_code=status.HTTP_401_UNAUTHORIZED,
+    )
+
+
+def not_authenticated(
+    message: str = "Authentication credentials were not provided.",
+) -> BusinessRule:
+    """401: an API request arrived without a session (users.md §3, middleware step 1).
+
+    The code and message match DRF's own, so a request refused by the session middleware
+    is shaped exactly like one refused by a view's permission class.
+    """
+    return BusinessRule(NOT_AUTHENTICATED, message, status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+def session_expired(message: str = SESSION_ENDED_MESSAGE) -> BusinessRule:
+    """401: the session is over — its idle window ran out or a manager archived the account.
+
+    The absolute 12-hour cap passes its own message; every other ending shares one, because
+    once the session row is gone the cookie is the only evidence left and it cannot say which
+    window closed it (users.md §3, middleware step 2).
+    """
+    return BusinessRule(SESSION_EXPIRED, message, status_code=status.HTTP_401_UNAUTHORIZED)
