@@ -160,6 +160,21 @@ def approver_role() -> BusinessRule:
     )
 
 
+def approver_credentials() -> BusinessRule:
+    """403: the approval modal's username or PIN did not match (PRD §4.3, §4.6).
+
+    Deliberately not `401 invalid_credentials`: the operator is signed in and the modal
+    failure must be inline (frontend.md §4 returns to `/login` on any 401). One code covers
+    every refusal in the modal so the sale screen has a single branch; the message stays
+    generic and never says whether the account exists.
+    """
+    return BusinessRule(
+        APPROVER_INELIGIBLE,
+        "Username or PIN is incorrect.",
+        status_code=status.HTTP_403_FORBIDDEN,
+    )
+
+
 def invalid_credentials() -> BusinessRule:
     """401: one generic sign-in failure, identical for every cause (PRD §3.1).
 
