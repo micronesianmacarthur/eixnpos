@@ -48,7 +48,10 @@ def test_the_users_app_ships_the_auth_user_model_in_its_first_migration():
     users_migrations = sorted(
         name for app_label, name in loader.disk_migrations if app_label == "users"
     )
-    assert users_migrations == ["0001_initial"]
+    # Later cards add migrations after this one (0002 is the audit trail); the invariant is
+    # that the *first* users migration is the one that ships `AUTH_USER_MODEL`, not that it is
+    # the only one forever.
+    assert users_migrations[0] == "0001_initial"
 
     migration = importlib.import_module("eixnpos.apps.users.migrations.0001_initial").Migration
     assert migration.initial is True
