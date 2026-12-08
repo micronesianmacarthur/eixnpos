@@ -189,11 +189,18 @@ def client_ip(request) -> str | None:
 
 
 def _app_settings_get():
-    """`app_settings.services.get`, or None while that app has not been built yet."""
+    """`app_settings.services.get`, or None while that app has no service layer yet.
+
+    Two absences mean the same thing and both must fall back rather than fail: the whole app is
+    missing (`ModuleNotFoundError`), or the app package exists but its `services` module has not
+    been written yet (`ImportError: cannot import name 'services'`) — the state between the
+    settings schema and the settings services. A missing module anywhere else is a real defect
+    and still raises.
+    """
     try:
         from eixnpos.apps.app_settings import services as app_settings_services
-    except ModuleNotFoundError as exc:
-        if exc.name is not None and exc.name.startswith("eixnpos.apps.app_settings"):
+    except ImportError as exc:
+        if exc.name in ("eixnpos.apps.app_settings", "eixnpos.apps.app_settings.services"):
             return None
         raise
     return app_settings_services.get
