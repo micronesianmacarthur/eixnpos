@@ -224,6 +224,7 @@ __marimo__/
 # --- eixnpos -----------------------------------------------------------------
 node_modules/
 staticfiles/
+media/
 .tmp/
 # database dumps never belong in the tree
 *.sql

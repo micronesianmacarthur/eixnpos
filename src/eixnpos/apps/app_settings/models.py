@@ -17,8 +17,9 @@ Nothing here imports another app's models. The actor columns name `settings.AUTH
 which is a reference, not an import (spec/README §1).
 """
 
+from collections.abc import Mapping
 from decimal import Decimal
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from django.conf import settings
 from django.db import models
@@ -312,3 +313,54 @@ class AppSettingsAuditEntry(AuditBase):
         choices=Tab.choices,
         help_text="The App Settings tab the change was made on.",
     )
+
+    @classmethod
+    def record(  # type: ignore[override]
+        cls,
+        actor,
+        action: str,
+        subject: models.Model,
+        changes: Mapping[str, tuple[Any, Any]] | None = None,
+        reason: str | None = None,
+        *,
+        tab: str = "",
+    ) -> list[AppSettingsAuditEntry]:
+        """Write the history of one settings change, tagged with its tab (PRD §9).
+
+        `AuditBase.record` already owns the row-per-changed-field rule, the text rendering of
+        values and the append-only boundary. This subclass only adds the non-null `tab`: a row
+        without one could not be found by the history view's filter, so the check happens at
+        the table boundary rather than being trusted to every caller.
+        """
+        if tab not in cls.Tab.values:
+            raise ValueError(f"unknown App Settings tab {tab!r} (spec §1)")
+        if changes:
+            entries: list[AppSettingsAuditEntry] = [
+                cls(
+                    actor=actor,
+                    action=action,
+                    subject=subject,
+                    tab=tab,
+                    field=field,
+                    old_value=None if old is None else str(old),
+                    new_value=None if new is None else str(new),
+                    reason=reason,
+                )
+                for field, (old, new) in changes.items()
+            ]
+        else:
+            entries = [
+                cls(
+                    actor=actor,
+                    action=action,
+                    subject=subject,
+                    tab=tab,
+                    field=None,
+                    old_value=None,
+                    new_value=None,
+                    reason=reason,
+                )
+            ]
+        for entry in entries:
+            entry.save()
+        return entries

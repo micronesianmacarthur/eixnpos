@@ -19,7 +19,7 @@ from django.db import connection, transaction
 
 from eixnpos.core.sequences import NumberSequence, next_number
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 TABLE = NumberSequence._meta.db_table
 

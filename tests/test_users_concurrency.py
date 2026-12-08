@@ -32,7 +32,7 @@ from eixnpos.apps.users.models import Role, User, UserAction, UserAuditEntry
 from eixnpos.core.errors import BusinessRule
 from eixnpos.core.idempotency import IdempotencyKey
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 PIN_SEQUENCE = count(1000)
 PASSWORD = "correct horse"

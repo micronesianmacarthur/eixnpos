@@ -15,7 +15,7 @@ from django.db.transaction import TransactionManagementError
 
 from eixnpos.core.sequences import SEQUENCE_NAMES, NumberSequence, next_number
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 THREADS = 8
 

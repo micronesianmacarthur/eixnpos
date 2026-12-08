@@ -65,7 +65,7 @@ def test_the_users_app_ships_the_auth_user_model_in_its_first_migration():
     assert ("users", "0001_initial") in admin_parents
 
 
-@pytest.mark.django_db(transaction=True)
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_an_empty_database_migrates_to_the_users_table_and_back():
     """§7 row 1: `migrate` on an empty database builds the users table from zero."""
     executor = MigrationExecutor(connection)
