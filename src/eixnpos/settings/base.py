@@ -29,6 +29,8 @@ INSTALLED_APPS = [
     "eixnpos.apps.users",
     # Second in the build order: everything reads its timezone, currency and tax rates.
     "eixnpos.apps.app_settings",
+    # Third: inventory and customers point at a supplier, so it must exist before they migrate.
+    "eixnpos.apps.suppliers",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
