@@ -150,6 +150,7 @@ class StaffListView(APIView):
             role=data.get("role") or Role.CASHIER,
             email=data.get("email", ""),
             phone=data.get("phone", ""),
+            idempotency_key=_idempotency_key(request),
         )
         return Response(
             serializers.StaffDetailSerializer(user).data, status=status.HTTP_201_CREATED
@@ -265,6 +266,7 @@ class PasswordResetView(APIView):
             "password",
             form.validated_data["value"],
             reason=form.validated_data.get("reason"),
+            idempotency_key=_idempotency_key(request),
         )
         return Response(serializers.StaffDetailSerializer(user).data)
 
@@ -282,6 +284,7 @@ class PinResetView(APIView):
             "pin",
             form.validated_data["value"],
             reason=form.validated_data.get("reason"),
+            idempotency_key=_idempotency_key(request),
         )
         return Response(serializers.StaffDetailSerializer(user).data)
 
@@ -327,6 +330,16 @@ class UserAuditView(APIView):
 def _target(pk: int) -> User:
     """The account a staff route names; an unknown id is the API's 404, not a 500."""
     return get_object_or_404(User, pk=pk)
+
+
+def _idempotency_key(request) -> str | None:
+    """The submission key a state-changing POST carried, if any (spec/README §6).
+
+    The services own the claim; the view only forwards the header. An absent header is `None`,
+    which is the services' "this caller has no retry contract" path — the SPA always sends one
+    because its client generates a UUID when the operator's intent starts (frontend.md §4).
+    """
+    return request.headers.get("Idempotency-Key")
 
 
 def _audit_category(raw: str | None) -> str | None:

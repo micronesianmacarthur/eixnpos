@@ -362,6 +362,58 @@ def test_cashier_cannot_create_an_account():
     assert response.status_code == 403
 
 
+def test_create_is_idempotent_under_a_submission_key():
+    manager = make_user("manager", Role.MANAGER)
+    api = signed_in(manager)
+    payload = {
+        "username": "replayed",
+        "display_name": "REPLAYED",
+        "password": "initial pass",
+        "pin": "4545",
+    }
+
+    first = api.post("/api/users", payload, format="json", HTTP_IDEMPOTENCY_KEY="create-1")
+    second = api.post("/api/users", payload, format="json", HTTP_IDEMPOTENCY_KEY="create-1")
+
+    assert first.status_code == second.status_code == 201
+    assert body(first)["id"] == body(second)["id"]
+    assert User.objects.filter(username="replayed").count() == 1
+    assert audit_rows(User.objects.get(username="replayed"), UserAction.CREATED).count() == 1
+
+
+def test_reusing_a_submission_key_with_a_different_body_is_a_409():
+    manager = make_user("manager", Role.MANAGER)
+    api = signed_in(manager)
+
+    first = api.post(
+        "/api/users",
+        {
+            "username": "first-body",
+            "display_name": "FIRST",
+            "password": "initial pass",
+            "pin": "4646",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="reused",
+    )
+    second = api.post(
+        "/api/users",
+        {
+            "username": "second-body",
+            "display_name": "SECOND",
+            "password": "initial pass",
+            "pin": "4747",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="reused",
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    assert body(second)["error"]["code"] == "idempotency_key_reused"
+    assert not User.objects.filter(username="second-body").exists()
+
+
 # --------------------------------------------------------------------------------- user detail
 
 
@@ -834,6 +886,31 @@ def test_pin_reset_changes_the_pin_without_echoing_it():
     assert check_password("9876", target.pin_hash)
     assert audit_rows(target, UserAction.PIN_RESET).get().reason == "pin forgotten"
     assert services.authenticate("cashier", "9876")[1] == services.AUTH_OK
+
+
+def test_password_reset_is_idempotent_under_a_submission_key():
+    manager = make_user("manager", Role.MANAGER)
+    target = make_user("cashier")
+    api = signed_in(manager)
+    payload = {"value": "brand new password", "reason": "forgot it"}
+
+    first = api.post(
+        detail_url(target) + "/reset-password",
+        payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="reset-1",
+    )
+    second = api.post(
+        detail_url(target) + "/reset-password",
+        payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="reset-1",
+    )
+
+    assert first.status_code == second.status_code == 200
+    assert audit_rows(target, UserAction.PASSWORD_RESET).count() == 1
+    target.refresh_from_db()
+    assert check_password("brand new password", target.password)
 
 
 def test_pin_reset_refuses_a_pin_another_active_account_holds():
