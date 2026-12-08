@@ -15,7 +15,7 @@ from django.db.migrations.loader import MigrationLoader
 
 from eixnpos.core.sequences import SEQUENCE_NAMES, NumberSequence
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 CORE_APP = "core"
 

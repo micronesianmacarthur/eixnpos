@@ -232,7 +232,7 @@ def test_the_settings_history_is_registered_read_only_in_the_admin():
     assert model_admin.has_delete_permission(request) is False
 
 
-@pytest.mark.django_db(transaction=True)
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_the_migrations_build_and_seed_the_app_from_an_empty_database():
     """Acceptance: `migrate` on an empty database produces the tables *and* the §7 seed."""
     head = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes("app_settings")
