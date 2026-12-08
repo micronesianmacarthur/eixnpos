@@ -57,6 +57,9 @@ TAX_RATE_ADD_SCOPE = "app_settings.tax_rate_add"
 TAX_CATEGORY_ARCHIVE_SCOPE = "app_settings.tax_category_archive"
 SHORTCUT_RESET_SCOPE = "app_settings.shortcuts_reset"
 
+#: The one receiver this app connects to `core.events.session_posted` (core.md §4: one in v1).
+RECEIVER_DISPATCH_UID = "app_settings.freeze_localisation"
+
 #: The tabs that save through one PATCH (spec §5). Tax has dedicated operations.
 _TAB_FIELDS: dict[str, frozenset[str]] = {
     AppSettingsAuditEntry.Tab.BUSINESS: frozenset(
@@ -297,6 +300,43 @@ def active_product_count(category: TaxCategory) -> int:
     supplies the count; the warning's number is Inventory's test, not a fake aggregate here.
     """
     return 0
+
+
+# ------------------------------------------------------------------------------------ the freeze
+
+
+def on_session_posted(sender: Any, session: Any, **kwargs: Any) -> None:
+    """Freeze localisation on the first posted session (spec §2, §3, PRD §2.3).
+
+    Connected to `eixnpos.core.events.session_posted`, so it runs inside the posting transaction
+    and its write commits or rolls back with the post (core.md §4, ADR 0007). The receiver knows
+    the fact, never the sender: it reads the live session's attributes and imports no other app,
+    which is why `close` can freeze settings without importing this module.
+
+    The freeze is a one-way fact, not a counter: a second emission finds the timestamp set under
+    the row lock and returns without touching it or writing a second history row. The session
+    reference and the day it closed are recorded in the same `AppSettingsAuditEntry` row the 409
+    is built from, so refusing a later edit can name the session without querying Sales.
+    """
+    number = _session_number(session)
+    closed_on = _session_close_date(session)
+    actor = _session_actor(session)
+
+    with transaction.atomic():
+        store = _locked_store()
+        if store.localisation_frozen_at is not None:
+            return
+        reference = f"{number} closed {closed_on.isoformat()}"
+        store.localisation_frozen_at = timezone.now()
+        store.version += 1
+        store.save(update_fields=["localisation_frozen_at", "version"])
+        AppSettingsAuditEntry.record(
+            actor,
+            "frozen",
+            store,
+            {"localisation_frozen_at": (None, reference)},
+            tab=AppSettingsAuditEntry.Tab.LOCALISATION,
+        )
 
 
 def reset_shortcuts(
@@ -746,6 +786,55 @@ def _freeze_reference() -> str | None:
     return None if entry is None else entry.new_value
 
 
+def _session_number(session: Any) -> str:
+    """The session's displayed number, read off the live object without touching Sales.
+
+    `TradingSession.number` is the `S-000012` reference the PRD's message names (sales.md §1).
+    A payload without one is not a session this receiver can describe, so the post is refused
+    rather than frozen with an unreadable reference (core.md K3).
+    """
+    number = getattr(session, "number", None)
+    if number in (None, ""):
+        number = getattr(session, "pk", None)
+    if number in (None, ""):
+        raise ValueError("session_posted carried no session number to record the freeze against")
+    return str(number)
+
+
+def _session_close_date(session: Any) -> date:
+    """The shop-local day the session closed, from whichever timestamp the payload carries.
+
+    The documented attribute is `posted_at` (sales.md §1, close.md §4); `closed_at` is accepted
+    as a fallback. A bare date is used as given, a naive datetime is read as UTC, and a payload
+    with neither is treated as closing today — the post is happening now.
+    """
+    stamp = getattr(session, "posted_at", None)
+    if stamp is None:
+        stamp = getattr(session, "closed_at", None)
+    if stamp is None:
+        return timezone.localdate(timezone=shop_tz())
+    if isinstance(stamp, datetime):
+        if timezone.is_naive(stamp):
+            stamp = timezone.make_aware(stamp, UTC)
+        return timezone.localtime(stamp, shop_tz()).date()
+    return stamp
+
+
+def _session_actor(session: Any) -> Any:
+    """The account that posted the session, which is the actor of the freeze row.
+
+    `posted_by` is set before the signal is emitted (close.md §4 step 6); `opened_by` is the
+    fallback. There is no anonymous post, so a payload carrying neither cannot be audited and
+    the post is refused (core.md K3).
+    """
+    actor = getattr(session, "posted_by", None)
+    if actor is None:
+        actor = getattr(session, "opened_by", None)
+    if actor is None:
+        raise ValueError("session_posted carried no posting account to audit the freeze against")
+    return actor
+
+
 # ------------------------------------------------------------------------------- cache wiring
 
 
@@ -779,6 +868,7 @@ __all__ = [
     "create_tax_category",
     "currency_choices",
     "get",
+    "on_session_posted",
     "reset_shortcuts",
     "set_logo",
     "shop_day_bounds",

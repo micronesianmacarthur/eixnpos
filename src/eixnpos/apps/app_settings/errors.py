@@ -78,7 +78,7 @@ def localisation_frozen(reference: str | None = None) -> BusinessRule:
     the rule.
     """
     detail = (
-        f"Localisation is locked: {reference}. "
+        f"Localisation is locked: session {reference}. "
         "Changing the timezone or currency now would reinterpret every past report."
     )
     if reference is None:
