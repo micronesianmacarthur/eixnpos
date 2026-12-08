@@ -11,6 +11,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.dispatch import Signal
 
+from eixnpos.apps.app_settings.services import RECEIVER_DISPATCH_UID, on_session_posted
 from eixnpos.core.events import session_posted
 
 
@@ -40,6 +41,19 @@ def connect():
 
     for dispatch_uid in connected:
         session_posted.disconnect(dispatch_uid=dispatch_uid)
+
+
+@pytest.fixture(autouse=True)
+def without_the_settings_freeze():
+    """Detach the installed receiver so these tests prove the *signal*, not app_settings §3.
+
+    `AppSettingsConfig.ready()` connects the localisation freeze in every process, and it writes
+    to the database. These contract tests send a bare `FakeSession` outside any database marker,
+    so the production receiver is removed for their duration and put back exactly as wired.
+    """
+    session_posted.disconnect(dispatch_uid=RECEIVER_DISPATCH_UID)
+    yield
+    session_posted.connect(on_session_posted, weak=False, dispatch_uid=RECEIVER_DISPATCH_UID)
 
 
 def test_session_posted_is_the_documented_signal():
