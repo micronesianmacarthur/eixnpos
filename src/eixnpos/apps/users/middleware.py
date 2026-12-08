@@ -33,8 +33,9 @@ from . import errors, sessions
 PUBLIC_PATHS = frozenset({"/login", "/sign-in", "/healthz", "/api/auth/login", "/admin/login/"})
 
 #: Static assets are served without a session; an auth redirect here would break the sign-in
-#: screen's own CSS and the SPA bundle.
-PUBLIC_PREFIXES = ("/static/", "/assets/", "/favicon.ico")
+#: screen's own CSS and the SPA bundle. `/media/logos/` is the business logo, which the sign-in
+#: card and the receipts render before a session exists (PRD §1).
+PUBLIC_PREFIXES = ("/static/", "/assets/", "/media/logos/", "/favicon.ico")
 
 #: The only routes a flagged account may use: the change screen and sign-out (PRD §3.6).
 CHANGE_PATHS = frozenset(
