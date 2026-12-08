@@ -14,7 +14,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from eixnpos.core.auth import require_role
 
-from .models import Role, User, UserAuditEntry
+from .models import Role, User, UserAction, UserAuditEntry
 
 
 def record_master_change(
@@ -77,3 +77,59 @@ def audit_entries_for(actor: User, subject: User, *, category: str | None = None
     if category is not None:
         entries = entries.filter(category=category)
     return entries.order_by("-at", "-pk")
+
+
+#: The master-change actions that prove a password was last set; a reset by someone else and a
+#: self-change are different rows but the same fact for the detail screen (PRD §5.2, §7).
+PASSWORD_CREDENTIAL_ACTIONS = (
+    UserAction.PASSWORD_RESET,
+    UserAction.FORCED_PASSWORD_CHANGE_COMPLETED,
+    UserAction.SELF_PASSWORD_CHANGE,
+)
+
+PIN_CREDENTIAL_ACTIONS = (UserAction.PIN_RESET, UserAction.SELF_PIN_CHANGE)
+
+
+def credential_summary(subject: User) -> dict[str, UserAuditEntry | None]:
+    """When each credential was last set and who set it, from the trail (PRD §5.2).
+
+    The detail screen shows credential *state*, never a value: the trail has never recorded a
+    password or PIN (PRD §7), so the newest reset or self-change row is the whole fact. The
+    caller reads `entry.at` and `entry.actor`; an account created by `bootstrap-admin` or
+    `seed_dev` has no credential row until its first change, and the screen renders "set" from
+    the account record instead.
+    """
+    return {
+        "password": _last_credential_change(subject, PASSWORD_CREDENTIAL_ACTIONS),
+        "pin": _last_credential_change(subject, PIN_CREDENTIAL_ACTIONS),
+    }
+
+
+def last_master_change_at(subject: User):
+    """When the account itself last changed, from the trail — PRD §5.2's "updated".
+
+    The `User` table has no `updated_at` column (spec §1), and the trail is the authoritative
+    record of every change anyway: one row per changed field, written in the same transaction.
+    Created accounts always have at least their `created` row, so a missing value only means
+    the row predates the trail, and the caller falls back to `date_joined`.
+    """
+    return (
+        UserAuditEntry.objects.filter(subject=subject, category=UserAuditEntry.Category.MASTER)
+        .order_by("-at", "-pk")
+        .values_list("at", flat=True)
+        .first()
+    )
+
+
+def _last_credential_change(subject: User, actions: tuple[str, ...]) -> UserAuditEntry | None:
+    """The newest master-change row that set one credential; values were never recorded."""
+    return (
+        UserAuditEntry.objects.filter(
+            subject=subject,
+            category=UserAuditEntry.Category.MASTER,
+            action__in=actions,
+        )
+        .select_related("actor")
+        .order_by("-at", "-pk")
+        .first()
+    )

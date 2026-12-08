@@ -265,6 +265,7 @@ def update_user(
     user: User,
     *,
     version: int,
+    username: str | None = None,
     display_name: str | None = None,
     email: str | None = None,
     phone: str | None = None,
@@ -273,10 +274,12 @@ def update_user(
     """Edit identity fields with the optimistic-locking token the form loaded (PRD §1.3, §9).
 
     Usernames and credentials are never editable here: a rename is forbidden (PRD §1.4) and
-    credentials move through the reset actions or My account. The target row is locked, so two
-    concurrent saves are serialised; the second sees the bumped `version` and is refused with
-    `409 version_conflict` instead of silently overwriting the first (PRD §9). Only named
-    fields are considered, and only changed ones are audited — one row per field (PRD §7).
+    credentials move through the reset actions or My account. `username` is accepted solely so
+    a submitted one is refused with a field error instead of being silently ignored. The target
+    row is locked, so two concurrent saves are serialised; the second sees the bumped `version`
+    and is refused with `409 version_conflict` instead of silently overwriting the first
+    (PRD §9). Only named fields are considered, and only changed ones are audited — one row per
+    field (PRD §7).
     """
     require_role(actor)
     reason = validation.clean_reason(reason, required=False)
@@ -287,6 +290,7 @@ def update_user(
         validation.assert_active(target)
         if target.version != version:
             raise errors.version_conflict()
+        validation.assert_username_unmodified(target, username)
 
         changes: dict[str, tuple[object, object]] = {}
         if display_name is not None:
