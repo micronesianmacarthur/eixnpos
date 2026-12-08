@@ -56,6 +56,25 @@ TAX_CATEGORY_CREATE_SCOPE = "app_settings.tax_category_create"
 TAX_RATE_ADD_SCOPE = "app_settings.tax_rate_add"
 TAX_CATEGORY_ARCHIVE_SCOPE = "app_settings.tax_category_archive"
 SHORTCUT_RESET_SCOPE = "app_settings.shortcuts_reset"
+FIRST_RUN_SKIP_SCOPE = "app_settings.first_run_skip"
+
+#: The code defaults the till falls back to when an action has no stored binding (spec §1, §8
+#: A5). The values are the shortcut table of `docs/prd/sales.md` §11. `MOVE_BETWEEN_LINES` is
+#: bound to one canonical direction: the table writes the pair as `Alt+↑/↓`, but a binding is a
+#: single combination, and the till's help overlay reads this map.
+DEFAULT_SHORTCUTS: dict[str, str] = {
+    ShortcutAction.FOCUS_PRODUCT_SEARCH: "F1",
+    ShortcutAction.FOCUS_CUSTOMER_SEARCH: "F2",
+    ShortcutAction.FOCUS_CART: "F3",
+    ShortcutAction.OPEN_TENDER_PANEL: "F4",
+    ShortcutAction.CONFIRM: "Enter",
+    ShortcutAction.CANCEL: "Esc",
+    ShortcutAction.ADD_LINE: "Alt+N",
+    ShortcutAction.MOVE_BETWEEN_LINES: "Alt+ArrowDown",
+    ShortcutAction.REMOVE_LINE: "Delete",
+    ShortcutAction.COMPLETE_SALE: "Ctrl+Enter",
+    ShortcutAction.SHORTCUT_HELP: "?",
+}
 
 #: The one receiver this app connects to `core.events.session_posted` (core.md §4: one in v1).
 RECEIVER_DISPATCH_UID = "app_settings.freeze_localisation"
@@ -117,6 +136,31 @@ def timezone_choices() -> list[dict[str, str]]:
 def currency_choices() -> list[dict[str, str]]:
     """The committed `{code, symbol}` list the localisation options endpoint serves (spec §4)."""
     return [dict(currency) for currency in fixtures.currency_choices()]
+
+
+def effective_shortcuts() -> list[dict[str, object]]:
+    """Every bindable action with the combination the till will actually use (PRD §5).
+
+    Storage is sparse (spec §8 A5), so the answer is the stored row where one exists and
+    `DEFAULT_SHORTCUTS[action]` otherwise. `is_default` tells the Interface tab whether the
+    effective combination is the code default, which is what enables "Reset to default"
+    meaningfully after an operator has saved the default value back into a row.
+    """
+    stored = dict(ShortcutBinding.objects.values_list("action", "combo"))
+    rows: list[dict[str, object]] = []
+    for action in ShortcutAction.values:
+        default = DEFAULT_SHORTCUTS[action]
+        combo = stored.get(action, default)
+        rows.append(
+            {
+                "action": action,
+                "label": ShortcutAction(action).label,
+                "combo": combo,
+                "default": default,
+                "is_default": combo == default,
+            }
+        )
+    return rows
 
 
 def shop_tz() -> ZoneInfo:
@@ -363,7 +407,53 @@ def reset_shortcuts(
     return store
 
 
+def skip_first_run(
+    actor: Any,
+    *,
+    idempotency_key: str | None = None,
+) -> StoreSettings:
+    """Dismiss the first-run Business info card by stamping `first_run_completed_at` (PRD §8).
+
+    Skipping leaves every default in place: no business field, timezone, currency or logo is
+    touched, and the dashboard banner keeps rendering while the business name is still the
+    seeded placeholder. The timestamp is written once; a repeated skip is a no-op, so the
+    SPA can retry safely.
+    """
+    if idempotency_key is None:
+        return _skip_first_run(actor)
+
+    proof = idempotency.fingerprint(actor=actor, payload={})
+    with idempotency.guard(FIRST_RUN_SKIP_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return get()
+        store = _skip_first_run(actor)
+        claim.complete(store)
+    return store
+
+
 # ---------------------------------------------------------------------------------- tax lookup
+
+
+def current_tax_rate(
+    category: TaxCategory | int | str,
+    on_date: date | None = None,
+) -> TaxRate | None:
+    """The rate in force on ``on_date`` (default: the shop's local today), or ``None``.
+
+    The read-side counterpart of `tax_rate_for`, used by the Tax tab so a category created
+    without a first rate displays as "no rate" instead of refusing to render. Sales must use
+    `tax_rate_for`, which raises rather than taxing a line at nothing (spec §2).
+    """
+    if on_date is None:
+        on_date = timezone.localdate(timezone=shop_tz())
+    if isinstance(on_date, datetime):
+        on_date = on_date.date()
+    resolved = _resolve_category(category)
+    return (
+        resolved.rates.filter(effective_from__lte=on_date)
+        .order_by("-effective_from", "-pk")
+        .first()
+    )
 
 
 def tax_rate_for(category: TaxCategory | int | str, on_date: date) -> TaxRate:
@@ -373,14 +463,8 @@ def tax_rate_for(category: TaxCategory | int | str, on_date: date) -> TaxRate:
     version that early (spec §2): a sale must never silently tax at zero because a lookup missed.
     Archived categories still resolve — that is what keeps old sales readable (PRD §3).
     """
-    if isinstance(on_date, datetime):
-        on_date = on_date.date()
     resolved = _resolve_category(category)
-    row = (
-        resolved.rates.filter(effective_from__lte=on_date)
-        .order_by("-effective_from", "-pk")
-        .first()
-    )
+    row = current_tax_rate(resolved, on_date)
     if row is None:
         raise errors.tax_rate_missing(str(resolved.name), on_date)
     return row
@@ -401,7 +485,7 @@ def _update(tab: str, actor: Any, data: Mapping[str, Any], reason: str | None) -
             tab == AppSettingsAuditEntry.Tab.LOCALISATION
             and store.localisation_frozen_at is not None
         ):
-            raise errors.localisation_frozen(_freeze_reference())
+            raise errors.localisation_frozen(freeze_reference())
 
         updates = _clean_tab(tab, data)
         changes: dict[str, tuple[Any, Any]] = {
@@ -506,9 +590,11 @@ def _plan_shortcuts(
         binding.action: binding
         for binding in ShortcutBinding.objects.select_for_update().order_by("action")
     }
-    final: dict[str, str] = {
-        action: binding.combo for action, binding in existing.items() if action not in proposed
-    }
+    # Start from the code defaults so a proposed combo cannot collide with an action the
+    # operator has not touched: "F2" belongs to customer search even while it has no row.
+    final: dict[str, str] = dict(DEFAULT_SHORTCUTS)
+    for action, binding in existing.items():
+        final[action] = binding.combo
     final.update({action: combo for action, combo in proposed.items() if combo})
 
     owners: dict[str, str] = {}
@@ -550,6 +636,25 @@ def _reset_shortcuts(actor: Any, action: str | None) -> StoreSettings:
             store,
             changes,
             tab=AppSettingsAuditEntry.Tab.INTERFACE,
+        )
+        return store
+
+
+def _skip_first_run(actor: Any) -> StoreSettings:
+    """Write the completion timestamp once, under the singleton lock (PRD §8)."""
+    with transaction.atomic():
+        store = _locked_store()
+        if store.first_run_completed_at is not None:
+            return store
+        store.first_run_completed_at = timezone.now()
+        store.version += 1
+        store.save(update_fields=["first_run_completed_at", "version"])
+        AppSettingsAuditEntry.record(
+            actor,
+            "first_run_skipped",
+            store,
+            {"first_run_completed_at": (None, store.first_run_completed_at.isoformat())},
+            tab=AppSettingsAuditEntry.Tab.BUSINESS,
         )
         return store
 
@@ -774,8 +879,13 @@ def _clean_tab_name(tab: Any) -> str:
     return name
 
 
-def _freeze_reference() -> str | None:
-    """The newest freeze row's session reference, written by the §3 receiver."""
+def freeze_reference() -> str | None:
+    """The newest freeze row's session reference, written by the §3 receiver.
+
+    Public because the Localisation tab shows the same "session S-000001 closed …" text the
+    409 carries: the screen renders the fact from the row the refusal is built from, so the
+    two can never disagree (spec §3, §6).
+    """
     entry = (
         AppSettingsAuditEntry.objects.filter(
             tab=AppSettingsAuditEntry.Tab.LOCALISATION, action="frozen"
@@ -862,17 +972,22 @@ post_delete.connect(
 )
 
 __all__ = [
+    "DEFAULT_SHORTCUTS",
     "active_product_count",
     "add_tax_rate",
     "archive_tax_category",
     "create_tax_category",
     "currency_choices",
+    "current_tax_rate",
+    "effective_shortcuts",
+    "freeze_reference",
     "get",
     "on_session_posted",
     "reset_shortcuts",
     "set_logo",
     "shop_day_bounds",
     "shop_tz",
+    "skip_first_run",
     "tax_rate_for",
     "timezone_choices",
     "update",

@@ -5,6 +5,7 @@ from django.db import Error, connection
 from django.http import JsonResponse
 from django.urls import include, path
 
+from eixnpos.apps.app_settings.views import logo_file
 from eixnpos.apps.users.views import StaffListView
 
 
@@ -25,4 +26,8 @@ urlpatterns = [
     # `api/users/`, exactly as users.md §4's table spells the paths.
     path("api/users", StaffListView.as_view(), name="users-list"),
     path("api/users/", include("eixnpos.apps.users.urls")),
+    path("api/settings/", include("eixnpos.apps.app_settings.urls")),
+    # The business logo is public identity: the sign-in card and the receipts render it before
+    # there is a session. Only the names the service writes are reachable (app_settings.views).
+    path("media/logos/<str:filename>", logo_file, name="business-logo-file"),
 ]
