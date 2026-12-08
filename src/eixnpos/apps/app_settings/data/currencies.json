@@ -1,0 +1,718 @@
+{
+  "source": "ISO 4217 list-one (SIX Group) + CLDR symbols via Babel 2.19.0",
+  "iso_4217_published": "2026-09-17",
+  "currencies": [
+    {
+      "code": "AED",
+      "symbol": "AED"
+    },
+    {
+      "code": "AFN",
+      "symbol": "AFN"
+    },
+    {
+      "code": "ALL",
+      "symbol": "ALL"
+    },
+    {
+      "code": "AMD",
+      "symbol": "AMD"
+    },
+    {
+      "code": "AOA",
+      "symbol": "AOA"
+    },
+    {
+      "code": "ARS",
+      "symbol": "ARS"
+    },
+    {
+      "code": "AUD",
+      "symbol": "A$"
+    },
+    {
+      "code": "AWG",
+      "symbol": "AWG"
+    },
+    {
+      "code": "AZN",
+      "symbol": "AZN"
+    },
+    {
+      "code": "BAM",
+      "symbol": "BAM"
+    },
+    {
+      "code": "BBD",
+      "symbol": "BBD"
+    },
+    {
+      "code": "BDT",
+      "symbol": "BDT"
+    },
+    {
+      "code": "BHD",
+      "symbol": "BHD"
+    },
+    {
+      "code": "BIF",
+      "symbol": "BIF"
+    },
+    {
+      "code": "BMD",
+      "symbol": "BMD"
+    },
+    {
+      "code": "BND",
+      "symbol": "BND"
+    },
+    {
+      "code": "BOB",
+      "symbol": "BOB"
+    },
+    {
+      "code": "BOV",
+      "symbol": "BOV"
+    },
+    {
+      "code": "BRL",
+      "symbol": "R$"
+    },
+    {
+      "code": "BSD",
+      "symbol": "BSD"
+    },
+    {
+      "code": "BTN",
+      "symbol": "BTN"
+    },
+    {
+      "code": "BWP",
+      "symbol": "BWP"
+    },
+    {
+      "code": "BYN",
+      "symbol": "BYN"
+    },
+    {
+      "code": "BZD",
+      "symbol": "BZD"
+    },
+    {
+      "code": "CAD",
+      "symbol": "CA$"
+    },
+    {
+      "code": "CDF",
+      "symbol": "CDF"
+    },
+    {
+      "code": "CHE",
+      "symbol": "CHE"
+    },
+    {
+      "code": "CHF",
+      "symbol": "CHF"
+    },
+    {
+      "code": "CHW",
+      "symbol": "CHW"
+    },
+    {
+      "code": "CLF",
+      "symbol": "CLF"
+    },
+    {
+      "code": "CLP",
+      "symbol": "CLP"
+    },
+    {
+      "code": "CNY",
+      "symbol": "CN¥"
+    },
+    {
+      "code": "COP",
+      "symbol": "COP"
+    },
+    {
+      "code": "COU",
+      "symbol": "COU"
+    },
+    {
+      "code": "CRC",
+      "symbol": "CRC"
+    },
+    {
+      "code": "CUP",
+      "symbol": "CUP"
+    },
+    {
+      "code": "CVE",
+      "symbol": "CVE"
+    },
+    {
+      "code": "CZK",
+      "symbol": "CZK"
+    },
+    {
+      "code": "DJF",
+      "symbol": "DJF"
+    },
+    {
+      "code": "DKK",
+      "symbol": "DKK"
+    },
+    {
+      "code": "DOP",
+      "symbol": "DOP"
+    },
+    {
+      "code": "DZD",
+      "symbol": "DZD"
+    },
+    {
+      "code": "EGP",
+      "symbol": "EGP"
+    },
+    {
+      "code": "ERN",
+      "symbol": "ERN"
+    },
+    {
+      "code": "ETB",
+      "symbol": "ETB"
+    },
+    {
+      "code": "EUR",
+      "symbol": "€"
+    },
+    {
+      "code": "FJD",
+      "symbol": "FJD"
+    },
+    {
+      "code": "FKP",
+      "symbol": "FKP"
+    },
+    {
+      "code": "GBP",
+      "symbol": "£"
+    },
+    {
+      "code": "GEL",
+      "symbol": "GEL"
+    },
+    {
+      "code": "GHS",
+      "symbol": "GHS"
+    },
+    {
+      "code": "GIP",
+      "symbol": "GIP"
+    },
+    {
+      "code": "GMD",
+      "symbol": "GMD"
+    },
+    {
+      "code": "GNF",
+      "symbol": "GNF"
+    },
+    {
+      "code": "GTQ",
+      "symbol": "GTQ"
+    },
+    {
+      "code": "GYD",
+      "symbol": "GYD"
+    },
+    {
+      "code": "HKD",
+      "symbol": "HK$"
+    },
+    {
+      "code": "HNL",
+      "symbol": "HNL"
+    },
+    {
+      "code": "HTG",
+      "symbol": "HTG"
+    },
+    {
+      "code": "HUF",
+      "symbol": "HUF"
+    },
+    {
+      "code": "IDR",
+      "symbol": "IDR"
+    },
+    {
+      "code": "ILS",
+      "symbol": "₪"
+    },
+    {
+      "code": "INR",
+      "symbol": "₹"
+    },
+    {
+      "code": "IQD",
+      "symbol": "IQD"
+    },
+    {
+      "code": "IRR",
+      "symbol": "IRR"
+    },
+    {
+      "code": "ISK",
+      "symbol": "ISK"
+    },
+    {
+      "code": "JMD",
+      "symbol": "JMD"
+    },
+    {
+      "code": "JOD",
+      "symbol": "JOD"
+    },
+    {
+      "code": "JPY",
+      "symbol": "¥"
+    },
+    {
+      "code": "KES",
+      "symbol": "KES"
+    },
+    {
+      "code": "KGS",
+      "symbol": "KGS"
+    },
+    {
+      "code": "KHR",
+      "symbol": "KHR"
+    },
+    {
+      "code": "KMF",
+      "symbol": "KMF"
+    },
+    {
+      "code": "KPW",
+      "symbol": "KPW"
+    },
+    {
+      "code": "KRW",
+      "symbol": "₩"
+    },
+    {
+      "code": "KWD",
+      "symbol": "KWD"
+    },
+    {
+      "code": "KYD",
+      "symbol": "KYD"
+    },
+    {
+      "code": "KZT",
+      "symbol": "KZT"
+    },
+    {
+      "code": "LAK",
+      "symbol": "LAK"
+    },
+    {
+      "code": "LBP",
+      "symbol": "LBP"
+    },
+    {
+      "code": "LKR",
+      "symbol": "LKR"
+    },
+    {
+      "code": "LRD",
+      "symbol": "LRD"
+    },
+    {
+      "code": "LSL",
+      "symbol": "LSL"
+    },
+    {
+      "code": "LYD",
+      "symbol": "LYD"
+    },
+    {
+      "code": "MAD",
+      "symbol": "MAD"
+    },
+    {
+      "code": "MDL",
+      "symbol": "MDL"
+    },
+    {
+      "code": "MGA",
+      "symbol": "MGA"
+    },
+    {
+      "code": "MKD",
+      "symbol": "MKD"
+    },
+    {
+      "code": "MMK",
+      "symbol": "MMK"
+    },
+    {
+      "code": "MNT",
+      "symbol": "MNT"
+    },
+    {
+      "code": "MOP",
+      "symbol": "MOP"
+    },
+    {
+      "code": "MRU",
+      "symbol": "MRU"
+    },
+    {
+      "code": "MUR",
+      "symbol": "MUR"
+    },
+    {
+      "code": "MVR",
+      "symbol": "MVR"
+    },
+    {
+      "code": "MWK",
+      "symbol": "MWK"
+    },
+    {
+      "code": "MXN",
+      "symbol": "MX$"
+    },
+    {
+      "code": "MXV",
+      "symbol": "MXV"
+    },
+    {
+      "code": "MYR",
+      "symbol": "MYR"
+    },
+    {
+      "code": "MZN",
+      "symbol": "MZN"
+    },
+    {
+      "code": "NAD",
+      "symbol": "NAD"
+    },
+    {
+      "code": "NGN",
+      "symbol": "NGN"
+    },
+    {
+      "code": "NIO",
+      "symbol": "NIO"
+    },
+    {
+      "code": "NOK",
+      "symbol": "NOK"
+    },
+    {
+      "code": "NPR",
+      "symbol": "NPR"
+    },
+    {
+      "code": "NZD",
+      "symbol": "NZ$"
+    },
+    {
+      "code": "OMR",
+      "symbol": "OMR"
+    },
+    {
+      "code": "PAB",
+      "symbol": "PAB"
+    },
+    {
+      "code": "PEN",
+      "symbol": "PEN"
+    },
+    {
+      "code": "PGK",
+      "symbol": "PGK"
+    },
+    {
+      "code": "PHP",
+      "symbol": "₱"
+    },
+    {
+      "code": "PKR",
+      "symbol": "PKR"
+    },
+    {
+      "code": "PLN",
+      "symbol": "PLN"
+    },
+    {
+      "code": "PYG",
+      "symbol": "PYG"
+    },
+    {
+      "code": "QAR",
+      "symbol": "QAR"
+    },
+    {
+      "code": "RON",
+      "symbol": "RON"
+    },
+    {
+      "code": "RSD",
+      "symbol": "RSD"
+    },
+    {
+      "code": "RUB",
+      "symbol": "RUB"
+    },
+    {
+      "code": "RWF",
+      "symbol": "RWF"
+    },
+    {
+      "code": "SAR",
+      "symbol": "SAR"
+    },
+    {
+      "code": "SBD",
+      "symbol": "SBD"
+    },
+    {
+      "code": "SCR",
+      "symbol": "SCR"
+    },
+    {
+      "code": "SDG",
+      "symbol": "SDG"
+    },
+    {
+      "code": "SEK",
+      "symbol": "SEK"
+    },
+    {
+      "code": "SGD",
+      "symbol": "SGD"
+    },
+    {
+      "code": "SHP",
+      "symbol": "SHP"
+    },
+    {
+      "code": "SLE",
+      "symbol": "SLE"
+    },
+    {
+      "code": "SOS",
+      "symbol": "SOS"
+    },
+    {
+      "code": "SRD",
+      "symbol": "SRD"
+    },
+    {
+      "code": "SSP",
+      "symbol": "SSP"
+    },
+    {
+      "code": "STN",
+      "symbol": "STN"
+    },
+    {
+      "code": "SVC",
+      "symbol": "SVC"
+    },
+    {
+      "code": "SYP",
+      "symbol": "SYP"
+    },
+    {
+      "code": "SZL",
+      "symbol": "SZL"
+    },
+    {
+      "code": "THB",
+      "symbol": "THB"
+    },
+    {
+      "code": "TJS",
+      "symbol": "TJS"
+    },
+    {
+      "code": "TMT",
+      "symbol": "TMT"
+    },
+    {
+      "code": "TND",
+      "symbol": "TND"
+    },
+    {
+      "code": "TOP",
+      "symbol": "TOP"
+    },
+    {
+      "code": "TRY",
+      "symbol": "TRY"
+    },
+    {
+      "code": "TTD",
+      "symbol": "TTD"
+    },
+    {
+      "code": "TWD",
+      "symbol": "NT$"
+    },
+    {
+      "code": "TZS",
+      "symbol": "TZS"
+    },
+    {
+      "code": "UAH",
+      "symbol": "UAH"
+    },
+    {
+      "code": "UGX",
+      "symbol": "UGX"
+    },
+    {
+      "code": "USD",
+      "symbol": "$"
+    },
+    {
+      "code": "USN",
+      "symbol": "USN"
+    },
+    {
+      "code": "UYI",
+      "symbol": "UYI"
+    },
+    {
+      "code": "UYU",
+      "symbol": "UYU"
+    },
+    {
+      "code": "UYW",
+      "symbol": "UYW"
+    },
+    {
+      "code": "UZS",
+      "symbol": "UZS"
+    },
+    {
+      "code": "VED",
+      "symbol": "VED"
+    },
+    {
+      "code": "VES",
+      "symbol": "VES"
+    },
+    {
+      "code": "VND",
+      "symbol": "₫"
+    },
+    {
+      "code": "VUV",
+      "symbol": "VUV"
+    },
+    {
+      "code": "WST",
+      "symbol": "WST"
+    },
+    {
+      "code": "XAD",
+      "symbol": "XAD"
+    },
+    {
+      "code": "XAF",
+      "symbol": "FCFA"
+    },
+    {
+      "code": "XAG",
+      "symbol": "XAG"
+    },
+    {
+      "code": "XAU",
+      "symbol": "XAU"
+    },
+    {
+      "code": "XBA",
+      "symbol": "XBA"
+    },
+    {
+      "code": "XBB",
+      "symbol": "XBB"
+    },
+    {
+      "code": "XBC",
+      "symbol": "XBC"
+    },
+    {
+      "code": "XBD",
+      "symbol": "XBD"
+    },
+    {
+      "code": "XCD",
+      "symbol": "EC$"
+    },
+    {
+      "code": "XCG",
+      "symbol": "Cg."
+    },
+    {
+      "code": "XDR",
+      "symbol": "XDR"
+    },
+    {
+      "code": "XOF",
+      "symbol": "F CFA"
+    },
+    {
+      "code": "XPD",
+      "symbol": "XPD"
+    },
+    {
+      "code": "XPF",
+      "symbol": "CFPF"
+    },
+    {
+      "code": "XPT",
+      "symbol": "XPT"
+    },
+    {
+      "code": "XSU",
+      "symbol": "XSU"
+    },
+    {
+      "code": "XTS",
+      "symbol": "XTS"
+    },
+    {
+      "code": "XUA",
+      "symbol": "XUA"
+    },
+    {
+      "code": "XXX",
+      "symbol": "¤"
+    },
+    {
+      "code": "YER",
+      "symbol": "YER"
+    },
+    {
+      "code": "ZAR",
+      "symbol": "ZAR"
+    },
+    {
+      "code": "ZMW",
+      "symbol": "ZMW"
+    },
+    {
+      "code": "ZWG",
+      "symbol": "ZWG"
+    }
+  ]
+}
