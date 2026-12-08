@@ -27,6 +27,8 @@ INSTALLED_APPS = [
     "eixnpos.core",
     # apps are added here as they are built, in the order of docs/spec/README.md §9.
     "eixnpos.apps.users",
+    # Second in the build order: everything reads its timezone, currency and tax rates.
+    "eixnpos.apps.app_settings",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
