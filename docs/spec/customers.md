@@ -34,7 +34,8 @@ Constraints: `CHECK (credit_balance >= 0 AND credit_balance <= credit_limit)`, `
 | `create(actor, data)` | credit enabled ⇒ limit > 0; initial balance ≤ limit, only at creation; audit |
 | `update(actor, customer, data, reason)` | limit changes require a reason; limit ≥ current balance; optimistic lock |
 | `archive(actor, id, reason)` | **refused while `credit_balance != 0`** with the PRD's message; the owner cannot be archived while flagged |
-| `set_owner(actor, id)` | clears the previous owner in the same transaction, then sets the new one |
+| `set_owner(actor, id)` | **refused when another active owner exists**, naming it (PRD §3.2); otherwise enables the credit profile (prefill from the default when off) and audits, in the same transaction |
+| `clear_owner(actor, id)` | refused while the owner charge balance or any contribution's unapplied remainder is non-zero (PRD §3.3); locks the customer row first, then reads inventory's remainder |
 | `charge_account(customer_id, amount, sale)` | `select_for_update`; rejects when `available < amount`; increments balance; writes an account-activity row referencing the sale |
 | `release_credit(customer_id, amount, reversal)` | reverses **up to the outstanding balance**; returns `(credited, remainder_to_cash)`; never drives the balance negative |
 | `record_payment(actor, customer_id, amount, method, note)` | `0 < amount <= balance`; decrements; allocates the next `PAY-` number inside the transaction; `Idempotency-Key` `customers.payment` |
@@ -67,7 +68,7 @@ Customer list/detail (header, credit profile, activity, purchase history, owner 
 | --- | --- |
 | Balance floor/ceiling | charge over available credit → 422; check constraint blocks a direct negative write |
 | Archive with balance | blocked with the exact message; allowed at zero |
-| Single owner | setting a second owner clears the first inside one transaction |
+| Single owner | setting a second owner is refused, naming the current owner; setting the flag enables the credit profile in one transaction |
 | Payment | `PAY-000001`; amount > balance and ≤ 0 rejected; balance after is exact |
 | Credit release | balance 30, reversal 50 → credited 30, remainder 20 to cash |
 | Initial balance | accepted only at creation; a later PATCH cannot set it |
