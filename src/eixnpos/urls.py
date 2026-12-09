@@ -6,6 +6,7 @@ from django.http import JsonResponse
 from django.urls import include, path
 
 from eixnpos.apps.app_settings.views import logo_file
+from eixnpos.apps.suppliers.views import SupplierListView
 from eixnpos.apps.users.views import StaffListView
 
 
@@ -26,6 +27,10 @@ urlpatterns = [
     # `api/users/`, exactly as users.md §4's table spells the paths.
     path("api/users", StaffListView.as_view(), name="users-list"),
     path("api/users/", include("eixnpos.apps.users.urls")),
+    # The supplier list is written without a trailing slash; the rest of the slice lives under
+    # `api/suppliers/`, exactly as suppliers.md §6 spells the paths.
+    path("api/suppliers", SupplierListView.as_view(), name="suppliers-list"),
+    path("api/suppliers/", include("eixnpos.apps.suppliers.urls")),
     path("api/settings/", include("eixnpos.apps.app_settings.urls")),
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).
