@@ -31,6 +31,8 @@ INSTALLED_APPS = [
     "eixnpos.apps.app_settings",
     # Third: inventory and customers point at a supplier, so it must exist before they migrate.
     "eixnpos.apps.suppliers",
+    # Fourth: the catalogue points at a supplier and an App Settings tax category (§1).
+    "eixnpos.apps.inventory",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
