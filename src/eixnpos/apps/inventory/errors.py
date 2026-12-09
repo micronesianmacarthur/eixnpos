@@ -43,6 +43,8 @@ REPACK_MAPPING_NOT_FOUND = "repack_mapping_not_found"
 REPACK_NO_MAPPING = "repack_no_mapping"
 REPACK_ZERO_QUANTITY = "repack_zero_quantity"
 REPACK_QTY_TOO_SMALL = "repack_qty_too_small"
+SETTLEMENT_EXCEEDS_REMAINING = "settlement_exceeds_remaining"
+SETTLEMENT_EXCEEDS_OWNER_BALANCE = "settlement_exceeds_owner_balance"
 
 
 def insufficient_stock(product: Any, requested: Decimal, available: Decimal) -> BusinessRule:
@@ -258,6 +260,38 @@ def repack_qty_too_small(ratio: Decimal) -> BusinessRule:
         REPACK_QTY_TOO_SMALL,
         f"A ratio of {ratio} produces less than 0.001 of the other product at this quantity.",
         fields={"ratio": str(ratio)},
+    )
+
+
+# ---------------------------------------------------------------------------------- settlement
+
+
+def settlement_exceeds_remaining(amount: Decimal, remaining: Decimal) -> BusinessRule:
+    """422: a settlement cannot apply more than the contribution still carries (§7, PRD §6.4).
+
+    The contribution's own remainder is inventory's number, so the ceiling that belongs to this
+    table is refused here; the owner-balance ceiling belongs to the customer row and is refused
+    by `customers.services.apply_settlement_credit` under that row's lock.
+    """
+    return BusinessRule(
+        SETTLEMENT_EXCEEDS_REMAINING,
+        f"The contribution has {remaining:.2f} left unapplied; {amount:.2f} requested.",
+        fields={"amount": str(amount), "remaining": str(remaining)},
+    )
+
+
+def settlement_exceeds_owner_balance(amount: Decimal, balance: Decimal) -> BusinessRule:
+    """422: a settlement cannot apply more than the owner currently owes (§7, PRD §6.4).
+
+    The route's early refusal and the locked refusal inside the customers service answer this
+    same stable code, the way both apps already share `version_conflict`: one rule, one code,
+    whichever side finds it first. The locked one is authoritative — this check exists so a
+    hopeless request does not take the customer row's lock to discover it.
+    """
+    return BusinessRule(
+        SETTLEMENT_EXCEEDS_OWNER_BALANCE,
+        f"The owner charge balance is {balance:.2f}; {amount:.2f} cannot be applied.",
+        fields={"amount": str(amount), "owner_charge_balance": str(balance)},
     )
 
 

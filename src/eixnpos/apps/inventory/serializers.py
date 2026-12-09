@@ -284,6 +284,27 @@ class LayerSerializer(serializers.Serializer):
     source_type = serializers.CharField()
 
 
+# ---------------------------------------------------------------------------------- settlement
+
+
+class SettlementApplicationSerializer(serializers.Serializer):
+    """The immutable application a settlement write produced (spec §7, PRD §6.4).
+
+    Answered by `POST /api/contributions/{id}/settle` with the default 200, the way an action
+    route answers its audit document: the amount applied, the contribution it came from and the
+    manager or admin who applied it. A replay of the same `Idempotency-Key` answers this same
+    row rather than a second application.
+    """
+
+    id = serializers.IntegerField()
+    contribution_id = serializers.IntegerField()
+    contribution_reference = serializers.CharField()
+    amount = MoneyField()
+    operator_id = serializers.IntegerField()
+    operator_name = serializers.CharField()
+    at = ShopDateTimeField()
+
+
 # --------------------------------------------------------------------------------- adjustments
 
 

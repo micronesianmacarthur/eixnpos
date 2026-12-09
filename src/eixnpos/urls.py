@@ -6,6 +6,7 @@ from django.http import JsonResponse
 from django.urls import include, path
 
 from eixnpos.apps.app_settings.views import logo_file
+from eixnpos.apps.customers.views import CustomerListView
 from eixnpos.apps.suppliers.views import SupplierListView
 from eixnpos.apps.users.views import StaffListView
 
@@ -31,6 +32,10 @@ urlpatterns = [
     # `api/suppliers/`, exactly as suppliers.md §6 spells the paths.
     path("api/suppliers", SupplierListView.as_view(), name="suppliers-list"),
     path("api/suppliers/", include("eixnpos.apps.suppliers.urls")),
+    # The customer list is written without a trailing slash; the rest of the slice lives under
+    # `api/customers/`, exactly as customers.md §4 spells the paths.
+    path("api/customers", CustomerListView.as_view(), name="customers-list"),
+    path("api/customers/", include("eixnpos.apps.customers.urls")),
     # Inventory's whole `/api` surface, written without a leading slash in its own module exactly
     # as inventory.md §7 spells it (`/api/products`, `/api/receivings`, `/api/repacks`, …).
     path("api/", include("eixnpos.apps.inventory.urls")),

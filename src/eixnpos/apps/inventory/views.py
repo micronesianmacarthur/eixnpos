@@ -15,9 +15,11 @@ Role split (PRD "Users and permissions", §4.5, §4.7; inventory-adjustments §7
 * manager and admin **write** the catalogue, categories, receivings, opening stock, mappings,
   and **start, preview, post and cancel** an adjustment.
 
-The deferred route is named so nobody stubs it: `POST /api/contributions/{id}/settle` calls
-`customers.services.apply_settlement_credit`, and `customers` is built after inventory in the
-build order — it ships with the customers card, never as a placeholder here.
+The deferred route is no longer deferred: `POST /api/contributions/{id}/settle` calls
+`customers.services.apply_settlement_credit` and ships here, with the customers API, because the
+owner contribution and the owner charge balance are one business fact split across two owners
+(README §2.1 rule 6, inventory.md §7). The write locks the contribution row first and the
+customer row second.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from eixnpos.core import pagination
 from eixnpos.core.auth import require_role
 
 from . import adjustments, serializers, services
-from .models import AdjustmentState, Category, Product, ReceivingRecord
+from .models import AdjustmentState, Category, OwnerContribution, Product, ReceivingRecord
 
 #: Every active account may read the inventory screens' data (PRD "Users and permissions").
 READ_ROLES = ("CASHIER", "MANAGER", "ADMIN")
@@ -406,6 +408,35 @@ class RepackHistoryView(APIView):
             page_size=page_size,
         )
         return Response(_serialized_page(rows, serializers.RepackHistorySerializer))
+
+
+# ------------------------------------------------------------------------------------ settlement
+
+
+class ContributionSettleView(APIView):
+    """POST `/api/contributions/{id}/settle` — apply a contribution to the owner balance (§7).
+
+    Manager/admin only, `{amount}` greater than zero and no more than the contribution's
+    remainder or the owner's charge balance (PRD §6.4). One transaction: the contribution row is
+    locked here, `customers.services.apply_settlement_credit` locks the owner row inside it, and
+    the immutable application plus the reduced remainder commit together — a refusal leaves both
+    sides untouched. `Idempotency-Key` scope `inventory.settlement`; no cash-out, and a remainder
+    that exceeds the balance simply stays unapplied.
+    """
+
+    def post(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        payload = _payload(request)
+        try:
+            application = services.settle_contribution(
+                request.user,
+                pk,
+                payload.get("amount"),
+                _idempotency_key(request),
+            )
+        except OwnerContribution.DoesNotExist:
+            raise Http404 from None
+        return Response(serializers.SettlementApplicationSerializer(application).data)
 
 
 # ------------------------------------------------------------------------------------ valuation

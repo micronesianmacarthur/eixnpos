@@ -87,7 +87,7 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | `GET` | `/api/products/low-stock` | the authoritative list the dashboard counts |
 | `GET` | `/api/products/{id}/movements` | ledger, paginated |
 | `GET` | `/api/inventory/valuation` | current remaining FIFO value per product and in total; non-stock products excluded (PRD §13) |
-| `POST` | `/api/contributions/{id}/settle` | manager/admin only; reduces the owner's credit through `customers.services.apply_settlement_credit(amount)`, taking the inventory row lock first (README rule 6) |
+| `POST` | `/api/contributions/{id}/settle` | manager/admin only; `{amount}` ≤ the contribution's remainder and the owner's charge balance; reduces the owner's credit through `customers.services.apply_settlement_credit(amount, reference, operator)`, taking the inventory row lock first (README rule 6); `Idempotency-Key` scope `inventory.settlement`; no cash-out |
 
 ## 8. Frontend
 

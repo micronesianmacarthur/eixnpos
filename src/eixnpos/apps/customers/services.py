@@ -11,11 +11,12 @@ What this module imports is the coupling budget of docs/spec/README.md §2.1 and
   `core.idempotency`, `core.auth`);
 - `app_settings.services` for the global default credit limit (function-local: it belongs to
   another app and this module must not load its models when imported);
-- `inventory.services.unapplied_contribution_total` for the owner's unapplied remainder
-  (function-local, and only from `clear_owner`). That is the `inventory ↔ customers` edge,
-  README §2.1 rule 6: the writers on the other side lock the contribution row first, so this
-  side locks the customer row first and only then reads the remainder — a settlement in flight
-  still makes the read see an unapplied amount, so the flag cannot slip away from it.
+- `inventory.services` for the owner's contribution rows, settlement history and unapplied
+  remainder (function-local; the owner panel and `clear_owner`). That is the
+  `inventory ↔ customers` edge, README §2.1 rule 6: the writers on the other side lock the
+  contribution row first, so this side locks the customer row first and only then reads the
+  remainder — a settlement in flight still makes the read see an unapplied amount, so the flag
+  cannot slip away from it.
 
 The balance is only ever moved here, under `select_for_update`, and each movement appends to the
 immutable ledger (`CustomerAccountActivity`) in the same transaction. `version` increments with
@@ -35,10 +36,11 @@ from decimal import Decimal
 from typing import Any, cast
 
 from django.db import IntegrityError, transaction
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from eixnpos.core import idempotency
+from eixnpos.core import idempotency, pagination
 from eixnpos.core.auth import require_role
 from eixnpos.core.money import quantize_money
 from eixnpos.core.sequences import next_number
@@ -60,6 +62,22 @@ PAYMENT_SCOPE = "customers.payment"
 
 #: The roles that may change master data, the credit profile or the owner flag (PRD §"Users").
 MANAGER_ROLES = ("MANAGER", "ADMIN")
+
+#: PRD §7: the till's F2 modal caps its answer at about this many active hits.
+SEARCH_RESULT_LIMIT = 20
+
+#: The list filters' three values; the default is the PRD's active view (PRD §5).
+STATUS_FILTERS = ("active", "archived", "all")
+
+#: PRD §5's sort choices: name A-Z (default), last updated, balance.
+SORT_FIELDS = {
+    "name": ("name", "pk"),
+    "updated": ("-updated_at", "-pk"),
+    "balance": ("-credit_balance", "name", "pk"),
+}
+
+#: The two orders `/activity` accepts; newest first is the PRD's display order (§6.4).
+ACTIVITY_ORDERS = {"asc": ("at", "pk"), "desc": ("-at", "-pk")}
 
 #: `PAY-` + six digits; the only rendering of a payment number (decision C2, spec §3).
 REFERENCE_PREFIX = "PAY-"
@@ -128,7 +146,8 @@ class PaymentDTO:
     """A recorded payment and its display reference (spec §2, PRD §4.4).
 
     ``reference`` is `PAY-NNNNNN`; ``balance_after`` is the snapshot the receipt shows and the
-    row keeps forever (PRD §4.2, §14).
+    row keeps forever (PRD §4.2, §14). ``operator_name`` is the display name the payment list
+    and the receipt render; a caller reading it never touches the users app.
     """
 
     id: int
@@ -142,6 +161,98 @@ class PaymentDTO:
     operator_id: int
     at: datetime
     balance_after: Decimal
+    operator_name: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityDTO:
+    """One row of a credit customer's ledger, with the running balance the screen shows (§4).
+
+    ``running_balance`` is the balance immediately after this movement — the stored
+    ``balance_after`` — so a page of rows reconciles against the header balance without the
+    client recomputing a single charge (PRD §6.4, acceptance #12). The amount is always
+    positive and ``direction`` carries the sign; ``payment_reference`` is the `PAY-` number the
+    receipt link opens, null for a charge or a settlement.
+    """
+
+    id: int
+    at: datetime
+    kind: str
+    amount: Decimal
+    direction: str
+    balance_after: Decimal
+    running_balance: Decimal
+    reference: str | None
+    payment_id: int | None
+    payment_reference: str | None
+    sale_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class CustomerSearchHit:
+    """One row of the till's F2 customer search (PRD §7).
+
+    Name only, active only, about twenty hits: ``contact`` is the phone or, failing that, the
+    email, and the two credit figures are the hint the sale screen needs before it offers On
+    Account. Money is 2dp `Decimal`; the serializer renders the string (ADR 0013).
+    """
+
+    id: int
+    name: str
+    contact: str | None
+    credit_enabled: bool
+    credit_balance: Decimal
+    available_credit: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerPanel:
+    """The owner account panel: the charge balance plus inventory's contributions and history.
+
+    ``customer`` is the owner as the detail header renders it; ``contributions`` and
+    ``settlements`` are inventory's DTOs relayed unchanged (README §2.1 rule 2 — this app never
+    joins that table), and ``unapplied_contribution_total`` is its aggregate. The panel stays
+    readable for a customer that is **not** the owner: the flag is false and the inventory
+    figures are empty/zero, because contributions belong to the single owner account and not to
+    whichever customer the screen happens to be showing (PRD §3.5).
+    """
+
+    customer: CustomerDTO
+    owner_charge_balance: Decimal
+    unapplied_contribution_total: Decimal
+    contributions: tuple[Any, ...]
+    settlements: tuple[Any, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AuditDTO:
+    """One customer master-history row as the trail screen renders it (PRD §6.6, §9).
+
+    One row per changed field, values as text because history is evidence, and the actor as
+    identity plus display name so the trail stays readable after an account is archived.
+    """
+
+    id: int
+    at: datetime
+    actor_id: int
+    actor_name: str
+    action: str
+    field: str | None
+    old_value: str | None
+    new_value: str | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CashPaymentsInSession:
+    """Cash paid against accounts inside one half-open window — the Close coupling read (§2).
+
+    `close` adds `total` to the drawer's expected cash and reports `count` beside it; a card or
+    cheque payment never touches the drawer, so it never appears here (PRD §4.5).
+    """
+
+    count: int
+    total: Decimal
 
 
 # --------------------------------------------------------------------------------------- reads
@@ -166,6 +277,209 @@ def available_credit(customer: Customer | CustomerDTO) -> Decimal:
 def payment_reference(number: int) -> str:
     """Render a payment number as `PAY-000001`; the only place the format lives (decision C2)."""
     return f"{REFERENCE_PREFIX}{int(number):0{REFERENCE_DIGITS}d}"
+
+
+def customer_page(
+    *,
+    search: Any = None,
+    status: Any = None,
+    owner: Any = None,
+    credit: Any = None,
+    sort: Any = None,
+    page: int = 1,
+    page_size: int = pagination.DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of the customer list, filtered and ordered as PRD §5 asks (spec §4).
+
+    The default view is active customers by name (PRD §5); `status` accepts active/archived/all,
+    `owner` and `credit` are tri-state flags (absent means "any"), search is a partial,
+    case-insensitive name match, and the three sorts are the PRD's. The page is the shared
+    `{count, page, page_size, pages, results[]}` shape with `CustomerDTO` rows, so the view only
+    shapes them.
+    """
+    customers = Customer.objects.all()
+
+    text = "" if search is None else str(search).strip()
+    if text:
+        customers = customers.filter(name__icontains=text)
+
+    wanted = "active" if status is None or not str(status).strip() else str(status).strip().lower()
+    if wanted not in STATUS_FILTERS:
+        raise ValidationError({"status": ["Choose active, archived or all."]})
+    if wanted != "all":
+        customers = customers.filter(is_active=wanted == "active")
+
+    owner_flag = _flag_filter("owner", owner)
+    if owner_flag is not None:
+        customers = customers.filter(is_owner=owner_flag)
+    credit_flag = _flag_filter("credit", credit)
+    if credit_flag is not None:
+        customers = customers.filter(credit_enabled=credit_flag)
+
+    ordering = SORT_FIELDS.get("name" if sort is None else str(sort).strip().lower())
+    if ordering is None:
+        raise ValidationError({"sort": ["Choose name, updated or balance."]})
+
+    return pagination.paginate(
+        customers.order_by(*ordering),
+        page=page,
+        page_size=page_size,
+        serialize=_dto,
+    )
+
+
+def search(query: Any, limit: int = SEARCH_RESULT_LIMIT) -> list[CustomerSearchHit]:
+    """The till's F2 search: name only, active only, capped (PRD §7, spec §4).
+
+    A blank query answers nothing — an empty box must not list the whole shop — and the cap is
+    applied in SQL so a one-letter term cannot drag a large catalogue into the modal. Archived
+    customers never appear: they cannot be attached to a new sale (PRD §7).
+    """
+    text = "" if query is None else str(query).strip()
+    if not text:
+        return []
+    rows = Customer.objects.filter(is_active=True, name__icontains=text).order_by("name", "pk")[
+        : max(1, int(limit))
+    ]
+    return [_search_hit(row) for row in rows]
+
+
+def payments_page(
+    customer_id: Customer | CustomerDTO | int,
+    *,
+    page: int = 1,
+    page_size: int = pagination.DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of a customer's payments, newest first (spec §4, PRD §4.4).
+
+    The rows are the immutable receipt records, each carrying its `PAY-` reference and the
+    balance it left behind; a payment can be re-read here forever, which is what the receipt
+    drill-through opens.
+    """
+    rows = CustomerPayment.objects.filter(customer_id=_pk(customer_id)).select_related(
+        "customer", "operator"
+    )
+    return pagination.paginate(
+        rows.order_by("-at", "-pk"),
+        page=page,
+        page_size=page_size,
+        serialize=_payment_dto,
+    )
+
+
+def activity_page(
+    customer_id: Customer | CustomerDTO | int,
+    *,
+    page: int = 1,
+    page_size: int = pagination.DEFAULT_PAGE_SIZE,
+    order: Any = None,
+) -> dict[str, Any]:
+    """One page of the account ledger with each row's running balance (spec §4, PRD §6.4).
+
+    `order=desc` (the default) is the PRD's newest-first screen; `order=asc` is chronological,
+    which is how a reconciliation reads. Either way every row carries the balance immediately
+    after it, stored when the row was written (acceptance #12) — the running balance is not
+    recomputed from today's data, so history stays true after a later settlement.
+    """
+    wanted = "desc" if order is None or not str(order).strip() else str(order).strip().lower()
+    ordering = ACTIVITY_ORDERS.get(wanted)
+    if ordering is None:
+        raise ValidationError({"order": ["Choose asc or desc."]})
+    rows = CustomerAccountActivity.objects.filter(customer_id=_pk(customer_id)).select_related(
+        "payment"
+    )
+    return pagination.paginate(
+        rows.order_by(*ordering),
+        page=page,
+        page_size=page_size,
+        serialize=_activity_dto,
+    )
+
+
+def audit_page(
+    customer_id: Customer | CustomerDTO | int,
+    *,
+    page: int = 1,
+    page_size: int = pagination.DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of the append-only customer master history, newest first (PRD §6.6, §9).
+
+    The route is manager/admin only; this read answers the rows, one per changed field, as the
+    audit trail screen renders them. An archived customer keeps its trail (README §7).
+    """
+    rows = CustomerAuditEntry.objects.filter(subject_id=_pk(customer_id)).select_related("actor")
+    return pagination.paginate(
+        rows.order_by("-at", "-pk"),
+        page=page,
+        page_size=page_size,
+        serialize=_audit_dto,
+    )
+
+
+def owner_balance(customer: Customer | CustomerDTO | int | None = None) -> Decimal:
+    """The flagged owner's charge balance, read without locking (PRD §3.5, spec §2).
+
+    The settlement path uses this as its pre-check; the authoritative ceiling is re-read under
+    the owner row's lock inside `apply_settlement_credit`, so a concurrent payment cannot let a
+    settlement through a bound that no longer holds. Pass a customer to read that record's own
+    balance instead of the flagged owner's.
+    """
+    if customer is not None:
+        return quantize_money(Customer.objects.get(pk=_pk(customer)).credit_balance)
+    owner = Customer.objects.filter(is_owner=True, is_active=True).order_by("pk").first()
+    if owner is None:
+        raise errors.no_owner_account()
+    return quantize_money(owner.credit_balance)
+
+
+def owner_panel(customer: Customer | CustomerDTO | int) -> OwnerPanel:
+    """The owner account panel: charge balance, remainder, contributions and settlements (§4).
+
+    Charge balance is this app's; the contribution rows, their unapplied total and the
+    settlement history are inventory's and arrive as DTOs through its named reads — this
+    function never joins that table (README §2.1 rules 2 and 6). A customer that is not the
+    flagged owner answers an empty panel with `is_owner` false, because contributions belong to
+    the single owner account (PRD §3.5).
+    """
+    customer_dto = get(customer)
+    if not customer_dto.is_owner:
+        return OwnerPanel(
+            customer=customer_dto,
+            owner_charge_balance=Decimal("0.00"),
+            unapplied_contribution_total=Decimal("0.00"),
+            contributions=(),
+            settlements=(),
+        )
+
+    from eixnpos.apps.inventory.services import (  # function-local: README §2.1 rule 2
+        owner_contributions,
+        owner_settlements,
+        unapplied_contribution_total,
+    )
+
+    return OwnerPanel(
+        customer=customer_dto,
+        owner_charge_balance=customer_dto.credit_balance,
+        unapplied_contribution_total=quantize_money(unapplied_contribution_total()),
+        contributions=tuple(owner_contributions()),
+        settlements=tuple(owner_settlements()),
+    )
+
+
+def cash_payments_in_session(start: datetime, end: datetime) -> CashPaymentsInSession:
+    """Cash paid against accounts in `[start, end)` — the `close → customers` read (README §2.1).
+
+    Close adds the total to the drawer's expected cash and lists the payments received as their
+    own line, separate from sales takings (PRD §4.5). Only `CASH` counts: card and cheque money
+    never entered the drawer. The window is half-open so two adjacent sessions cannot both
+    claim the instant a session closed (README §4).
+    """
+    window = CustomerPayment.objects.filter(method=PaymentMethod.CASH, at__gte=start, at__lt=end)
+    total = window.aggregate(total=Sum("amount"))["total"]
+    return CashPaymentsInSession(
+        count=window.count(),
+        total=quantize_money(total or Decimal("0.00")),
+    )
 
 
 # ------------------------------------------------------------------------------------- writing
@@ -529,6 +843,113 @@ def record_payment(
 # ------------------------------------------------------------------------------------ internals
 
 
+def apply_settlement_credit(
+    amount: Any,
+    reference: str | None,
+    operator: Any,
+) -> Decimal:
+    """Apply an owner contribution settlement to the owner's charge balance (spec §2, §7).
+
+    Called by `inventory.services.settle_contribution` **inside its transaction, after it has
+    locked the contribution row** (README §2.1 rule 6's lock order: inventory row first, then
+    the customer row this function locks). Manager/admin only — the panel's Apply action is
+    theirs (PRD §3.5) — and `0 < amount <= credit_balance`; the ceiling is checked here, under
+    the row lock, because the balance is this app's number and an unlocked pre-check could pass
+    against a balance a concurrent payment then reduced.
+
+    The balance falls, `version` moves so a stale edit form answers `409 version_conflict`, and
+    one immutable `SETTLEMENT` activity row references the contribution. There is no cash-out:
+    an unapplied remainder simply stays on the contribution for a later charge (PRD §3.6).
+    """
+    require_role(operator, *MANAGER_ROLES)
+    value = validation.clean_positive_money("amount", amount)
+    reference_text = "" if reference is None else str(reference).strip()
+
+    with transaction.atomic():
+        owner = (
+            Customer.objects.select_for_update()
+            .filter(is_owner=True, is_active=True)
+            .order_by("pk")
+            .first()
+        )
+        if owner is None:
+            raise errors.no_owner_account()
+        if value > owner.credit_balance:
+            raise errors.settlement_exceeds_owner_balance(value, owner.credit_balance)
+        owner.credit_balance = quantize_money(owner.credit_balance - value)
+        owner.version += 1
+        owner.save(update_fields=["credit_balance", "version", "updated_at"])
+        _record_activity(
+            owner,
+            ActivityKind.SETTLEMENT,
+            value,
+            ActivityDirection.CREDIT,
+            reference=reference_text or None,
+        )
+        return quantize_money(owner.credit_balance)
+
+
+def _flag_filter(field: str, value: Any) -> bool | None:
+    """An optional list filter: absent means "either", otherwise true or false (PRD §5)."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in ("true", "1"):
+        return True
+    if text in ("false", "0"):
+        return False
+    raise ValidationError({field: ["Enter true or false."]})
+
+
+def _search_hit(customer: Customer) -> CustomerSearchHit:
+    """One F2 result: the name, one contact hint and the credit figures (PRD §7)."""
+    return CustomerSearchHit(
+        id=customer.pk,
+        name=customer.name,
+        contact=customer.phone or customer.email,
+        credit_enabled=customer.credit_enabled,
+        credit_balance=quantize_money(customer.credit_balance),
+        available_credit=available_credit(customer),
+    )
+
+
+def _activity_dto(activity: CustomerAccountActivity) -> ActivityDTO:
+    """One ledger row with its stored balance-after as the running balance (acceptance #12)."""
+    balance = quantize_money(activity.balance_after)
+    return ActivityDTO(
+        id=activity.pk,
+        at=activity.at,
+        kind=activity.kind,
+        amount=quantize_money(activity.amount),
+        direction=activity.direction,
+        balance_after=balance,
+        running_balance=balance,
+        reference=activity.reference,
+        payment_id=activity.payment_id,
+        payment_reference=(
+            None if activity.payment_id is None else payment_reference(activity.payment.number)
+        ),
+        sale_id=activity.sale_id,
+    )
+
+
+def _audit_dto(entry: CustomerAuditEntry) -> AuditDTO:
+    """One audit row as text values and an actor identity pair (README §7)."""
+    return AuditDTO(
+        id=entry.pk,
+        at=entry.at,
+        actor_id=entry.actor_id,
+        actor_name=entry.actor.display_name,
+        action=entry.action,
+        field=entry.field,
+        old_value=entry.old_value,
+        new_value=entry.new_value,
+        reason=entry.reason,
+    )
+
+
 def _create(actor: Any, values: dict[str, Any]) -> Customer:
     """The insert plus its per-field audit rows, inside one transaction."""
     with transaction.atomic():
@@ -853,6 +1274,7 @@ def _payment_dto(payment: CustomerPayment) -> PaymentDTO:
         operator_id=payment.operator_id,
         at=payment.at,
         balance_after=quantize_money(payment.balance_after),
+        operator_name=payment.operator.display_name,
     )
 
 
@@ -864,21 +1286,39 @@ def _pk(customer: Customer | CustomerDTO | int) -> int:
 
 
 __all__ = [
+    "ACTIVITY_ORDERS",
     "CREATE_SCOPE",
     "MANAGER_ROLES",
     "PAYMENT_SCOPE",
+    "SEARCH_RESULT_LIMIT",
+    "SORT_FIELDS",
+    "STATUS_FILTERS",
+    "ActivityDTO",
+    "AuditDTO",
+    "CashPaymentsInSession",
     "CustomerDTO",
+    "CustomerSearchHit",
+    "OwnerPanel",
     "PaymentDTO",
+    "activity_page",
+    "apply_settlement_credit",
     "archive",
+    "audit_page",
     "available_credit",
+    "cash_payments_in_session",
     "charge_account",
     "clear_owner",
     "create",
+    "customer_page",
     "get",
+    "owner_balance",
+    "owner_panel",
     "payment_reference",
+    "payments_page",
     "record_payment",
     "release_credit",
     "restore",
+    "search",
     "set_owner",
     "update",
 ]
