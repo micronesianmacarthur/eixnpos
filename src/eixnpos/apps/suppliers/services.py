@@ -195,7 +195,13 @@ def recent_receivings(
         if not _inventory_absent(exc):
             raise
         return []
-    rows = inventory.receiving_history_for_supplier(pk, limit)
+    # The receiving read itself lands with inventory's receiving card (§4). Until then the
+    # module exists without it, and "no history yet" is the honest answer — the same answer this
+    # function gave while the whole module was absent.
+    history = getattr(inventory, "receiving_history_for_supplier", None)
+    if history is None:
+        return []
+    rows = history(pk, limit)
     return [_as_mapping(row) for row in rows]
 
 
