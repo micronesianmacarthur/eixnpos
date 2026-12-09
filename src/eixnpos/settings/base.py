@@ -33,6 +33,8 @@ INSTALLED_APPS = [
     "eixnpos.apps.suppliers",
     # Fourth: the catalogue points at a supplier and an App Settings tax category (§1).
     "eixnpos.apps.inventory",
+    # Fifth: sales, inventory settlement and close all point at a customer (§9).
+    "eixnpos.apps.customers",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
