@@ -87,6 +87,8 @@ def make_contribution(operator: User, amount: str = "500.00") -> OwnerContributi
 
 
 def test_a_partial_settlement_reduces_both_sides():
+    """§6 Settlement — a partial application reduces both the owner balance and the
+    contribution remainder."""
     manager = make_user()
     owner = make_owner(balance="120.00")
     contribution = make_contribution(manager, "500.00")
@@ -124,6 +126,7 @@ def test_the_owner_version_moves_so_a_stale_edit_form_loses():
 
 
 def test_an_over_balance_settlement_is_refused_with_neither_side_moved():
+    """§6 Settlement — an over-balance amount is refused with neither side moved."""
     manager = make_user()
     owner = make_owner(balance="100.00")
     contribution = make_contribution(manager, "500.00")
@@ -175,6 +178,7 @@ def test_a_settlement_never_pays_out_the_excess():
 
 
 def test_a_replayed_settlement_key_answers_the_first_application():
+    """§6 Settlement — a replayed key answers the first application."""
     manager = make_user()
     owner = make_owner(balance="500.00")
     contribution = make_contribution(manager, "500.00")
@@ -254,6 +258,8 @@ def test_the_owner_panel_reads_see_the_settled_rows():
 
 
 def test_cash_payments_in_session_counts_only_cash_inside_the_window():
+    """§6 Cash payments for close — `cash_payments_in_session` counts `CASH` only, inside a
+    half-open window (PRD §4.5); the PRD row the §6 table names only obliquely."""
     cashier = make_user(Role.CASHIER.value)
     manager = make_user()
     paid_by_cash = make_owner(balance="100.00")
