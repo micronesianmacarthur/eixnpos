@@ -5,10 +5,10 @@ a version is stale, whether a supplier may be archived, or what a duplicate mean
 what lets a script or a test receive the same refusal as the screen (AGENTS.md §2, spec/README §2).
 
 The module imports its own models, the shared kernel and nothing else at import time. Inventory
-does not exist yet and will import this app for the `Product.supplier` FK, so every read that
-belongs to it — a product count, receiving history — is a **function-local** import of
+imports this app for the `Product.supplier` FK, and until its `services` module is built every
+read that belongs to it — a product count, receiving history — is a **function-local** import of
 `eixnpos.apps.inventory.services`; the spec's circular-import note (§5) and §8 rows "Circular
-import" and "Coupling" are what that shape keeps true. Until inventory lands those reads answer
+import" and "Coupling" are what that shape keeps true. Until that module lands those reads answer
 `0`, `None` and `[]` with a comment naming the owner, never a fake aggregate over a table this
 app does not own.
 
@@ -146,11 +146,11 @@ def options() -> list[tuple[int, str]]:
 def active_product_count(supplier: Supplier | SupplierDTO | int) -> int:
     """Active products defaulting to this supplier (spec §4, PRD §1.4).
 
-    Inventory owns products and does not exist yet, so the honest answer is zero while its
-    service module is absent. The import is inside the function on purpose: inventory imports
-    this app for the `Product.supplier` FK, and a module-level import would be the cycle spec §5
-    warns about. When inventory lands, `active_product_count_for_supplier` is the owner's query
-    and this function only relays it.
+    Inventory owns products and its `services` module is not built yet, so the honest answer is
+    zero while that module is absent. The import is inside the function on purpose: inventory
+    imports this app for the `Product.supplier` FK, and a module-level import would be the cycle
+    spec §5 warns about. When inventory's services land, `active_product_count_for_supplier` is
+    the owner's query and this function only relays it.
     """
     pk = _pk(supplier)
     try:
@@ -179,12 +179,18 @@ def recent_receivings(
 ) -> list[dict[str, Any]]:
     """The last ``limit`` receiving records for a supplier, from inventory (spec §5).
 
-    Empty while inventory is absent. Each row is relayed as a mapping: inventory's service owns
-    the shape and this app must not re-implement its query (spec §2.1 coupling rules).
+    Empty while inventory's services module is absent. Each row is relayed as a mapping:
+    inventory's service owns the shape and this app must not re-implement its query
+    (spec §2.1 coupling rules).
     """
     pk = _pk(supplier)
     try:
-        from eixnpos.apps.inventory import services as inventory
+        # `importlib` rather than `from … import services`: since inventory's tables landed the
+        # package exists before its `services` module does, and the from-import would raise a
+        # plain ImportError that `_inventory_absent` must not treat as a working install.
+        import importlib
+
+        inventory = importlib.import_module("eixnpos.apps.inventory.services")
     except ModuleNotFoundError as exc:
         if not _inventory_absent(exc):
             raise
