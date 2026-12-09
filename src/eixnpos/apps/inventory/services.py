@@ -527,6 +527,20 @@ def receiving_history_for_supplier(supplier_id: int, limit: int = 10) -> list[Re
     return [_receiving_summary(record) for record in records]
 
 
+def unapplied_contribution_total() -> Decimal:
+    """The owner's unapplied contribution remainder as one money amount (README §2.1).
+
+    Contributions and their `remaining` are inventory's table (PRD §6.3); the Customers owner
+    panel and `customers.clear_owner` may only ask for the number, never read the rows. This is
+    the read half of the declared `inventory ↔ customers` edge, and it is the fact that blocks
+    the owner flag from moving: the flag cannot be cleared while any contribution is still
+    unapplied (PRD §3.3). The caller locks the customer row first and reads this second, which
+    is the lock order README §2.1 rule 6 writes down for the two-way edge.
+    """
+    total = OwnerContribution.objects.aggregate(total=Sum("remaining"))["total"]
+    return quantize_money(total or Decimal("0.00"))
+
+
 def _receiving_summary(record: ReceivingRecord) -> ReceivingSummary:
     """One record as the history's row: identity, operator and the immutable line totals (§4).
 
