@@ -484,3 +484,23 @@ def test_a_rename_invalidates_the_options_cache():
     services.update(actor, acme, {"name": "ACME SUPPLIES"}, 1)
 
     assert services.options() == [(acme.pk, "ACME SUPPLIES")]
+
+
+def test_assert_active_returns_an_active_supplier_and_refuses_an_archived_one():
+    """README §2.1: inventory's `assert_active` edge returns the DTO or a stable refusal."""
+    actor = make_actor()
+    supplier = services.create(actor, {"name": "ACME", "phone": "111"})
+
+    active = services.assert_active(supplier)
+    assert active.id == supplier.pk
+    assert active.phone == "111"
+    assert services.assert_active(supplier.pk).id == supplier.pk
+
+    services.archive(actor, supplier, "Stopped trading")
+    error = refused(lambda: services.assert_active(supplier.pk))
+
+    assert error.code == errors.SUPPLIER_INACTIVE
+    assert error.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "archived" in error.message
+    with pytest.raises(Supplier.DoesNotExist):
+        services.assert_active(999_999)

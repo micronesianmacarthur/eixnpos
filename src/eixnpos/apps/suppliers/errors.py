@@ -22,6 +22,7 @@ SUPPLIER_EXISTS = "supplier_exists"
 VERSION_CONFLICT = "version_conflict"
 SUPPLIER_ALREADY_ARCHIVED = "supplier_already_archived"
 SUPPLIER_NOT_ARCHIVED = "supplier_not_archived"
+SUPPLIER_INACTIVE = "supplier_inactive"
 
 
 def supplier_exists(pk: int, name: str) -> BusinessRule:
@@ -62,4 +63,17 @@ def not_archived() -> BusinessRule:
     return BusinessRule(
         SUPPLIER_NOT_ARCHIVED,
         "This supplier is not archived.",
+    )
+
+
+def supplier_inactive(name: str) -> BusinessRule:
+    """422: an archived supplier cannot be the source of new goods (spec §9, PRD §1.4).
+
+    The supplier stays resolvable on every receiving record that already names it; what it may
+    not do is take a *new* receiving record. The code is inventory's cue to re-open the picker
+    on an active supplier, so it is stable surface like every other refusal here.
+    """
+    return BusinessRule(
+        SUPPLIER_INACTIVE,
+        f"{name} is archived; choose an active supplier.",
     )

@@ -1,17 +1,20 @@
-"""The Inventory kernel: the SKU rule, FIFO consumption/restore and the catalogue services.
+"""The Inventory kernel: the SKU rule, FIFO, catalogue, receiving and opening stock.
 
 §2 and §3 of docs/spec/inventory.md put every rule about a product's code, a cost layer and a
-stock movement here; the catalogue lifecycle (§1's mutable Product and Category) is here too.
-Views check the caller's role and shape a response; they never decide what a valid SKU is, which
-layer a sale takes, or whether a product may be archived. That split is what lets a script or a
-test receive the same refusal as the screen (AGENTS.md §2).
+stock movement here; §4 (receiving) and §6 (opening stock) join it in this module, with the
+catalogue lifecycle (§1's mutable Product and Category) alongside. Views check the caller's role
+and shape a response; they never decide what a valid SKU is, which layer a sale takes, or whether
+a product may be archived. That split is what lets a script or a test receive the same refusal as
+the screen (AGENTS.md §2).
 
 What this module imports is the coupling budget of docs/spec/README.md §2.1 and nothing more:
 
-- this app's own `models` and the shared kernel (`eixnpos.core.money`, `core.pagination`);
-- `app_settings.services` for the seeded tax band, **function-locally**. App Settings imports its
+- this app's own `models` and the shared kernel (`eixnpos.core.money`, `core.pagination`,
+  `core.idempotency`);
+- `app_settings.services` for the seeded tax band and the default margin, and
+  `suppliers.services` for `assert_active` — both **function-locally**. Those apps import their
   own models at module level, and the §9 "Coupling" row is that importing this module loads no
-  other app's models — so the read is a call, not an import edge at load time.
+  other app's models, so each read is a call, not an import edge at load time.
 
 Reads other apps consume return dataclasses, never a model of this app: a sale gets a `ProductDTO`
 or a `MovementDTO`, and `suppliers.services.active_product_count` late-imports
@@ -30,18 +33,21 @@ Two things the spec's shorthand leaves to this implementation, both stated where
 
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
 from django.db.models import DecimalField, F, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from eixnpos.core import idempotency
 from eixnpos.core.money import quantize_money, quantize_quantity
 from eixnpos.core.pagination import DEFAULT_PAGE_SIZE, paginate
 
@@ -50,9 +56,20 @@ from .models import (
     Category,
     FifoLayer,
     InventoryAuditEntry,
+    OwnerContribution,
     Product,
+    ReceivingLine,
+    ReceivingRecord,
+    Source,
     StockMovement,
 )
+
+#: Submission scopes, `<app>.<operation>` (README §6, §4 step 6, §6).
+RECEIVE_SCOPE = "inventory.receive"
+OPENING_STOCK_SCOPE = "inventory.opening_stock"
+
+#: The opening-stock CSV columns, in PRD §5's order. The command refuses a file missing any.
+OPENING_STOCK_COLUMNS = ("name", "category", "cost", "qty", "price", "min_stock")
 
 #: The fields a create may write. Stock and lifecycle are not among them: `on_hand_qty` comes
 #: from receiving/opening stock, and `is_active` changes only through archive and restore.
@@ -73,8 +90,27 @@ _CREATE_FIELDS = frozenset(
 #: An edit adds the optional reason copied onto each changed field's audit row (PRD §5).
 _UPDATE_FIELDS = _CREATE_FIELDS | {"reason"}
 
+#: The keys a receiving header and a receiving line may carry (§4; header PRD §2.3, line §2.4).
+_HEADER_FIELDS = frozenset({"supplier", "supplier_ref", "owner_contribution_amount"})
+_LINE_FIELDS = frozenset(
+    {
+        "product",
+        "product_id",
+        "name",
+        "category",
+        "qty",
+        "unit_cost",
+        "retail_price",
+        "update_master",
+        "min_stock_level",
+    }
+)
+
 #: The SKU's alphabet: a "consonant" is a letter that is not one of these (PRD §1.5).
 _VOWELS = frozenset("AEIOU")
+
+#: A run of whitespace, collapsed to one space by `normalise_name` (the product duplicate key).
+_WHITESPACE_RE = re.compile(r"\s+")
 
 #: The width `Product.sku` allows. A temporary value fits so the insert can learn its id.
 _PENDING_PREFIX = "pending-"
@@ -132,6 +168,25 @@ class FifoValuation:
     sku: str
     qty: Decimal
     value: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ReceivingSummary:
+    """One posted delivery as the supplier's history renders it (spec §5, PRD §2.1).
+
+    `total_cost` is the sum of the immutable line costs (`qty x unit_cost`, 2dp half-up), not a
+    recalculation from today's master prices. `operator_name` is the account's display name so
+    the history reads as a person, not an id; the id stays for a client that links to it.
+    """
+
+    id: int
+    at: datetime
+    supplier_id: int
+    supplier_ref: str | None
+    operator_id: int
+    operator_name: str
+    line_count: int
+    total_cost: Decimal
 
 
 def get_product(product_id: int | Product) -> ProductDTO:
@@ -216,6 +271,61 @@ def active_product_count_for_supplier(supplier_id: int) -> int:
     lose by retiring the vendor, and history does not count (PRD §1.4).
     """
     return Product.objects.filter(supplier_id=supplier_id, is_active=True).count()
+
+
+def receiving_history_for_supplier(supplier_id: int, limit: int = 10) -> list[ReceivingSummary]:
+    """The last ``limit`` deliveries from this supplier, newest first (spec §5, PRD §2.1).
+
+    `suppliers.services.recent_receivings` relays this; it is a read of *our* table behind the
+    supplier card, so the supplier app never joins it (README §2.1 rule 2). Archived suppliers
+    keep their history — the records are append-only — and each row is a DTO with the batch
+    timestamp, the supplier's own reference, the operator and the immutable line totals.
+    """
+    count = max(1, int(limit))
+    records = list(
+        ReceivingRecord.objects.filter(supplier_id=supplier_id)
+        .select_related("operator")
+        .order_by("-at", "-pk")[:count]
+    )
+    if not records:
+        return []
+
+    totals: dict[int, dict[str, Any]] = {}
+    for row in ReceivingLine.objects.filter(record_id__in=[record.pk for record in records]).values(
+        "record_id", "qty", "unit_cost"
+    ):
+        bucket = totals.setdefault(row["record_id"], {"line_count": 0, "total": Decimal("0")})
+        bucket["line_count"] += 1
+        bucket["total"] += quantize_money(row["qty"] * row["unit_cost"])
+
+    return [
+        ReceivingSummary(
+            id=record.pk,
+            at=record.at,
+            supplier_id=record.supplier_id,
+            supplier_ref=record.supplier_ref,
+            operator_id=record.operator_id,
+            operator_name=record.operator.display_name,
+            line_count=totals.get(record.pk, {}).get("line_count", 0),
+            total_cost=quantize_money(totals.get(record.pk, {}).get("total", Decimal("0"))),
+        )
+        for record in records
+    ]
+
+
+def retail_prefill(cost: Any) -> Decimal:
+    """The suggested retail price: ``cost x (1 + default_margin/100)``, half-up (spec §4).
+
+    A **prefill only** (PRD §2.6): the client may show it beside the retail input and the operator
+    decides what to save; this function stores nothing and the receiving line keeps whatever was
+    entered. The margin comes from App Settings through its own service, function-locally so
+    importing this module loads no other app's modules (§9 Coupling).
+    """
+    from eixnpos.apps.app_settings.services import get as get_settings
+
+    amount = validation.clean_money(cost, "cost", required=True)
+    margin = get_settings().default_margin
+    return quantize_money(amount * (Decimal("1") + margin / Decimal("100")))
 
 
 # ----------------------------------------------------------------------------------------- SKU
@@ -517,36 +627,11 @@ def restore_stock(
     A void or a return restores the quantity it took at the exact unit cost the sale line
     captured. The old layer may already have been consumed downstream, so re-incrementing it
     would invent stock that has since been sold; a new layer at the supplied cost is the only
-    honest record. One movement and an on-hand increment accompany it.
+    honest record. One movement and an on-hand increment accompany it — `_stock_in` is the one
+    writer both this and receiving use, so the layer, its movement and the product can never
+    disagree about what happened.
     """
-    quantity = validation.clean_positive_quantity(qty)
-    cost = validation.clean_money(unit_cost, "unit_cost", required=True)
-    source_type, source_id = validation.clean_source(source)
-    pk = _pk(product_id)
-
-    with transaction.atomic():
-        product = Product.objects.select_for_update().get(pk=pk)
-        layer = FifoLayer.objects.create(
-            product=product,
-            qty_received=quantity,
-            qty_remaining=quantity,
-            unit_cost=cost,
-            received_at=timezone.now(),
-            source_type=source_type,
-            source_id=source_id,
-        )
-        on_hand = product.on_hand_qty + quantity
-        StockMovement.objects.create(
-            product=product,
-            qty_delta=quantity,
-            source_type=source_type,
-            source_id=source_id,
-            unit_cost=cost,
-            on_hand_after=on_hand,
-            operator=operator,
-        )
-        Product.objects.filter(pk=product.pk).update(on_hand_qty=F("on_hand_qty") + quantity)
-    return layer
+    return _stock_in(product_id, qty, unit_cost, source, operator)
 
 
 # -------------------------------------------------------------------------- stock: guarded delta
@@ -619,12 +704,506 @@ def apply_stock_delta(
     return product
 
 
+# ---------------------------------------------------------------------------------- receiving
+
+
+@dataclass(frozen=True, slots=True)
+class _ReceivingHeader:
+    """The cleaned header of one delivery: supplier, their reference and the owner's money."""
+
+    supplier_id: int
+    supplier_ref: str | None
+    owner_contribution_amount: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ReceivingLineInput:
+    """One cleaned line, before any row exists: an existing product or a new one's fields."""
+
+    index: int
+    product_id: int | None
+    name: str | None
+    category_id: int | None
+    qty: Decimal
+    unit_cost: Decimal
+    retail_price: Decimal
+    update_master: bool
+    min_stock_level: Decimal | None
+    min_stock_provided: bool
+
+
+def post_receiving(
+    actor: Any,
+    header: Mapping[str, Any],
+    lines: Iterable[Mapping[str, Any]],
+    idempotency_key: str | None = None,
+) -> ReceivingRecord:
+    """Post one delivery: record, lines, a layer and a movement each, one transaction (§4).
+
+    The header is ``{supplier, supplier_ref?, owner_contribution_amount?}`` — the supplier id, the
+    supplier's own document number (PRD §2.6) and the amount the owner personally funded. A line
+    is either an existing product (``product``/``product_id``) or a new one (``name`` and
+    ``category``), with ``qty``, ``unit_cost``, ``retail_price``, optional ``min_stock_level`` and
+    ``update_master`` (default checked, PRD §2.7).
+
+    One transaction covers everything §4 asks for: the supplier is asserted active, every line is
+    validated, the record and its immutable lines are written, each line gets exactly one FIFO
+    layer and one ``RECEIVE`` movement, and on-hand rises **under a row lock** so two concurrent
+    receivings of one product both commit with the right total. A ticked line with an existing
+    product rewrites the master (cost, retail, supplier, minimum) inside the same transaction and
+    audits each changed field; an unticked one leaves the master alone. An owner-funded header
+    writes an `OwnerContribution(remaining=amount)` capped at the delivery total — recording it
+    never settles anything (PRD §6.3).
+
+    `Idempotency-Key` under `inventory.receive` makes the post run once; a replay returns the
+    record the first submission wrote, and the same key with different details is a `409`.
+    """
+    cleaned_header = _clean_header(header)
+    cleaned_lines = _clean_lines(lines)
+    _assert_contribution_within_total(cleaned_header, cleaned_lines)
+
+    if idempotency_key is None:
+        return _post_receiving(actor, cleaned_header, cleaned_lines)
+
+    proof = idempotency.fingerprint(
+        actor=actor, payload=_receiving_payload(cleaned_header, cleaned_lines)
+    )
+    with idempotency.guard(RECEIVE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(ReceivingRecord, claim.result(ReceivingRecord))
+        record = _post_receiving(actor, cleaned_header, cleaned_lines)
+        claim.complete(record)
+    return record
+
+
+def _post_receiving(
+    actor: Any, header: _ReceivingHeader, lines: list[_ReceivingLineInput]
+) -> ReceivingRecord:
+    """The write itself; callers have cleaned the inputs, this owns the lock and the transaction."""
+    from eixnpos.apps.suppliers.services import assert_active
+
+    posted_at = timezone.now()
+    with transaction.atomic():
+        try:
+            supplier = assert_active(header.supplier_id)
+        except ObjectDoesNotExist:
+            raise _field_error("supplier", "Select a supplier that exists.") from None
+
+        locked = _lock_received_products(lines)
+        for line in lines:
+            if line.product_id is None:
+                continue
+            product = locked[line.product_id]
+            if not product.is_active:
+                raise errors.product_archived(product)
+            if product.kind != Product.Kind.STOCKED:
+                raise errors.product_not_stocked(product)
+
+        record = ReceivingRecord.objects.create(
+            supplier_id=supplier.id,
+            supplier_ref=header.supplier_ref,
+            operator=actor,
+            at=posted_at,
+            owner_contribution_amount=header.owner_contribution_amount,
+        )
+
+        resolved: list[tuple[_ReceivingLineInput, Product]] = []
+        for line in lines:
+            if line.product_id is None:
+                product = _create_received_product(actor, line, supplier.id)
+            else:
+                product = locked[line.product_id]
+            resolved.append((line, product))
+
+        for line, product in resolved:
+            ReceivingLine.objects.create(
+                record=record,
+                product=product,
+                qty=line.qty,
+                unit_cost=line.unit_cost,
+                retail_price=line.retail_price,
+                update_master=line.update_master,
+            )
+            _stock_in(
+                product,
+                line.qty,
+                line.unit_cost,
+                (Source.RECEIVE, record.pk),
+                actor,
+                at=posted_at,
+            )
+
+        for line, product in resolved:
+            if line.product_id is not None and line.update_master:
+                _apply_master_update(actor, product, line, supplier.id)
+
+        if header.owner_contribution_amount is not None:
+            OwnerContribution.objects.create(
+                record=record,
+                amount=header.owner_contribution_amount,
+                remaining=header.owner_contribution_amount,
+                at=posted_at,
+            )
+    return record
+
+
+def _lock_received_products(lines: list[_ReceivingLineInput]) -> dict[int, Product]:
+    """Lock every existing product a delivery names, in id order, before any stock moves.
+
+    Ordering by primary key is what stops two multi-line deliveries naming the same products in
+    opposite orders from deadlocking each other: both transactions walk the same sequence.
+    """
+    ids = sorted({line.product_id for line in lines if line.product_id is not None})
+    if not ids:
+        return {}
+    locked = {
+        product.pk: product
+        for product in Product.objects.select_for_update().filter(pk__in=ids).order_by("pk")
+    }
+    for line in lines:
+        if line.product_id is not None and line.product_id not in locked:
+            raise _line_error(line.index, "product", "Select a product that exists.")
+    return locked
+
+
+def _create_received_product(actor: Any, line: _ReceivingLineInput, supplier_id: int) -> Product:
+    """Create a new-product line's catalogue row, SKU from its category (PRD §1.5, §2.4).
+
+    New-product lines establish the master from the entered values (PRD §2.7), so the product is
+    created already stocked, with the header's supplier and the line's cost, retail and minimum.
+    The category must be a real active one; the SKU is minted from the name it has right now.
+    """
+    if line.category_id is not None:
+        category = Category.objects.filter(pk=line.category_id).first()
+        if category is None:
+            raise _line_error(line.index, "category", "Select a category that exists.")
+        if category.is_archived:
+            raise _line_error(
+                line.index,
+                "category",
+                f"The category {category.name} is archived; choose an active one.",
+            )
+    try:
+        return create_product(
+            actor,
+            {
+                "name": line.name,
+                "kind": Product.Kind.STOCKED,
+                "category": line.category_id,
+                "supplier": supplier_id,
+                "cost_price": line.unit_cost,
+                "retail_price": line.retail_price,
+                "min_stock_level": line.min_stock_level,
+            },
+        )
+    except ValidationError as exc:
+        raise _rekey(exc, line.index) from None
+
+
+def _apply_master_update(
+    actor: Any, product: Product, line: _ReceivingLineInput, supplier_id: int
+) -> None:
+    """Write a ticked line's values onto the product master and audit each changed field (§4).
+
+    Only fields that actually moved are written and audited (README §7). The supplier is the
+    header's — a delivery always says who it came from — and the minimum is only considered when
+    the line carried the key, so an untouched minimum is not silently cleared. The version bumps
+    so an edit form opened before the delivery gets a `409` rather than overwriting it.
+    """
+    changes: dict[str, tuple[Any, Any]] = {}
+    columns: list[str] = []
+
+    def take(field: str, column: str, new: Any) -> None:
+        old = getattr(product, column)
+        if new != old:
+            changes[field] = (old, new)
+            setattr(product, column, new)
+            columns.append(column)
+
+    take("cost_price", "cost_price", line.unit_cost)
+    take("retail_price", "retail_price", line.retail_price)
+    take("supplier", "supplier_id", supplier_id)
+    if line.min_stock_provided:
+        take("min_stock_level", "min_stock_level", line.min_stock_level)
+
+    if not changes:
+        return
+    product.version += 1
+    product.save(update_fields=[*columns, "version"])
+    InventoryAuditEntry.record(actor, "updated", product, changes)
+
+
+# ----------------------------------------------------------------------------- opening stock
+
+
+@dataclass(frozen=True, slots=True)
+class _OpeningRow:
+    """One cleaned CSV row: the product to create and the layer its quantity lands on."""
+
+    row: int
+    name: str
+    category: Category
+    cost: Decimal
+    qty: Decimal
+    price: Decimal
+    min_stock: Decimal
+
+
+def add_opening_stock(
+    actor: Any,
+    product_id: int | Product,
+    qty: Any,
+    unit_cost: Any,
+    note: str | None,
+    *,
+    idempotency_key: str | None = None,
+) -> FifoLayer:
+    """Add opening stock to an existing active stocked product — the manual path (PRD §5).
+
+    The §6 CSV import creates *new* products; this is the one-off path for a product already in
+    the catalogue. It writes one `OPENING_STOCK` layer, one movement (the note rides it) and
+    increments on-hand, all in one transaction under the product's row lock. A non-stock product
+    has nothing to add to and an archived one is out of every stock flow, so both are refused.
+
+    `Idempotency-Key` under `inventory.opening_stock` makes the post run once; a replay returns
+    the layer the first call wrote. There is no opening-stock header table in §1, so the layer's
+    `source_id` is null: the operator and timestamp on the layer and its movement are the audit.
+    """
+    quantity = validation.clean_positive_quantity(qty)
+    cost = validation.clean_money(unit_cost, "unit_cost", required=True)
+    assert cost is not None  # required=True: the helper returns a Decimal or raises
+    cleaned_note = validation.clean_note(note)
+    pk = _pk(product_id)
+
+    if idempotency_key is None:
+        return _add_opening_stock(actor, pk, quantity, cost, cleaned_note)
+
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={
+            "product": pk,
+            "qty": str(quantity),
+            "unit_cost": str(cost),
+            "note": cleaned_note,
+        },
+    )
+    with idempotency.guard(OPENING_STOCK_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(FifoLayer, claim.result(FifoLayer))
+        layer = _add_opening_stock(actor, pk, quantity, cost, cleaned_note)
+        claim.complete(layer)
+    return layer
+
+
+def _add_opening_stock(
+    actor: Any, pk: int, qty: Decimal, cost: Decimal, note: str | None
+) -> FifoLayer:
+    with transaction.atomic():
+        product = Product.objects.select_for_update().get(pk=pk)
+        if not product.is_active:
+            raise errors.product_archived(product)
+        if product.kind != Product.Kind.STOCKED:
+            raise errors.product_not_stocked(product)
+        return _stock_in(product, qty, cost, (Source.OPENING_STOCK, None), actor, note=note)
+
+
+def import_opening_stock_rows(actor: Any, rows: Iterable[Mapping[str, Any]]) -> list[Product]:
+    """Create one stocked product and its opening layer per CSV row, all or nothing (§6).
+
+    Rows carry the six columns of `OPENING_STOCK_COLUMNS` as strings (the command has parsed and
+    stripped them). The import is **create-only** (decision I4): an unknown or archived category
+    is an error rather than an auto-create, a name that already exists in that category — in the
+    file or in the catalogue, archived included — is refused, and the whole file is one
+    transaction, so a bad row leaves no product, no layer and no movement behind.
+
+    `errors.OpeningStockImportError` names the 1-based data row (the header is line 1) and the
+    column at fault; the command renders it as a `CommandError`, and a caller that runs the import
+    from code gets the same detail. The command claims `inventory.opening_stock` around this call
+    (its default key is the file's digest); a direct caller owns its own guard.
+    """
+    plan = _plan_opening_rows(rows)
+    posted_at = timezone.now()
+    products: list[Product] = []
+    with transaction.atomic():
+        for row in plan:
+            product = create_product(
+                actor,
+                {
+                    "name": row.name,
+                    "kind": Product.Kind.STOCKED,
+                    "category": row.category.pk,
+                    "cost_price": row.cost,
+                    "retail_price": row.price,
+                    "min_stock_level": row.min_stock,
+                },
+            )
+            _stock_in(
+                product,
+                row.qty,
+                row.cost,
+                (Source.OPENING_STOCK, None),
+                actor,
+                at=posted_at,
+            )
+            products.append(product)
+    return products
+
+
+def _plan_opening_rows(rows: Iterable[Mapping[str, Any]]) -> list[_OpeningRow]:
+    """Validate every row and refuse duplicates before a single product is written (§6)."""
+    if isinstance(rows, (str, bytes, Mapping)) or not isinstance(rows, Iterable):
+        raise TypeError("rows must be an iterable of column mappings")
+
+    plan: list[_OpeningRow] = []
+    seen: dict[tuple[int, str], int] = {}
+    known_names: dict[int, set[str]] = {}
+    categories: dict[str, Category | None] = {}
+
+    for index, raw in enumerate(rows, start=1):
+        value = _opening_row(index, raw, categories)
+        key = (value.category.pk, normalise_name(value.name))
+        first = seen.get(key)
+        if first is not None:
+            raise errors.OpeningStockImportError(
+                index,
+                f"{value.name} already appears on row {first} in category {value.category.name}.",
+                "name",
+            )
+        names = known_names.get(value.category.pk)
+        if names is None:
+            names = {
+                normalise_name(product.name)
+                for product in Product.objects.filter(category=value.category).only("name")
+            }
+            known_names[value.category.pk] = names
+        if key[1] in names:
+            raise errors.OpeningStockImportError(
+                index,
+                f"{value.name} already exists in category {value.category.name}; "
+                "the import is create-only.",
+                "name",
+            )
+        seen[key] = index
+        names.add(key[1])
+        plan.append(value)
+
+    if not plan:
+        raise ValueError("the opening-stock import has no rows")
+    return plan
+
+
+def _opening_row(
+    index: int, raw: Mapping[str, Any], categories: dict[str, Category | None]
+) -> _OpeningRow:
+    """Clean one CSV row, re-keying every refusal with the row number the operator can find."""
+    if not isinstance(raw, Mapping):
+        raise errors.OpeningStockImportError(index, "the row is not a mapping")
+
+    try:
+        name = validation.clean_name(raw.get("name"))
+        category_name = validation.clean_category_name(raw.get("category"))
+        cost = validation.clean_money(raw.get("cost"), "cost", required=True)
+        qty = validation.clean_positive_quantity(raw.get("qty"))
+        price = validation.clean_money(raw.get("price"), "price", required=True)
+        min_stock = validation.clean_quantity(raw.get("min_stock"), "min_stock", required=True)
+    except ValidationError as exc:
+        raise _opening_row_error(index, exc) from None
+
+    key = category_name.upper()
+    if key not in categories:
+        categories[key] = Category.objects.filter(name__iexact=category_name).first()
+    category = categories[key]
+    if category is None:
+        raise errors.OpeningStockImportError(
+            index,
+            f"the category {category_name} does not exist; create it first.",
+            "category",
+        )
+    if category.is_archived:
+        raise errors.OpeningStockImportError(
+            index,
+            f"the category {category.name} is archived; choose an active one.",
+            "category",
+        )
+
+    return _OpeningRow(
+        row=index,
+        name=name,
+        category=category,
+        cost=cast(Decimal, cost),
+        qty=qty,
+        price=cast(Decimal, price),
+        min_stock=cast(Decimal, min_stock),
+    )
+
+
+def normalise_name(name: str) -> str:
+    """The duplicate key for a product name: trimmed, spaces collapsed, uppercased (PRD §5).
+
+    The catalogue stores the name trimmed and uppercased but keeps its internal spacing, so the
+    import compares on this form on both sides — the same answer `suppliers.models.normalise`
+    gives, in the one place a product's duplicate rule lives.
+    """
+    return _WHITESPACE_RE.sub(" ", name.strip()).upper()
+
+
 # ------------------------------------------------------------------------------------ internals
 
 
 def _pending_sku() -> str:
     """A unique placeholder that fits ``Product.sku`` until the insert yields the real id."""
     return f"{_PENDING_PREFIX}{uuid.uuid4().hex}"[:32]
+
+
+def _stock_in(
+    product_id: int | Product,
+    qty: Any,
+    unit_cost: Any,
+    source: tuple[str, int | None],
+    operator: Any,
+    *,
+    at: datetime | None = None,
+    note: str | None = None,
+) -> FifoLayer:
+    """Add stock at a cost: one new layer, one movement, one on-hand increment, under the lock.
+
+    The single writer behind receiving, opening stock and `restore_stock` (§3, §4, §6). The lock
+    is on the product row, so `on_hand_after` on the movement is the figure this transaction
+    produced and two concurrent writers serialise; the increment is an `F()` update so it is
+    applied to the locked row's committed value rather than to a stale instance. A restore never
+    grows an old layer (decision I3) — every call inserts a new one.
+    """
+    quantity = validation.clean_positive_quantity(qty)
+    cost = validation.clean_money(unit_cost, "unit_cost", required=True)
+    assert cost is not None  # required=True: the helper returns a Decimal or raises
+    source_type, source_id = validation.clean_source(source)
+    posted_at = timezone.now() if at is None else at
+    pk = _pk(product_id)
+
+    with transaction.atomic():
+        locked = Product.objects.select_for_update().get(pk=pk)
+        layer = FifoLayer.objects.create(
+            product=locked,
+            qty_received=quantity,
+            qty_remaining=quantity,
+            unit_cost=cost,
+            received_at=posted_at,
+            source_type=source_type,
+            source_id=source_id,
+        )
+        StockMovement.objects.create(
+            product=locked,
+            qty_delta=quantity,
+            source_type=source_type,
+            source_id=source_id,
+            unit_cost=cost,
+            on_hand_after=locked.on_hand_qty + quantity,
+            operator=operator,
+            at=posted_at,
+            note=note,
+        )
+        Product.objects.filter(pk=locked.pk).update(on_hand_qty=F("on_hand_qty") + quantity)
+    return layer
 
 
 def _product_dto(product: Product) -> ProductDTO:
@@ -742,6 +1321,222 @@ def _field_error(field: str, message: str) -> ValidationError:
     return ValidationError({field: [message]})
 
 
+def _line_error(index: int, field: str, message: str) -> ValidationError:
+    """A refusal addressed at one submitted receiving line, so the form can rehydrate it.
+
+    The key is the client row's position — ``lines[2].qty`` — because the rows are untrusted
+    client state and the server never renders Django form widgets for them (spec §8).
+    """
+    key = f"lines[{index}].{field}" if field else f"lines[{index}]"
+    return ValidationError({key: [message]})
+
+
+def _rekey(exc: ValidationError, index: int) -> ValidationError:
+    """Re-address a helper's field error at the line that carried the bad value."""
+    detail = exc.detail if isinstance(exc.detail, dict) else {"": exc.detail}
+    rekeyed: dict[str, Any] = {}
+    for field, messages in detail.items():
+        key = str(field)
+        if key.startswith("lines["):
+            rekeyed[key] = messages
+        elif key:
+            rekeyed[f"lines[{index}].{key}"] = messages
+        else:
+            rekeyed[f"lines[{index}]"] = messages
+    return ValidationError(rekeyed)
+
+
+def _blank(value: Any) -> bool:
+    """True when a payload value means "not supplied": `None` or a whitespace-only string."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _int_id(value: Any, field: str, message: str) -> int:
+    """An id from a payload, accepting a model/DTO or an int; anything else is a field error."""
+    raw = getattr(value, "pk", value)
+    if isinstance(raw, bool):
+        raise _field_error(field, message)
+    try:
+        return int(raw)
+    except TypeError, ValueError:
+        raise _field_error(field, message) from None
+
+
+def _clean_header(header: Mapping[str, Any]) -> _ReceivingHeader:
+    """Clean the delivery header: an active supplier's id, their reference and the owner's money."""
+    if not isinstance(header, Mapping):
+        raise TypeError("header must be a mapping of field names to values")
+    unknown = sorted(set(header) - _HEADER_FIELDS)
+    if unknown:
+        raise _field_error(unknown[0], "This field cannot be set on a receiving record.")
+    if _blank(header.get("supplier")):
+        raise _field_error("supplier", "Select an active supplier.")
+
+    supplier_id = _int_id(header["supplier"], "supplier", "Select an active supplier.")
+    supplier_ref = validation.clean_supplier_ref(header.get("supplier_ref"))
+    amount = validation.clean_money(
+        header.get("owner_contribution_amount"), "owner_contribution_amount", required=False
+    )
+    if amount is not None and amount <= 0:
+        raise _field_error("owner_contribution_amount", "Enter an amount greater than zero.")
+    return _ReceivingHeader(
+        supplier_id=supplier_id,
+        supplier_ref=supplier_ref,
+        owner_contribution_amount=amount,
+    )
+
+
+def _clean_lines(lines: Iterable[Mapping[str, Any]]) -> list[_ReceivingLineInput]:
+    """Clean every submitted line, keeping the client's row order for its field-error keys."""
+    if isinstance(lines, (str, bytes, Mapping)) or not isinstance(lines, Iterable):
+        raise TypeError("lines must be an iterable of row mappings")
+    cleaned = [_clean_line(index, raw) for index, raw in enumerate(lines)]
+    if not cleaned:
+        raise _field_error("lines", "Add at least one line.")
+    return cleaned
+
+
+def _clean_line(index: int, raw: Mapping[str, Any]) -> _ReceivingLineInput:
+    """Validate one line; every refusal is addressed at ``lines[index].<field>``."""
+    if not isinstance(raw, Mapping):
+        raise _line_error(index, "", "Enter this line again.")
+    unknown = sorted(set(raw) - _LINE_FIELDS)
+    if unknown:
+        raise _line_error(index, unknown[0], "This field cannot be set on a receiving line.")
+
+    product_raw = raw["product"] if "product" in raw else raw.get("product_id")
+    has_product = not _blank(product_raw)
+    has_name = not _blank(raw.get("name"))
+    if has_product and has_name:
+        raise _line_error(
+            index,
+            "product",
+            "Choose an existing product or enter a new one, not both.",
+        )
+    if not has_product and not has_name:
+        raise _line_error(index, "product", "Choose a product or enter a new one.")
+    if has_product and not _blank(raw.get("category")):
+        raise _line_error(
+            index,
+            "category",
+            "Only a new-product line sets a category; edit the existing product instead.",
+        )
+
+    try:
+        product_id = (
+            _int_id(product_raw, f"lines[{index}].product", "Select a product that exists.")
+            if has_product
+            else None
+        )
+        name = None if not has_name else validation.clean_name(raw.get("name"))
+        category_id = (
+            None
+            if _blank(raw.get("category"))
+            else _int_id(
+                raw.get("category"), f"lines[{index}].category", "Select a category that exists."
+            )
+        )
+        qty = validation.clean_positive_quantity(raw.get("qty"))
+        unit_cost = validation.clean_money(raw.get("unit_cost"), "unit_cost", required=True)
+        retail_price = validation.clean_money(
+            raw.get("retail_price"), "retail_price", required=True
+        )
+        update_master = (
+            True
+            if "update_master" not in raw or raw.get("update_master") is None
+            else validation.clean_flag(raw["update_master"], "update_master")
+        )
+        min_stock_level = validation.clean_quantity(
+            raw.get("min_stock_level"), "min_stock_level", required=False
+        )
+    except ValidationError as exc:
+        raise _rekey(exc, index) from None
+
+    return _ReceivingLineInput(
+        index=index,
+        product_id=product_id,
+        name=name,
+        category_id=category_id,
+        qty=qty,
+        unit_cost=cast(Decimal, unit_cost),
+        retail_price=cast(Decimal, retail_price),
+        # A new-product line always establishes its master, so the flag is true by definition.
+        update_master=update_master or not has_product,
+        min_stock_level=min_stock_level,
+        min_stock_provided="min_stock_level" in raw,
+    )
+
+
+def _receiving_total(lines: list[_ReceivingLineInput]) -> Decimal:
+    """The delivery's cost: the sum of its immutable line costs, each 2dp half-up (PRD §2.4)."""
+    return quantize_money(
+        sum((quantize_money(line.qty * line.unit_cost) for line in lines), Decimal("0"))
+    )
+
+
+def _assert_contribution_within_total(
+    header: _ReceivingHeader, lines: list[_ReceivingLineInput]
+) -> None:
+    """A funded amount is > 0 and never more than the delivery it is funding (PRD §6.3)."""
+    if header.owner_contribution_amount is None:
+        return
+    total = _receiving_total(lines)
+    if header.owner_contribution_amount > total:
+        raise _field_error(
+            "owner_contribution_amount",
+            f"The contribution cannot exceed the receiving total of {total}.",
+        )
+
+
+def _receiving_payload(
+    header: _ReceivingHeader, lines: list[_ReceivingLineInput]
+) -> dict[str, Any]:
+    """The idempotency fingerprint's body: the cleaned request, Decimals as strings."""
+    return {
+        "header": {
+            "supplier": header.supplier_id,
+            "supplier_ref": header.supplier_ref,
+            "owner_contribution_amount": _text(header.owner_contribution_amount),
+        },
+        "lines": [
+            {
+                "product": line.product_id,
+                "name": line.name,
+                "category": line.category_id,
+                "qty": str(line.qty),
+                "unit_cost": str(line.unit_cost),
+                "retail_price": str(line.retail_price),
+                "update_master": line.update_master,
+                "min_stock_level": _text(line.min_stock_level),
+            }
+            for line in lines
+        ],
+    }
+
+
+def _text(value: Any) -> str | None:
+    """A cleaned value as the stable text the idempotency fingerprint hashes, or `None`."""
+    return None if value is None else str(value)
+
+
+def _opening_row_error(index: int, exc: ValidationError) -> errors.OpeningStockImportError:
+    """Turn a helper's field refusal into the row-and-column error the CSV operator can act on."""
+    detail = exc.detail
+    field: str | None = None
+    if isinstance(detail, dict):
+        field = next(iter(detail), None)
+        messages = detail.get(field) if field is not None else None
+    else:
+        messages = detail
+    if isinstance(messages, (list, tuple)) and messages:
+        message = messages[0]
+    elif messages is None:
+        message = "Enter a valid value."
+    else:
+        message = messages
+    return errors.OpeningStockImportError(index, str(message), field)
+
+
 def _assert_fields(data: Mapping[str, Any], allowed: frozenset[str]) -> None:
     """Refuse a key the service does not write, instead of dropping it silently."""
     if not isinstance(data, Mapping):
@@ -844,11 +1639,16 @@ def _change_quantity(locked: Product, data: Mapping[str, Any], field: str, chang
 
 
 __all__ = [
+    "OPENING_STOCK_COLUMNS",
+    "OPENING_STOCK_SCOPE",
+    "RECEIVE_SCOPE",
     "ConsumedLayer",
     "FifoValuation",
     "MovementDTO",
     "ProductDTO",
+    "ReceivingSummary",
     "active_product_count_for_supplier",
+    "add_opening_stock",
     "apply_stock_delta",
     "archive_category",
     "archive_product",
@@ -857,11 +1657,16 @@ __all__ = [
     "create_product",
     "fifo_valuation",
     "get_product",
+    "import_opening_stock_rows",
     "low_stock",
+    "normalise_name",
+    "post_receiving",
     "product_movements",
+    "receiving_history_for_supplier",
     "rename_category",
     "restore_product",
     "restore_stock",
+    "retail_prefill",
     "sku",
     "update_product",
 ]

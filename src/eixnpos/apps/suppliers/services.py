@@ -113,6 +113,21 @@ def display_names(ids: list[int] | tuple[int, ...] | set[int]) -> dict[int, str]
     return {row.pk: _display(row.name, row.is_active) for row in rows}
 
 
+def assert_active(supplier: Supplier | SupplierDTO | int) -> SupplierDTO:
+    """The supplier DTO, or `422 supplier_inactive` when it is archived (spec §4 step 1).
+
+    Inventory calls this as the first step of receiving (docs/spec/README.md §2.1's
+    `inventory -> suppliers: assert_active` edge). An archived supplier is refused because new
+    goods cannot arrive from a retired vendor; every old receiving record that names it still
+    resolves. A missing id is the model's own `DoesNotExist`, the same lookup miss `get()`
+    raises, so the caller answers one 404 rather than inventing a second shape.
+    """
+    dto = supplier if isinstance(supplier, SupplierDTO) else get(_pk(supplier))
+    if not dto.is_active:
+        raise errors.supplier_inactive(dto.name)
+    return dto
+
+
 def lookup(name: Any) -> SupplierDTO | None:
     """The supplier whose normalised name matches exactly, active or archived (PRD §1.5).
 
@@ -493,6 +508,7 @@ __all__ = [
     "SupplierDTO",
     "active_product_count",
     "archive",
+    "assert_active",
     "create",
     "display_names",
     "get",
