@@ -45,6 +45,7 @@ __all__ = [
     "clean_money",
     "clean_note",
     "clean_page",
+    "clean_positive_money",
     "clean_positive_quantity",
     "clean_quantity",
     "clean_ratio",
@@ -153,6 +154,14 @@ def clean_positive_quantity(value: Any, field: str = "qty") -> Decimal:
     if quantity <= 0:
         raise _invalid(field, "Enter a quantity greater than zero.")
     return quantity
+
+
+def clean_positive_money(value: Any, field: str = "amount") -> Decimal:
+    """Money that must move: 2dp and strictly greater than zero (§7 settlement, PRD §6.4)."""
+    amount = quantize_money(_decimal(value, field))
+    if amount <= 0:
+        raise _invalid(field, "Enter an amount greater than zero.")
+    return amount
 
 
 def clean_signed_quantity(value: Any, field: str = "delta") -> Decimal:

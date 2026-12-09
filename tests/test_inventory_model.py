@@ -625,7 +625,10 @@ def test_the_owner_contribution_tables_are_exactly_the_spec_tables():
 
 
 def test_a_contribution_and_a_settlement_are_immutable_and_one_instant_carries_one_application():
-    """§1, PRD §6.6: append-only, and `(contribution, at)` is unique so a retry cannot double."""
+    """§1, PRD §6.6: append-only; a contribution's remainder may only fall, and only through a
+    settlement (the same exception `FifoLayer.qty_remaining` has). `(contribution, at)` is unique
+    so a retry cannot write two applications at one instant.
+    """
     contribution = OwnerContribution.objects.create(
         record=make_receiving(),
         amount=Decimal("50.00"),
@@ -635,7 +638,28 @@ def test_a_contribution_and_a_settlement_are_immutable_and_one_instant_carries_o
         contribution=contribution, amount=Decimal("20.00"), operator=make_actor()
     )
 
-    assert_append_only(contribution, {"remaining": Decimal("30.00")})
+    # The one column the settlement service moves: a decrease is accepted and persisted.
+    contribution.remaining = Decimal("30.00")
+    contribution.save(update_fields=["remaining"])
+    contribution.refresh_from_db()
+    assert contribution.remaining == Decimal("30.00")
+
+    # Growing it back, or touching a frozen column, is still a programming error.
+    contribution.remaining = Decimal("50.00")
+    with pytest.raises(InventoryRecordImmutable):
+        contribution.save(update_fields=["remaining"])
+    contribution.refresh_from_db()
+    contribution.amount = Decimal("60.00")
+    with pytest.raises(InventoryRecordImmutable):
+        contribution.save(update_fields=["amount"])
+
+    # The bulk write paths and the delete are refused outright, and the row survives.
+    with pytest.raises(InventoryRecordImmutable):
+        OwnerContribution.objects.filter(pk=contribution.pk).update(remaining=Decimal("1.00"))
+    with pytest.raises(InventoryRecordImmutable):
+        contribution.delete()
+    assert OwnerContribution.objects.filter(pk=contribution.pk).exists()
+
     assert_append_only(application, {"amount": Decimal("19.00")})
 
     with pytest.raises(IntegrityError), transaction.atomic():

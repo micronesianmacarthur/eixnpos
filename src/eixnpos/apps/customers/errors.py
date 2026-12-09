@@ -43,6 +43,8 @@ CREDIT_LIMIT_EXCEEDED = "credit_limit_exceeded"
 CREDIT_DISABLE_BALANCE_OUTSTANDING = "credit_disable_balance_outstanding"
 CREDIT_LIMIT_BELOW_BALANCE = "credit_limit_below_balance"
 PAYMENT_EXCEEDS_BALANCE = "payment_exceeds_balance"
+NO_OWNER_ACCOUNT = "no_owner_account"
+SETTLEMENT_EXCEEDS_OWNER_BALANCE = "settlement_exceeds_owner_balance"
 
 
 def _money(value: Decimal) -> Decimal:
@@ -182,4 +184,30 @@ def payment_exceeds_balance(balance: Decimal) -> BusinessRule:
         PAYMENT_EXCEEDS_BALANCE,
         f"The payment cannot exceed the outstanding balance ({_money(balance):.2f}).",
         fields={"credit_balance": str(_money(balance))},
+    )
+
+
+def no_owner_account() -> BusinessRule:
+    """422: a settlement needs the flagged owner to credit (PRD §3.3, §3.6)."""
+    return BusinessRule(
+        NO_OWNER_ACCOUNT,
+        "There is no active owner account to settle a contribution against.",
+    )
+
+
+def settlement_exceeds_owner_balance(amount: Decimal, balance: Decimal) -> BusinessRule:
+    """422: a settlement cannot apply more than the owner currently owes (PRD §3.6).
+
+    Raised under the owner row's lock, so the caller's whole transaction rolls back and neither
+    the balance nor the contribution's remainder moved. Both numbers are in ``fields`` because
+    the settlement dialog shows the ceiling it refused.
+    """
+    return BusinessRule(
+        SETTLEMENT_EXCEEDS_OWNER_BALANCE,
+        f"The owner charge balance is {_money(balance):.2f}; "
+        f"{_money(amount):.2f} cannot be applied.",
+        fields={
+            "amount": str(_money(amount)),
+            "owner_charge_balance": str(_money(balance)),
+        },
     )

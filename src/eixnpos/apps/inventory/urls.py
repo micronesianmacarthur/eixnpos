@@ -6,9 +6,9 @@ paths match the spec's table exactly (`/api/products`, `/api/receivings`, `/api/
 the integer converter could not match them; keeping the table in the spec's order is what makes
 it reviewable.
 
-`POST /api/contributions/{id}/settle` is deliberately **absent**: it calls
-`customers.services.apply_settlement_credit` and `customers` is built after inventory in the
-build order, so it ships with that card rather than as a placeholder here (spec §7, §10).
+`POST /api/contributions/{id}/settle` ships here now that `customers` exists: it calls
+`customers.services.apply_settlement_credit`, takes the inventory row lock first (README §2.1
+rule 6) and is declared below with the rest of the owner-panel surface (inventory.md §7).
 """
 
 from django.urls import path
@@ -78,6 +78,12 @@ urlpatterns = [
     ),
     path("repacks/preview", views.RepackPreviewView.as_view(), name="inventory-repack-preview"),
     path("repacks/execute", views.RepackExecuteView.as_view(), name="inventory-repack-execute"),
+    # The owner contribution settlement (inventory.md §7): the two-way edge's write half.
+    path(
+        "contributions/<int:pk>/settle",
+        views.ContributionSettleView.as_view(),
+        name="inventory-contribution-settle",
+    ),
     # The §13 FIFO valuation report.
     path("inventory/valuation", views.InventoryValuationView.as_view(), name="inventory-valuation"),
     # Stock adjustments: the list/start, the variance report, then one sheet and its actions.

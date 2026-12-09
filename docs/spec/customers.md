@@ -39,6 +39,9 @@ Constraints: `CHECK (credit_balance >= 0 AND credit_balance <= credit_limit)`, `
 | `charge_account(customer_id, amount, sale)` | `select_for_update`; rejects when `available < amount`; increments balance; writes an account-activity row referencing the sale |
 | `release_credit(customer_id, amount, reversal)` | reverses **up to the outstanding balance**; returns `(credited, remainder_to_cash)`; never drives the balance negative |
 | `record_payment(actor, customer_id, amount, method, note)` | `0 < amount <= balance`; decrements; allocates the next `PAY-` number inside the transaction; `Idempotency-Key` `customers.payment` |
+| `owner_panel(id)` · `owner_balance()` | the owner panel's read: the charge balance, plus inventory's contribution rows, settlement history and unapplied total as DTOs — this app never joins inventory's tables (README §2.1 rule 2) |
+| `apply_settlement_credit(amount, reference, operator)` | called by `inventory.services.settle_contribution` **after it locks the contribution row**; locks the owner row, refuses `amount > credit_balance`, decrements, bumps `version` and writes one `SETTLEMENT` activity row; manager/admin only, no cash-out |
+| `cash_payments_in_session(start, end)` | the `close → customers` read: `CASH` payments in the half-open window, as `{count, total}` (PRD §4.5) |
 
 `release_credit` is the only function Sales calls during a void or return; it returns both numbers so the caller can allocate the remainder to cash (PRD §9.4/§10.4).
 
@@ -52,11 +55,17 @@ Format: `PAY-` + 6-digit zero-padded integer, allocated by `core.sequences.next_
 | --- | --- | --- |
 | `GET/POST` | `/api/customers` | 25/page; search name; filters status/owner/credit |
 | `GET/PATCH` | `/api/customers/{id}` | detail; optimistic locking |
-| `POST` | `/api/customers/{id}/archive` · `/restore` · `/owner` | reason where the PRD requires |
+| `POST` | `/api/customers/{id}/archive` · `/restore` · `/owner` | reason where the PRD requires; the owner action takes `{"owner": true\|false}` and sets or clears the flag |
 | `GET/POST` | `/api/customers/{id}/payments` | list + record a payment |
-| `GET` | `/api/customers/{id}/activity` | chronological ledger with running balance |
-| `GET` | `/api/customers/{id}/purchases` | completed sales, paginated (delegates to `sales.services`) |
+| `GET` | `/api/customers/{id}/activity` | time-ordered ledger with running balance; newest first by default, `?order=asc` for reconciliation |
+| `GET` | `/api/customers/{id}/audit` | append-only customer master history, one row per changed field; manager/admin only (PRD §6.6, §9) — row added with §4 |
+| `GET` | `/api/customers/{id}/owner` | owner panel: charge balance, unapplied contribution remainder, contributions and settlement history (PRD §3.5) — row added with §4; the flag action is `POST` on the same path |
+| `GET` | `/api/customers/{id}/purchases` | completed sales, paginated (delegates to `sales.services`; ships with the sales card) |
 | `GET` | `/api/customers/search?q=` | the till's F2 modal: name only, ~20 results, credit hint |
+
+`POST /api/contributions/{id}/settle` lives in inventory (inventory.md §7): it locks the
+contribution row, calls `apply_settlement_credit`, and is manager/admin only with
+`Idempotency-Key` scope `inventory.settlement`.
 
 ## 5. Frontend
 
@@ -75,6 +84,8 @@ Customer list/detail (header, credit profile, activity, purchase history, owner 
 | Concurrency | two payments on one customer serialise; two charges cannot both pass the limit |
 | Authority | cashier can record a payment and read everything, cannot edit/archive/set owner |
 | Owner panel | contributions and settlements render; settlement is manager/admin only |
+| Settlement | a partial application reduces both the owner balance and the contribution remainder; an over-balance amount is refused with neither side moved; a replayed key answers the first application |
+| Cash payments for close | `cash_payments_in_session` counts `CASH` only, inside a half-open window (PRD §4.5) |
 | Coupling | `import customers.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 
 ## 7. Decisions where the PRD is silent

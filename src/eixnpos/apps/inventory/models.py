@@ -563,8 +563,13 @@ class OwnerContribution(ImmutableRecord):
 
     Recording it does not settle anything (PRD §6.3); each settlement is a separate
     `SettlementApplication`. `remaining` starts equal to `amount` and only an application
-    reduces it, through the settlement service.
+    reduces it, through the settlement service. Like the FIFO layer, the one column a written
+    row may move is the remainder, and only downwards: `save()` is an exception to
+    `ImmutableRecord` that refuses every other change.
     """
+
+    #: The frozen columns: everything a written contribution may never change.
+    FROZEN_COLUMNS = ("record_id", "amount", "at")
 
     record = models.ForeignKey(
         ReceivingRecord,
@@ -584,6 +589,38 @@ class OwnerContribution(ImmutableRecord):
 
     def __str__(self) -> str:
         return f"contribution {self.amount} ({self.remaining} left)"
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Allow the insert and a `remaining` decrement; refuse every other write (§1)."""
+        if self._state.adding:
+            super().save(*args, **kwargs)
+            return
+        self._assert_only_remaining_decreased()
+        # `ImmutableRecord.save` is the rule this override is an exception to, so the write goes
+        # straight to Django's implementation rather than through the base guard.
+        models.Model.save(self, *args, **kwargs)
+
+    def _assert_only_remaining_decreased(self) -> None:
+        """Raise unless the only change is a smaller `remaining`."""
+        stored = (
+            type(self).objects.filter(pk=self.pk).values(*self.FROZEN_COLUMNS, "remaining").first()
+        )
+        if stored is None:
+            raise InventoryRecordImmutable(f"owner contribution {self.pk} no longer exists")
+
+        changed = [
+            column for column in self.FROZEN_COLUMNS if getattr(self, column) != stored[column]
+        ]
+        if changed:
+            raise InventoryRecordImmutable(
+                f"contribution columns are frozen at insert; changed: {', '.join(changed)}"
+            )
+        if self.remaining > stored["remaining"]:
+            raise InventoryRecordImmutable(
+                "remaining only decreases; a settlement is a new SettlementApplication row"
+            )
+        if self.remaining < 0:
+            raise InventoryRecordImmutable("remaining cannot go negative")
 
 
 class SettlementApplication(ImmutableRecord):

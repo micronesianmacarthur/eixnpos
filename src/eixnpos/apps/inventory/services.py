@@ -11,8 +11,9 @@ What this module imports is the coupling budget of docs/spec/README.md §2.1 and
 
 - this app's own `models` and the shared kernel (`eixnpos.core.money`, `core.pagination`,
   `core.idempotency`);
-- `app_settings.services` for the seeded tax band and the default margin, and
-  `suppliers.services` for `assert_active` — both **function-locally**. Those apps import their
+- `app_settings.services` for the seeded tax band and the default margin, `suppliers.services`
+  for `assert_active`, and — from the settlement path only — `customers.services` for the owner
+  charge balance and the credit write. All three are **function-local**. Those apps import their
   own models at module level, and the §9 "Coupling" row is that importing this module loads no
   other app's models, so each read is a call, not an import edge at load time.
 
@@ -64,6 +65,7 @@ from .models import (
     ReceivingLine,
     ReceivingRecord,
     RepackMapping,
+    SettlementApplication,
     Source,
     StockMovement,
 )
@@ -78,6 +80,7 @@ PRODUCT_RESTORE_SCOPE = "inventory.product_restore"
 CATEGORY_CREATE_SCOPE = "inventory.category_create"
 CATEGORY_ARCHIVE_SCOPE = "inventory.category_archive"
 MAPPING_SCOPE = "inventory.repack_mapping"
+SETTLEMENT_SCOPE = "inventory.settlement"
 
 #: The three values an active/archived filter accepts; the default is the active view.
 STATUS_FILTERS = ("active", "archived", "all")
@@ -539,6 +542,184 @@ def unapplied_contribution_total() -> Decimal:
     """
     total = OwnerContribution.objects.aggregate(total=Sum("remaining"))["total"]
     return quantize_money(total or Decimal("0.00"))
+
+
+#: `CONTRIB-` + six digits; the only rendering of a contribution's reference (PRD §3.5, §3.6).
+CONTRIBUTION_PREFIX = "CONTRIB-"
+CONTRIBUTION_DIGITS = 6
+
+
+def contribution_reference(contribution: OwnerContribution | int) -> str:
+    """Render a contribution as `CONTRIB-000001`; the one place the format lives.
+
+    The owner panel shows it beside each row and the settlement writes it onto the customer's
+    account-activity row (PRD §3.5, §6.4), so the two must be the same string. `OwnerContribution`
+    has no number of its own — its id is the reference the ledger uses.
+    """
+    pk = contribution if isinstance(contribution, int) else contribution.pk
+    return f"{CONTRIBUTION_PREFIX}{int(pk):0{CONTRIBUTION_DIGITS}d}"
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerContributionDTO:
+    """One owner-funded receiving, as the Customers owner panel lists it (PRD §3.5).
+
+    The contribution is inventory's row and stays here: the panel receives the amount, the
+    remainder, when it was recorded, the receiving it belongs to and the operator who posted
+    that receiving. `reference` is what the settlement history and the account ledger quote.
+    """
+
+    id: int
+    reference: str
+    amount: Decimal
+    remaining: Decimal
+    at: datetime
+    receiving_id: int
+    receiving_reference: str | None
+    supplier_name: str
+    operator_id: int
+    operator_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerSettlementDTO:
+    """One immutable application of a contribution against the owner balance (PRD §3.5, §3.6).
+
+    `contribution_reference` is the `CONTRIB-` text the panel and the account ledger share, and
+    `operator_name` is the manager or admin who applied it.
+    """
+
+    id: int
+    contribution_id: int
+    contribution_reference: str
+    amount: Decimal
+    operator_id: int
+    operator_name: str
+    at: datetime
+
+
+def owner_contributions() -> list[OwnerContributionDTO]:
+    """Every owner contribution, newest first, for the owner panel (PRD §3.5).
+
+    A read of *this* app's table behind the customers screen, so the caller never joins it
+    (README §2.1 rule 2). The remaining amount is the live column, which only a settlement
+    moves, so the panel's "unapplied" figure and the contribution rows cannot disagree. The
+    screen defaults its **Apply settlement** picker to the oldest row with `remaining > 0`;
+    newest-first is the list order every other history in this app uses.
+    """
+    rows = (
+        OwnerContribution.objects.select_related("record__supplier", "record__operator")
+        .order_by("-at", "-pk")
+        .all()
+    )
+    return [
+        OwnerContributionDTO(
+            id=row.pk,
+            reference=contribution_reference(row),
+            amount=quantize_money(row.amount),
+            remaining=quantize_money(row.remaining),
+            at=row.at,
+            receiving_id=row.record_id,
+            receiving_reference=row.record.supplier_ref,
+            supplier_name=row.record.supplier.name,
+            operator_id=row.record.operator_id,
+            operator_name=row.record.operator.display_name,
+        )
+        for row in rows
+    ]
+
+
+def owner_settlements() -> list[OwnerSettlementDTO]:
+    """Every settlement application, newest first, for the owner panel (PRD §3.5).
+
+    Immutable rows (PRD §3.6), written only by `settle_contribution`; the panel reads them and
+    offers no edit path. A single-shop owner ledger is short, so this is the whole history
+    rather than a page.
+    """
+    rows = SettlementApplication.objects.select_related("contribution", "operator").order_by(
+        "-at", "-pk"
+    )
+    return [_settlement_dto(row) for row in rows]
+
+
+def settle_contribution(
+    actor: Any,
+    contribution_id: OwnerContribution | int,
+    amount: Any,
+    idempotency_key: str | None = None,
+) -> OwnerSettlementDTO:
+    """Apply part or all of a contribution against the owner's charge balance (spec §7, PRD §3.6).
+
+    One transaction, and the lock order README §2.1 rule 6 names for the two-way edge: this
+    side takes the **contribution** row first and then the customer row (inside
+    `customers.services.apply_settlement_credit`), which is the mirror of `clear_owner`'s
+    customer-then-contribution read.
+
+    Manager/admin only, `0 < amount`, and the two ceilings of PRD §3.6 are both enforced: the
+    contribution's own remainder here, and the owner's charge balance — read unlocked as an early
+    refusal through `customers.services.owner_balance` and then, authoritatively, re-checked
+    under the owner row's lock inside `apply_settlement_credit`, so a concurrent payment cannot
+    let the settlement through a bound that no longer holds.
+
+    The application row is immutable and the contribution's `remaining` only ever decreases;
+    an `Idempotency-Key` makes a double submit answer the first application
+    (`inventory.settlement`).
+    """
+    require_role(actor, *MAPPING_ROLES)
+    value = validation.clean_positive_money(amount, "amount")
+    pk = _pk(contribution_id)
+
+    if idempotency_key is None:
+        return _settlement_dto(_settle(actor, pk, value))
+
+    proof = idempotency.fingerprint(
+        actor=actor, payload={"contribution_id": pk, "amount": str(value)}
+    )
+    with idempotency.guard(SETTLEMENT_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return _settlement_dto(cast(SettlementApplication, claim.result(SettlementApplication)))
+        application = _settle(actor, pk, value)
+        claim.complete(application)
+    return _settlement_dto(application)
+
+
+def _settle(actor: Any, contribution_id: int, amount: Decimal) -> SettlementApplication:
+    """The write itself: lock the contribution, credit the owner, apply, decrement, record."""
+    # Function-local: the other side of the declared two-way edge (README §2.1 rule 6), and a
+    # module-level import would load that app's models when this module is imported.
+    from eixnpos.apps.customers.services import apply_settlement_credit, owner_balance
+
+    with transaction.atomic():
+        contribution = OwnerContribution.objects.select_for_update().get(pk=contribution_id)
+        if amount > contribution.remaining:
+            raise errors.settlement_exceeds_remaining(
+                amount, quantize_money(contribution.remaining)
+            )
+        balance = owner_balance()
+        if amount > balance:
+            raise errors.settlement_exceeds_owner_balance(amount, balance)
+        apply_settlement_credit(amount, contribution_reference(contribution), actor)
+        contribution.remaining = quantize_money(contribution.remaining - amount)
+        contribution.save(update_fields=["remaining"])
+        return SettlementApplication.objects.create(
+            contribution=contribution,
+            amount=amount,
+            operator=actor,
+            at=timezone.now(),
+        )
+
+
+def _settlement_dto(application: SettlementApplication) -> OwnerSettlementDTO:
+    """One application as the panel and the route answer it."""
+    return OwnerSettlementDTO(
+        id=application.pk,
+        contribution_id=application.contribution_id,
+        contribution_reference=contribution_reference(application.contribution_id),
+        amount=quantize_money(application.amount),
+        operator_id=application.operator_id,
+        operator_name=application.operator.display_name,
+        at=application.at,
+    )
 
 
 def _receiving_summary(record: ReceivingRecord) -> ReceivingSummary:
@@ -2962,11 +3143,14 @@ __all__ = [
     "RECEIVE_SCOPE",
     "REPACK_SCOPE",
     "SEARCH_RESULT_LIMIT",
+    "SETTLEMENT_SCOPE",
     "STATUS_FILTERS",
     "ConsumedLayer",
     "FifoValuation",
     "MappingSide",
     "MovementDTO",
+    "OwnerContributionDTO",
+    "OwnerSettlementDTO",
     "ProductDTO",
     "ReceivingDetail",
     "ReceivingLineDTO",
@@ -2984,6 +3168,7 @@ __all__ = [
     "archive_product",
     "category_page",
     "consume_fifo",
+    "contribution_reference",
     "create_category",
     "create_mapping",
     "create_product",
@@ -2998,6 +3183,8 @@ __all__ = [
     "low_stock_page",
     "mapping_page",
     "normalise_name",
+    "owner_contributions",
+    "owner_settlements",
     "post_receiving",
     "preview_repack",
     "product_movements",
@@ -3013,6 +3200,7 @@ __all__ = [
     "retail_prefill",
     "retail_prefill_hint",
     "search_products",
+    "settle_contribution",
     "shop_date_range",
     "sku",
     "update_product",
