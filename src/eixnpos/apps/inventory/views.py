@@ -1,0 +1,487 @@
+"""The Inventory API: products, categories, receiving, repack and the valuation report (§7).
+
+Every view is thin. `require_role` is the only authority check and it runs before anything else,
+so a cashier's direct URL to a write is a 403 rather than an empty screen. The rules — the SKU,
+the FIFO layers, the optimistic-locking token, the archive state, the rounding of a repack cost
+and the low-stock predicate — all live in `inventory.services`, which is what lets a script or a
+test receive the same refusal as the screen (AGENTS.md §2).
+
+Role split (PRD "Users and permissions", §4.5, §4.7):
+
+* every active account **reads** products, categories, receiving history, repack mappings and
+  repack history, and **executes** a repack — staff must be able to serve a customer when no
+  manager is present;
+* manager and admin **write** the catalogue, categories, receivings, opening stock and mappings.
+
+The deferred route is named so nobody stubs it: `POST /api/contributions/{id}/settle` calls
+`customers.services.apply_settlement_credit`, and `customers` is built after inventory in the
+build order — it ships with the customers card, never as a placeholder here.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.http import Http404
+from rest_framework import status
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from eixnpos.core import pagination
+from eixnpos.core.auth import require_role
+
+from . import serializers, services
+from .models import Category, Product, ReceivingRecord
+
+#: Every active account may read the inventory screens' data (PRD "Users and permissions").
+READ_ROLES = ("CASHIER", "MANAGER", "ADMIN")
+#: Catalogue, category, receiving, opening-stock and mapping writes (PRD §2.2, §4.5, §5).
+WRITE_ROLES = ("MANAGER", "ADMIN")
+
+
+# -------------------------------------------------------------------------------------- products
+
+
+class ProductListView(APIView):
+    """GET/POST `/api/products` — the catalogue list and the New product form (PRD §1.7, §1.3).
+
+    The list answers the PRD's search (name/SKU) and its five filters: category, supplier, kind,
+    active/archived and low-stock, 25 per page by name. Creation returns the detail shape so the
+    screen can open the row it just made.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = services.product_page(
+            search=request.query_params.get("search"),
+            category=request.query_params.get("category"),
+            supplier=request.query_params.get("supplier"),
+            kind=request.query_params.get("kind"),
+            status=request.query_params.get("status"),
+            low_stock=request.query_params.get("low_stock"),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.ProductSerializer))
+
+    def post(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        product = services.create_product(
+            request.user, _payload(request), idempotency_key=_idempotency_key(request)
+        )
+        return Response(_product(product), status=status.HTTP_201_CREATED)
+
+
+class ProductSearchView(APIView):
+    """GET `/api/products/search?search=…` — the receive screen's capped product search.
+
+    PRD §2.6: at most 15 active hits, name order, archived excluded, minimum two characters. The
+    cap and the exclusion are the service's; a client that forgot either still gets the PRD's
+    list. The row is the full catalogue row so the screen can show name, SKU, stock and min.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        rows = services.search_products(request.query_params.get("search"))
+        return Response(serializers.ProductSerializer(rows, many=True).data)
+
+
+class ProductRetailPrefillView(APIView):
+    """GET `/api/products/retail-prefill?cost=…` — the suggested retail hint (PRD §2.6, spec §4).
+
+    A prefill only: the service applies the App Settings default margin at the money boundary and
+    stores nothing. The browser shows the number and never multiplies a margin itself.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        return Response(services.retail_prefill_hint(request.query_params.get("cost")))
+
+
+class ProductLowStockView(APIView):
+    """GET `/api/products/low-stock` — the authoritative list the dashboard counts (PRD §1.7)."""
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = services.low_stock_page(page=page, page_size=page_size)
+        return Response(_serialized_page(rows, serializers.ProductSerializer))
+
+
+class ProductDetailView(APIView):
+    """GET/PATCH `/api/products/{id}` — the product page and its edit form (PRD §1.3, §7).
+
+    PATCH carries the `version` the form loaded; a stale one is `409 version_conflict` and the
+    row is unchanged. SKU and on-hand stock are not editable through this route — the service
+    refuses them with a message that says why.
+    """
+
+    def get(self, request, pk):
+        require_role(request.user, *READ_ROLES)
+        return Response(_product(_target_product(pk)))
+
+    def patch(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        payload = _payload(request)
+        version = payload.pop("version", None)
+        product = services.update_product(request.user, _target_product(pk), payload, version)
+        return Response(_product(product))
+
+
+class ProductArchiveView(APIView):
+    """POST `/api/products/{id}/archive` — `{reason}` required; returns the archived row."""
+
+    def post(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        product = services.archive_product(
+            request.user,
+            _target_product(pk),
+            _payload(request).get("reason"),
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(_product(product))
+
+
+class ProductRestoreView(APIView):
+    """POST `/api/products/{id}/restore` — `{reason}` required; reactivates unchanged."""
+
+    def post(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        product = services.restore_product(
+            request.user,
+            _target_product(pk),
+            _payload(request).get("reason"),
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(_product(product))
+
+
+class ProductOpeningStockView(APIView):
+    """POST `/api/products/{id}/opening-stock` — the manual opening-stock path (PRD §5, spec §6).
+
+    `{qty, unit_cost, note?}` on one existing active stocked product: one `OPENING_STOCK` layer,
+    its movement, and on-hand under the product's row lock. The response is the layer it wrote
+    and the product with its new on-hand, so the screen can confirm without a second read.
+    """
+
+    def post(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        payload = _payload(request)
+        _target_product(pk)
+        layer = services.add_opening_stock(
+            request.user,
+            pk,
+            payload.get("qty"),
+            payload.get("unit_cost"),
+            payload.get("note"),
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(
+            {
+                "product": _product(services.get_product(pk)),
+                "layer": serializers.LayerSerializer(layer).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ProductMovementsView(APIView):
+    """GET `/api/products/{id}/movements` — the ledger, newest first, paginated (PRD §3.4)."""
+
+    def get(self, request, pk):
+        require_role(request.user, *READ_ROLES)
+        _target_product(pk)
+        page, page_size = _page_params(request)
+        rows = services.product_movements(pk, page=page, page_size=page_size)
+        return Response(_serialized_page(rows, serializers.MovementSerializer))
+
+
+# ------------------------------------------------------------------------------------ categories
+
+
+class CategoryListView(APIView):
+    """GET/POST `/api/categories` — the category list and the inline create (PRD §1.6, spec §7).
+
+    The default view is all categories, archived included, because §7 defines no restore route:
+    hiding an archived row would make it unreachable forever. A product form passes
+    `status=active` to its selector.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = services.category_page(
+            status=request.query_params.get("status"),
+            search=request.query_params.get("search"),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.CategorySerializer))
+
+    def post(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        category = services.create_category(
+            _payload(request).get("name"),
+            actor=request.user,
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(
+            serializers.CategorySerializer(category).data, status=status.HTTP_201_CREATED
+        )
+
+
+class CategoryDetailView(APIView):
+    """PATCH `/api/categories/{id}` — rename; an existing SKU keeps the letters it was made with."""
+
+    def patch(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        category = services.rename_category(_target_category(pk), _payload(request).get("name"))
+        return Response(serializers.CategorySerializer(category).data)
+
+
+class CategoryArchiveView(APIView):
+    """POST `/api/categories/{id}/archive` — archive only; §7 defines no restore route."""
+
+    def post(self, request, pk):
+        require_role(request.user, *WRITE_ROLES)
+        category = services.archive_category(
+            _target_category(pk),
+            actor=request.user,
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(serializers.CategorySerializer(category).data)
+
+
+# ------------------------------------------------------------------------------------ receiving
+
+
+class ReceivingListView(APIView):
+    """GET/POST `/api/receivings` — the receive screen's history and its post (PRD §2, spec §7).
+
+    The list is newest first with the PRD's reporting filters (supplier, operator, product, a
+    half-open `since`/`until` shop-day range). The post takes `{supplier, supplier_ref?,
+    owner_contribution_amount?, lines: [...]}` and answers the immutable detail it wrote; every
+    line's field error is addressed back at `lines[i].<field>` so the form rehydrates (§2.8).
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        since, until = services.shop_date_range(
+            request.query_params.get("since"), request.query_params.get("until")
+        )
+        supplier = _optional_id(request.query_params.get("supplier"), "supplier")
+        rows = services.receiving_history(
+            supplier_id=supplier,
+            operator_id=request.query_params.get("operator"),
+            product_id=request.query_params.get("product"),
+            since=since,
+            until=until,
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.ReceivingSummarySerializer))
+
+    def post(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        payload = _payload(request)
+        lines = payload.pop("lines", None)
+        if not isinstance(lines, list):
+            raise ValidationError({"lines": ["Add at least one line."]})
+        record = services.post_receiving(request.user, payload, lines, _idempotency_key(request))
+        return Response(
+            serializers.ReceivingDetailSerializer(services.receiving_detail(record)).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ReceivingDetailView(APIView):
+    """GET `/api/receivings/{id}` — the immutable snapshot: supplier, lines, operator, at."""
+
+    def get(self, request, pk):
+        require_role(request.user, *READ_ROLES)
+        try:
+            detail = services.receiving_detail(pk)
+        except ReceivingRecord.DoesNotExist:
+            raise Http404 from None
+        return Response(serializers.ReceivingDetailSerializer(detail).data)
+
+
+# --------------------------------------------------------------------------------------- repack
+
+
+class RepackMappingListView(APIView):
+    """GET/POST `/api/repacks/mappings` — the picker's read and the definition (PRD §4.2, §4.7).
+
+    Reading is open to every active account because the screen that executes a repack needs the
+    mapping; defining one is manager/admin only, which the service enforces as well.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = services.mapping_page(
+            product_id=request.query_params.get("product"),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.RepackMappingSerializer))
+
+    def post(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        mapping = services.define_mapping(
+            request.user, _payload(request), idempotency_key=_idempotency_key(request)
+        )
+        return Response(
+            serializers.RepackMappingSerializer(services.get_mapping(mapping)).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RepackPreviewView(APIView):
+    """POST `/api/repacks/preview` — the server-computed preview Confirm approves (PRD §4.7).
+
+    Read-only and open to every active account. It reports every blocker instead of raising, so
+    the screen can disable Confirm and say why; the cost field is output only, never an input.
+    """
+
+    def post(self, request):
+        require_role(request.user)
+        payload = _payload(request)
+        plan = services.preview_repack(
+            request.user,
+            payload.get("mapping_id"),
+            payload.get("qty"),
+            payload.get("direction"),
+        )
+        return Response(serializers.RepackPlanSerializer(plan).data)
+
+
+class RepackExecuteView(APIView):
+    """POST `/api/repacks/execute` — `{mapping_id, qty, direction}`; the audit record back.
+
+    Every active account may execute (PRD §4.5). The response is the execution's immutable audit
+    record — the `REPACK_CREATE` movement's id and the same row the history lists — which is what
+    the confirm dialog shows on success (PRD §4.7).
+    """
+
+    def post(self, request):
+        require_role(request.user)
+        payload = _payload(request)
+        layer = services.execute_repack(
+            request.user,
+            payload.get("mapping_id"),
+            payload.get("qty"),
+            payload.get("direction"),
+            _idempotency_key(request),
+        )
+        # An action route answers the execution's audit document with the default 200, the way
+        # the catalogue's archive/restore actions do; only a collection create answers 201.
+        return Response(serializers.RepackHistorySerializer(services.repack_execution(layer)).data)
+
+
+class RepackHistoryView(APIView):
+    """GET `/api/repacks` — executed repacks, newest first, with the PRD's filters (§13, §4.5)."""
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        since, until = services.shop_date_range(
+            request.query_params.get("since"), request.query_params.get("until")
+        )
+        rows = services.repack_history(
+            direction=request.query_params.get("direction"),
+            mapping_id=request.query_params.get("mapping"),
+            product_id=request.query_params.get("product"),
+            operator_id=request.query_params.get("operator"),
+            since=since,
+            until=until,
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.RepackHistorySerializer))
+
+
+# ------------------------------------------------------------------------------------ valuation
+
+
+class InventoryValuationView(APIView):
+    """GET `/api/inventory/valuation` — remaining FIFO value by product and in total (§13)."""
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = services.valuation_page(page=page, page_size=page_size)
+        return Response(
+            _serialized_page(rows, serializers.ValuationRowSerializer, keep_totals=True)
+        )
+
+
+# ------------------------------------------------------------------------------------- helpers
+
+
+def _payload(request) -> dict[str, Any]:
+    """The request body as a plain mapping; the service refuses unknown keys itself."""
+    data = request.data
+    if hasattr(data, "dict"):
+        data = data.dict()
+    return dict(data)
+
+
+def _idempotency_key(request) -> str | None:
+    """The state-changing submission's key, if the client sent one (README §6)."""
+    return request.headers.get("Idempotency-Key")
+
+
+def _page_params(request) -> tuple[int, int]:
+    """The shared `page`/`page_size` pair, clamped and validated once for every list (README §6)."""
+    return pagination.page_params(
+        request.query_params.get("page"), request.query_params.get("page_size")
+    )
+
+
+def _serialized_page(
+    page: dict[str, Any], serializer: type, *, keep_totals: bool = False
+) -> dict[str, Any]:
+    """Shape one service page's DTOs through a serializer, keeping the shared list envelope.
+
+    `totals` (the valuation report's grand total) is present only where the report defines one.
+    """
+    body = {key: value for key, value in page.items() if key != "results"}
+    if not keep_totals:
+        body.pop("totals", None)
+    body["results"] = serializer(page["results"], many=True).data
+    return body
+
+
+def _product(product: Any) -> dict[str, Any]:
+    """The detail document for a product the service just wrote (it returns the model)."""
+    return serializers.ProductSerializer(services.get_product(product)).data
+
+
+def _target_product(pk: int) -> services.ProductDTO:
+    """The product a route names; an unknown id is the API's 404, not a 500 (spec/README §6)."""
+    try:
+        return services.get_product(pk)
+    except Product.DoesNotExist:
+        raise Http404 from None
+
+
+def _target_category(pk: int) -> Category:
+    """The category a route names; an unknown id is the API's 404, not a 500."""
+    try:
+        return Category.objects.get(pk=pk)
+    except Category.DoesNotExist:
+        raise Http404 from None
+
+
+def _optional_id(raw: Any, field: str) -> int | None:
+    """An optional integer query filter; a non-number is a field error naming the parameter."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        raise ValidationError({field: ["Enter a whole number."]}) from None

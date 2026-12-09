@@ -73,14 +73,20 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | Method | Path | Notes |
 | --- | --- | --- |
 | `GET/POST` | `/api/products` · `/api/products/{id}` | list with search/filters (category, supplier, kind, status, low-stock); create/edit with optimistic locking |
+| `GET` | `/api/products/search` | the receive screen's server search: two characters minimum, at most 15 active hits, name order (PRD §2.6) |
+| `GET` | `/api/products/retail-prefill` | `cost` → the suggested retail from the default margin; a prefill only, never stored (PRD §2.6, spec §4) |
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
+| `POST` | `/api/products/{id}/opening-stock` | manual opening stock for an existing active stocked product; one `OPENING_STOCK` layer, movement and on-hand increment under the product lock (PRD §5, spec §6) |
 | `GET/POST` | `/api/categories` | archive only |
 | `GET/POST` | `/api/receivings` | list + post (the receive screen) |
 | `GET` | `/api/receivings/{id}` | detail (supplier, lines, operator, at) |
 | `GET/POST` | `/api/repacks/mappings` | define mapping (validator: single parent, no cycle) |
-| `POST` | `/api/repacks/execute` | `{mapping_id, qty}` |
+| `POST` | `/api/repacks/preview` | the server-computed preview the operator approves: layers consumed/created, resulting cost and every blocker; read-only and computed by the same code that executes (PRD §4.7) |
+| `POST` | `/api/repacks/execute` | `{mapping_id, qty, direction}`; answers the execution's `REPACK_CREATE` movement as its immutable audit record |
+| `GET` | `/api/repacks` | repack execution history: direction, mapping, quantities, operator, timestamp and cost summary (PRD §13, §4.5) |
 | `GET` | `/api/products/low-stock` | the authoritative list the dashboard counts |
 | `GET` | `/api/products/{id}/movements` | ledger, paginated |
+| `GET` | `/api/inventory/valuation` | current remaining FIFO value per product and in total; non-stock products excluded (PRD §13) |
 | `POST` | `/api/contributions/{id}/settle` | manager/admin only; reduces the owner's credit through `customers.services.apply_settlement_credit(amount)`, taking the inventory row lock first (README rule 6) |
 
 ## 8. Frontend

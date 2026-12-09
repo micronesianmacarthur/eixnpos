@@ -1,0 +1,82 @@
+"""The `/api/…` routes of the inventory slice (spec §7, PRD §1-§5, §13).
+
+This module is included under `api/`, so the patterns carry no leading slash and the collection
+paths match the spec's table exactly (`/api/products`, `/api/receivings`, `/api/repacks`). The
+sub-resources are declared before their `<int:pk>` sibling even though the integer converter
+could not match them; keeping the table in the spec's order is what makes it reviewable.
+
+`POST /api/contributions/{id}/settle` is deliberately **absent**: it calls
+`customers.services.apply_settlement_credit` and `customers` is built after inventory in the
+build order, so it ships with that card rather than as a placeholder here (spec §7, §10).
+"""
+
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    # Products: the catalogue, its search, low-stock list, prefill hint and stock actions.
+    path("products", views.ProductListView.as_view(), name="inventory-products"),
+    path("products/search", views.ProductSearchView.as_view(), name="inventory-products-search"),
+    path(
+        "products/low-stock",
+        views.ProductLowStockView.as_view(),
+        name="inventory-products-low-stock",
+    ),
+    path(
+        "products/retail-prefill",
+        views.ProductRetailPrefillView.as_view(),
+        name="inventory-products-retail-prefill",
+    ),
+    path("products/<int:pk>", views.ProductDetailView.as_view(), name="inventory-product-detail"),
+    path(
+        "products/<int:pk>/archive",
+        views.ProductArchiveView.as_view(),
+        name="inventory-product-archive",
+    ),
+    path(
+        "products/<int:pk>/restore",
+        views.ProductRestoreView.as_view(),
+        name="inventory-product-restore",
+    ),
+    path(
+        "products/<int:pk>/opening-stock",
+        views.ProductOpeningStockView.as_view(),
+        name="inventory-product-opening-stock",
+    ),
+    path(
+        "products/<int:pk>/movements",
+        views.ProductMovementsView.as_view(),
+        name="inventory-product-movements",
+    ),
+    # Categories: archive only, no restore route (spec §7).
+    path("categories", views.CategoryListView.as_view(), name="inventory-categories"),
+    path(
+        "categories/<int:pk>",
+        views.CategoryDetailView.as_view(),
+        name="inventory-category-detail",
+    ),
+    path(
+        "categories/<int:pk>/archive",
+        views.CategoryArchiveView.as_view(),
+        name="inventory-category-archive",
+    ),
+    # Receiving: the receive screen's history and its immutable detail.
+    path("receivings", views.ReceivingListView.as_view(), name="inventory-receivings"),
+    path(
+        "receivings/<int:pk>",
+        views.ReceivingDetailView.as_view(),
+        name="inventory-receiving-detail",
+    ),
+    # Repack: the history report and the mapping, preview and execution routes.
+    path("repacks", views.RepackHistoryView.as_view(), name="inventory-repacks"),
+    path(
+        "repacks/mappings",
+        views.RepackMappingListView.as_view(),
+        name="inventory-repack-mappings",
+    ),
+    path("repacks/preview", views.RepackPreviewView.as_view(), name="inventory-repack-preview"),
+    path("repacks/execute", views.RepackExecuteView.as_view(), name="inventory-repack-execute"),
+    # The §13 FIFO valuation report.
+    path("inventory/valuation", views.InventoryValuationView.as_view(), name="inventory-valuation"),
+]

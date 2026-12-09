@@ -72,6 +72,18 @@ from .models import (
 RECEIVE_SCOPE = "inventory.receive"
 OPENING_STOCK_SCOPE = "inventory.opening_stock"
 REPACK_SCOPE = "inventory.repack"
+PRODUCT_CREATE_SCOPE = "inventory.product_create"
+PRODUCT_ARCHIVE_SCOPE = "inventory.product_archive"
+PRODUCT_RESTORE_SCOPE = "inventory.product_restore"
+CATEGORY_CREATE_SCOPE = "inventory.category_create"
+CATEGORY_ARCHIVE_SCOPE = "inventory.category_archive"
+MAPPING_SCOPE = "inventory.repack_mapping"
+
+#: The three values an active/archived filter accepts; the default is the active view.
+STATUS_FILTERS = ("active", "archived", "all")
+
+#: PRD §2.6: the receive screen's product search answers at most this many hits.
+SEARCH_RESULT_LIMIT = 15
 
 #: Defining a mapping is manager/admin; executing one is any active account (PRD §4.5).
 MAPPING_ROLES = ("MANAGER", "ADMIN")
@@ -100,6 +112,8 @@ _UPDATE_FIELDS = _CREATE_FIELDS | {"reason"}
 
 #: The keys a receiving header and a receiving line may carry (§4; header PRD §2.3, line §2.4).
 _HEADER_FIELDS = frozenset({"supplier", "supplier_ref", "owner_contribution_amount"})
+#: The keys a mapping definition may carry (spec §7: parent, ratio, child or child_id).
+_MAPPING_FIELDS = frozenset({"parent", "ratio", "child_id", "child"})
 _LINE_FIELDS = frozenset(
     {
         "product",
@@ -190,6 +204,7 @@ class ReceivingSummary:
     id: int
     at: datetime
     supplier_id: int
+    supplier_name: str
     supplier_ref: str | None
     operator_id: int
     operator_name: str
@@ -203,15 +218,17 @@ def get_product(product_id: int | Product) -> ProductDTO:
     return _product_dto(product)
 
 
-def low_stock() -> list[ProductDTO]:
-    """The authoritative low-stock list every screen and the dashboard count (PRD §1.7).
+def low_stock_queryset() -> QuerySet[Product]:
+    """The authoritative low-stock rows every list, count and the dashboard share (PRD §1.7).
 
     Low stock is a **stocked, active** product with a positive minimum whose on-hand has reached
     it: `min_stock_level > 0 AND on_hand_qty <= min_stock_level`. Archived products are excluded
     — they cannot be received, so alerting on one every day would train the operator to ignore
-    the list. Non-stock products carry no stock and never appear.
+    the list. Non-stock products carry no stock and never appear. The route paginates this
+    queryset (not a Python list) so the count and the page come from one statement, and the
+    product list's `low_stock` filter reuses it rather than re-deriving the predicate.
     """
-    rows = (
+    return (
         Product.objects.filter(
             kind=Product.Kind.STOCKED,
             is_active=True,
@@ -221,10 +238,119 @@ def low_stock() -> list[ProductDTO]:
         .select_related("category")
         .order_by("name", "pk")
     )
+
+
+def low_stock() -> list[ProductDTO]:
+    """The authoritative low-stock list every screen and the dashboard count (PRD §1.7)."""
+    return [_product_dto(row) for row in low_stock_queryset()]
+
+
+def is_low_stock(product: Product | ProductDTO) -> bool:
+    """One row's answer to the question `low_stock_queryset` answers in bulk (PRD §1.7).
+
+    The list route filters with the queryset and each serialized row carries the same predicate
+    as a flag; keeping the two in one module is what stops the badge and the filter disagreeing.
+    """
+    minimum = product.min_stock_level
+    return (
+        product.kind == Product.Kind.STOCKED
+        and product.is_active
+        and minimum is not None
+        and minimum > 0
+        and product.on_hand_qty <= minimum
+    )
+
+
+def product_page(
+    *,
+    search: Any = None,
+    category: Any = None,
+    supplier: Any = None,
+    kind: Any = None,
+    status: Any = None,
+    low_stock: Any = None,
+    page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of the product list with PRD §1.7's search and filters.
+
+    Search is over name and SKU, the filters are the PRD's five (category, supplier, kind,
+    active/archived, low-stock), and the default view is active rows by name. The low-stock filter
+    reuses `low_stock_queryset`, so the list's filter and the authoritative low-stock route can
+    never disagree about which rows are short. `results` holds `ProductDTO`s, never models.
+    """
+    rows = Product.objects.select_related("category")
+
+    term = "" if search is None else str(search).strip()
+    if term:
+        rows = rows.filter(Q(name__icontains=term) | Q(sku__icontains=term))
+    if not _blank(category):
+        rows = rows.filter(category_id=_int_id(category, "category", "Choose a category."))
+    if not _blank(supplier):
+        rows = rows.filter(supplier_id=_int_id(supplier, "supplier", "Choose a supplier."))
+    if not _blank(kind):
+        rows = rows.filter(kind=validation.clean_kind(kind))
+
+    chosen_status = _status(status)
+    if chosen_status != "all":
+        rows = rows.filter(is_active=chosen_status == "active")
+    if _filter_flag(low_stock, "low_stock"):
+        rows = rows.filter(pk__in=low_stock_queryset().values("pk"))
+
+    return paginate(
+        rows.order_by("name", "pk"),
+        page=validation.clean_page(page),
+        page_size=page_size,
+        serialize=_product_dto,
+    )
+
+
+def low_stock_page(page: Any = 1, page_size: int = DEFAULT_PAGE_SIZE) -> dict[str, Any]:
+    """One page of the authoritative low-stock rows the dashboard counts (PRD §1.7)."""
+    return paginate(
+        low_stock_queryset(),
+        page=validation.clean_page(page),
+        page_size=page_size,
+        serialize=_product_dto,
+    )
+
+
+def search_products(term: Any) -> list[ProductDTO]:
+    """The receive screen's server-side search: ≤ 15 active hits, name order (PRD §2.6).
+
+    A term shorter than two characters returns nothing — the PRD's minimum — and archived
+    products are excluded because they cannot be received (PRD §1.4). The cap lives here, not in
+    the client: a screen that forgot it would still get the PRD's list.
+    """
+    text = "" if term is None else str(term).strip()
+    if len(text) < 2:
+        return []
+    rows = (
+        Product.objects.filter(is_active=True)
+        .filter(Q(name__icontains=text) | Q(sku__icontains=text))
+        .select_related("category")
+        .order_by("name", "pk")[:SEARCH_RESULT_LIMIT]
+    )
     return [_product_dto(row) for row in rows]
 
 
-def product_movements(product_id: int | Product, page: int = 1) -> dict[str, Any]:
+def retail_prefill_hint(cost: Any) -> dict[str, Any]:
+    """The retail hint the receive form shows beside the price input (PRD §2.6, spec §4).
+
+    `retail_prefill` already owns the arithmetic; this only shapes the payload with both amounts
+    as 2dp money strings, so the browser never multiplies a margin itself.
+    """
+    cleaned = validation.clean_money(cost, "cost", required=True)
+    assert cleaned is not None  # required=True: the helper returns a Decimal or raises
+    return {
+        "cost": str(quantize_money(cleaned)),
+        "retail_price": str(retail_prefill(cleaned)),
+    }
+
+
+def product_movements(
+    product_id: int | Product, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> dict[str, Any]:
     """One page of a product's movement ledger, newest first (spec §7, README §6).
 
     The shape is the one every list endpoint shares — ``{count, page, page_size, pages,
@@ -236,18 +362,24 @@ def product_movements(product_id: int | Product, page: int = 1) -> dict[str, Any
     return paginate(
         rows,
         page=page_number,
-        page_size=DEFAULT_PAGE_SIZE,
+        page_size=page_size,
         serialize=_movement_dto,
     )
 
 
-def fifo_valuation(product_id: int | Product | None = None) -> list[FifoValuation]:
+def fifo_valuation(
+    product_id: int | Product | None = None, *, stocked_only: bool = False
+) -> list[FifoValuation]:
     """Remaining layer quantity and value per product, or for one product (§3, PRD §3.1).
 
     Value is `Σ qty_remaining x unit_cost` at the 2dp money boundary. A product with no layer
-    left is simply absent: zero stock is the absence of value, not a row of nothing.
+    left is simply absent: zero stock is the absence of value, not a row of nothing. `stocked_only`
+    is the §13 valuation report's rule — a surface that values inventory never lists a non-stock
+    product, even one a hand-written fixture gave a layer to.
     """
     layers = FifoLayer.objects.filter(qty_remaining__gt=0)
+    if stocked_only:
+        layers = layers.filter(product__kind=Product.Kind.STOCKED)
     if product_id is not None:
         layers = layers.filter(product_id=_pk(product_id))
     rows = (
@@ -272,6 +404,56 @@ def fifo_valuation(product_id: int | Product | None = None) -> list[FifoValuatio
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class ValuationReport:
+    """What the stock on hand is worth, per stocked product and in total (PRD §13).
+
+    One row per product that still holds a layer, plus the total of those same rows, so the
+    report's final line can never disagree with the items above it. `total` is summed from the
+    per-product values (each already at the 2dp money boundary), not from the raw layer products.
+    """
+
+    rows: tuple[FifoValuation, ...]
+    total: Decimal
+
+
+def inventory_valuation() -> ValuationReport:
+    """Current remaining FIFO value by product and in total, non-stock excluded (PRD §13).
+
+    This is the §13 **FIFO stock valuation** report: `get_weighted_average_cost`'s sibling for
+    the FIFO world, reading the layers that still hold quantity. A product with nothing left is
+    absent — zero stock is the absence of value, not a row of nothing — and a non-stock product
+    is excluded by rule, whether or not a stray layer names it.
+    """
+    rows = tuple(fifo_valuation(stocked_only=True))
+    return ValuationReport(
+        rows=rows,
+        total=quantize_money(sum((row.value for row in rows), Decimal("0"))),
+    )
+
+
+def valuation_page(page: Any = 1, page_size: int = DEFAULT_PAGE_SIZE) -> dict[str, Any]:
+    """One page of the §13 valuation report, with the whole report's total (README §6).
+
+    The rows are a Python list (one aggregate row per product), so the page is cut here rather
+    than by the shared queryset pager; the body is the shared shape with `totals` carrying the
+    grand total as a 2dp money string (README §3), which is the number the report's last line
+    shows and must never be a page sum.
+    """
+    report = inventory_valuation()
+    page_number = validation.clean_page(page)
+    offset = (page_number - 1) * page_size
+    count = len(report.rows)
+    return {
+        "count": count,
+        "page": page_number,
+        "page_size": page_size,
+        "pages": -(-count // page_size),
+        "totals": {"value": str(report.total)},
+        "results": list(report.rows[offset : offset + page_size]),
+    }
+
+
 def active_product_count_for_supplier(supplier_id: int) -> int:
     """Active products defaulting to this supplier — the read `suppliers.services` relays.
 
@@ -279,6 +461,52 @@ def active_product_count_for_supplier(supplier_id: int) -> int:
     lose by retiring the vendor, and history does not count (PRD §1.4).
     """
     return Product.objects.filter(supplier_id=supplier_id, is_active=True).count()
+
+
+def receiving_history(
+    *,
+    supplier_id: int | None = None,
+    operator_id: Any = None,
+    product_id: Any = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of posted deliveries, newest first — the receive screen's history (spec §7).
+
+    The rows are the same `ReceivingSummary` the supplier card relays, so the two surfaces can
+    never disagree about a delivery's line count or total. `since` is inclusive and `until`
+    exclusive (the two halves of a shop-day range, README §4); both are parsed UTC instants the
+    route computed. The filters are the PRD's reporting ones — supplier, operator, product (a
+    line it names) — and lines are prefetched, so a page costs one query for records and one for
+    their lines rather than two per row.
+    """
+    records = ReceivingRecord.objects.select_related("supplier", "operator").prefetch_related(
+        "lines"
+    )
+    if supplier_id is not None:
+        records = records.filter(supplier_id=supplier_id)
+    if not _blank(operator_id):
+        records = records.filter(
+            operator_id=_int_id(operator_id, "operator", "Choose an operator.")
+        )
+    if not _blank(product_id):
+        records = records.filter(
+            lines__product_id=_int_id(product_id, "product", "Choose a product.")
+        ).distinct()
+    if since is not None:
+        records = records.filter(at__gte=since)
+    if until is not None:
+        records = records.filter(at__lt=until)
+
+    page_number = validation.clean_page(page)
+    return paginate(
+        records.order_by("-at", "-pk"),
+        page=page_number,
+        page_size=page_size,
+        serialize=_receiving_summary,
+    )
 
 
 def receiving_history_for_supplier(supplier_id: int, limit: int = 10) -> list[ReceivingSummary]:
@@ -290,35 +518,134 @@ def receiving_history_for_supplier(supplier_id: int, limit: int = 10) -> list[Re
     timestamp, the supplier's own reference, the operator and the immutable line totals.
     """
     count = max(1, int(limit))
-    records = list(
+    records = (
         ReceivingRecord.objects.filter(supplier_id=supplier_id)
-        .select_related("operator")
+        .select_related("supplier", "operator")
+        .prefetch_related("lines")
         .order_by("-at", "-pk")[:count]
     )
-    if not records:
-        return []
+    return [_receiving_summary(record) for record in records]
 
-    totals: dict[int, dict[str, Any]] = {}
-    for row in ReceivingLine.objects.filter(record_id__in=[record.pk for record in records]).values(
-        "record_id", "qty", "unit_cost"
-    ):
-        bucket = totals.setdefault(row["record_id"], {"line_count": 0, "total": Decimal("0")})
-        bucket["line_count"] += 1
-        bucket["total"] += quantize_money(row["qty"] * row["unit_cost"])
 
-    return [
-        ReceivingSummary(
-            id=record.pk,
-            at=record.at,
-            supplier_id=record.supplier_id,
-            supplier_ref=record.supplier_ref,
-            operator_id=record.operator_id,
-            operator_name=record.operator.display_name,
-            line_count=totals.get(record.pk, {}).get("line_count", 0),
-            total_cost=quantize_money(totals.get(record.pk, {}).get("total", Decimal("0"))),
+def _receiving_summary(record: ReceivingRecord) -> ReceivingSummary:
+    """One record as the history's row: identity, operator and the immutable line totals (§4).
+
+    The total is `Σ quantize_money(qty x unit_cost)` over the line snapshots — never a
+    recalculation from today's master prices — and the line count is the prefetched `lines`.
+    """
+    lines = list(record.lines.all())
+    return ReceivingSummary(
+        id=record.pk,
+        at=record.at,
+        supplier_id=record.supplier_id,
+        supplier_name=record.supplier.name,
+        supplier_ref=record.supplier_ref,
+        operator_id=record.operator_id,
+        operator_name=record.operator.display_name,
+        line_count=len(lines),
+        total_cost=quantize_money(sum((line.line_cost for line in lines), Decimal("0"))),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ReceivingLineDTO:
+    """One immutable line snapshot as the receiving detail shows it (PRD §2.4).
+
+    `line_cost` is `qty x unit_cost` at the 2dp boundary, computed by the line model and never
+    from today's product master.
+    """
+
+    id: int
+    product_id: int
+    sku: str
+    name: str
+    qty: Decimal
+    unit_cost: Decimal
+    retail_price: Decimal
+    line_cost: Decimal
+    update_master: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ReceivingDetail:
+    """One posted delivery in full: supplier, lines, operator and at (spec §7).
+
+    The record is immutable (PRD §2.2), so this is a snapshot: the header's supplier and
+    reference, the operator who posted it, the instant, every line at the cost and price it was
+    received at, and the totals the history counts with.
+    """
+
+    id: int
+    at: datetime
+    supplier_id: int
+    supplier_name: str
+    supplier_ref: str | None
+    operator_id: int
+    operator_name: str
+    owner_contribution_amount: Decimal | None
+    total_cost: Decimal
+    lines: tuple[ReceivingLineDTO, ...]
+
+
+def receiving_detail(record_id: int | ReceivingRecord) -> ReceivingDetail:
+    """One posted delivery with its immutable lines, in posting order (spec §7, PRD §2).
+
+    A missing id is the model's own `DoesNotExist`, which the route turns into the API's 404.
+    Lines are ordered by primary key — the order they were posted in — and their product's
+    current SKU and name resolve even when that product has since been archived (PRD §1.4).
+    """
+    record = (
+        ReceivingRecord.objects.select_related("supplier", "operator")
+        .prefetch_related("lines__product")
+        .get(pk=_pk(record_id))
+    )
+    lines = tuple(
+        ReceivingLineDTO(
+            id=line.pk,
+            product_id=line.product_id,
+            sku=line.product.sku,
+            name=line.product.name,
+            qty=line.qty,
+            unit_cost=line.unit_cost,
+            retail_price=line.retail_price,
+            line_cost=line.line_cost,
+            update_master=line.update_master,
         )
-        for record in records
-    ]
+        for line in record.lines.all()
+    )
+    return ReceivingDetail(
+        id=record.pk,
+        at=record.at,
+        supplier_id=record.supplier_id,
+        supplier_name=record.supplier.name,
+        supplier_ref=record.supplier_ref,
+        operator_id=record.operator_id,
+        operator_name=record.operator.display_name,
+        owner_contribution_amount=record.owner_contribution_amount,
+        total_cost=quantize_money(sum((line.line_cost for line in lines), Decimal("0"))),
+        lines=lines,
+    )
+
+
+def shop_date_range(
+    since_raw: Any = None, until_raw: Any = None
+) -> tuple[datetime | None, datetime | None]:
+    """Two `YYYY-MM-DD` filters as one half-open UTC range of shop days (README §4, §6).
+
+    `since` starts at the shop-local midnight of the first day and `until` ends at the midnight
+    *after* the last one, so a report's range never depends on a UTC `DATE()` and a DST day is
+    exactly as long as the shop's clock made it. The `shop_day_bounds` read is function-local for
+    the same reason every `app_settings` read in this module is (spec §9 Coupling).
+    """
+    from eixnpos.apps.app_settings.services import shop_day_bounds
+
+    start = (
+        None if _blank(since_raw) else shop_day_bounds(validation.clean_day(since_raw, "since"))[0]
+    )
+    end = (
+        None if _blank(until_raw) else shop_day_bounds(validation.clean_day(until_raw, "until"))[1]
+    )
+    return start, end
 
 
 def retail_prefill(cost: Any) -> Decimal:
@@ -364,7 +691,9 @@ def sku(product_id: int, category_name: str | None) -> str:
 # ----------------------------------------------------------------------------------- catalogue
 
 
-def create_product(actor: Any, data: Mapping[str, Any]) -> Product:
+def create_product(
+    actor: Any, data: Mapping[str, Any], *, idempotency_key: str | None = None
+) -> Product:
     """Insert an active product, assign its SKU once and audit the create (PRD §1.3, §1.5).
 
     The SKU is derived from the row's own id, so the insert writes a temporary unique value,
@@ -372,11 +701,30 @@ def create_product(actor: Any, data: Mapping[str, Any]) -> Product:
     the only moment the code is assignable. ``tax_category`` defaults to the seeded ``STANDARD``
     band (PRD §1.2). Cost, retail and minimum are optional: PRD §1.3 lets a non-stock item and a
     child product awaiting a mapping be created without prices.
+
+    An `Idempotency-Key` makes a double-submitted create run once under
+    `inventory.product_create` (README §6); a replay returns the product the first submission
+    wrote and the same key with different details is a `409`.
     """
     _assert_fields(data, _CREATE_FIELDS)
     values = _clean_product(data)
     if values["is_pass_through"] and values["kind"] != Product.Kind.NON_STOCK:
         raise errors.pass_through_requires_non_stock()
+
+    if idempotency_key is None:
+        return _create_product(actor, values)
+
+    proof = idempotency.fingerprint(actor=actor, payload=_product_payload(values))
+    with idempotency.guard(PRODUCT_CREATE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(Product, claim.result(Product))
+        product = _create_product(actor, values)
+        claim.complete(product)
+    return product
+
+
+def _create_product(actor: Any, values: Mapping[str, Any]) -> Product:
+    """The insert itself; callers have cleaned the fields and own any idempotency claim."""
     with transaction.atomic():
         product = Product(sku=_pending_sku(), **values)
         try:
@@ -439,15 +787,35 @@ def update_product(
     return locked
 
 
-def archive_product(actor: Any, product: Product | ProductDTO | int, reason: str | None) -> Product:
+def archive_product(
+    actor: Any,
+    product: Product | ProductDTO | int,
+    reason: str | None,
+    *,
+    idempotency_key: str | None = None,
+) -> Product:
     """Archive a product, never delete it, with a reason on its audit row (PRD §1.4, §5).
 
     Archived products stay resolvable by every posted record that names them; they disappear
     from picking, receiving and low-stock lists. Archiving an already-archived product is the
-    PRD's rejection, not a no-op, and the row lock serialises this with a concurrent edit.
+    PRD's rejection, not a no-op, and the row lock serialises this with a concurrent edit. An
+    `Idempotency-Key` makes a double-submitted archive run once under
+    `inventory.product_archive` (README §6).
     """
     reason = validation.clean_reason(reason, action="archive")
     pk = _pk(product)
+    if idempotency_key is None:
+        return _archive_product(actor, pk, reason)
+    proof = idempotency.fingerprint(actor=actor, payload={"product": pk, "reason": reason})
+    with idempotency.guard(PRODUCT_ARCHIVE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(Product, claim.result(Product))
+        archived = _archive_product(actor, pk, reason)
+        claim.complete(archived)
+    return archived
+
+
+def _archive_product(actor: Any, pk: int, reason: str) -> Product:
     with transaction.atomic():
         locked = Product.objects.select_for_update().get(pk=pk)
         if not locked.is_active:
@@ -459,14 +827,33 @@ def archive_product(actor: Any, product: Product | ProductDTO | int, reason: str
     return locked
 
 
-def restore_product(actor: Any, product: Product | ProductDTO | int, reason: str | None) -> Product:
+def restore_product(
+    actor: Any,
+    product: Product | ProductDTO | int,
+    reason: str | None,
+    *,
+    idempotency_key: str | None = None,
+) -> Product:
     """Reactivate an archived product with a reason (PRD §1.4, §5).
 
     Restoring an active product is the PRD's rejection, not a silent no-op. The SKU is untouched:
-    it was assigned once and history already refers to it (PRD §1.6).
+    it was assigned once and history already refers to it (PRD §1.6). An `Idempotency-Key` makes
+    a double-submitted restore run once under `inventory.product_restore` (README §6).
     """
     reason = validation.clean_reason(reason, action="restore")
     pk = _pk(product)
+    if idempotency_key is None:
+        return _restore_product(actor, pk, reason)
+    proof = idempotency.fingerprint(actor=actor, payload={"product": pk, "reason": reason})
+    with idempotency.guard(PRODUCT_RESTORE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(Product, claim.result(Product))
+        restored = _restore_product(actor, pk, reason)
+        claim.complete(restored)
+    return restored
+
+
+def _restore_product(actor: Any, pk: int, reason: str) -> Product:
     with transaction.atomic():
         locked = Product.objects.select_for_update().get(pk=pk)
         if locked.is_active:
@@ -481,13 +868,29 @@ def restore_product(actor: Any, product: Product | ProductDTO | int, reason: str
 # ---------------------------------------------------------------------------------- categories
 
 
-def create_category(name: Any) -> Category:
+def create_category(
+    name: Any, *, actor: Any = None, idempotency_key: str | None = None
+) -> Category:
     """Create a category, uppercased by the model, refusing a duplicate name (PRD §1.6).
 
     A category has no audit table of its own — `InventoryAuditEntry`'s subject is a product — so
-    there is no actor to record; the name and its uniqueness are the whole rule.
+    there is no actor to record; the name and its uniqueness are the whole rule. An
+    `Idempotency-Key` makes a double-submitted create run once under
+    `inventory.category_create` (README §6), with the actor in the key's fingerprint.
     """
     cleaned = validation.clean_category_name(name)
+    if idempotency_key is None:
+        return _create_category(cleaned)
+    proof = idempotency.fingerprint(actor=actor, payload={"name": cleaned})
+    with idempotency.guard(CATEGORY_CREATE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(Category, claim.result(Category))
+        category = _create_category(cleaned)
+        claim.complete(category)
+    return category
+
+
+def _create_category(cleaned: str) -> Category:
     with transaction.atomic():
         if Category.objects.filter(name__iexact=cleaned).exists():
             raise errors.category_exists(cleaned)
@@ -523,13 +926,33 @@ def rename_category(category: Category | int, name: Any) -> Category:
     return locked
 
 
-def archive_category(category: Category | int) -> Category:
+def archive_category(
+    category: Category | int,
+    *,
+    actor: Any = None,
+    idempotency_key: str | None = None,
+) -> Category:
     """Archive a category, never delete it (spec §7: archive only; PRD §1.6).
 
     Archived categories stay resolvable by the products that reference them; they are refused as
     the category of a *new* product. Archiving an archived category is rejected, not a no-op.
+    An `Idempotency-Key` makes a double-submitted archive run once under
+    `inventory.category_archive` (README §6). The category has no audit table of its own, so the
+    actor is part of the key's fingerprint rather than a row.
     """
     pk = _pk(category)
+    if idempotency_key is None:
+        return _archive_category(pk)
+    proof = idempotency.fingerprint(actor=actor, payload={"category": pk})
+    with idempotency.guard(CATEGORY_ARCHIVE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(Category, claim.result(Category))
+        archived = _archive_category(pk)
+        claim.complete(archived)
+    return archived
+
+
+def _archive_category(pk: int) -> Category:
     with transaction.atomic():
         locked = Category.objects.select_for_update().get(pk=pk)
         if locked.is_archived:
@@ -537,6 +960,34 @@ def archive_category(category: Category | int) -> Category:
         locked.is_archived = True
         locked.save(update_fields=["is_archived"])
     return locked
+
+
+def category_page(
+    *,
+    status: Any = None,
+    search: Any = None,
+    page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of categories by name — the category management screen's list (PRD §1.6).
+
+    The default view is **all** categories rather than only the active ones: §7 defines no
+    restore route, so an archived row must still be visible or it could never be found again.
+    `status=active` is what a product form passes to its selector. Search is on the name.
+    """
+    rows = Category.objects.all()
+    chosen_status = _status(status, default="all")
+    if chosen_status != "all":
+        rows = rows.filter(is_archived=chosen_status == "archived")
+    term = "" if search is None else str(search).strip()
+    if term:
+        rows = rows.filter(name__icontains=term)
+    return paginate(
+        rows.order_by("name", "pk"),
+        page=validation.clean_page(page),
+        page_size=page_size,
+        serialize=lambda category: category,
+    )
 
 
 # ------------------------------------------------------------------------------ stock: consume
@@ -1228,12 +1679,15 @@ class RepackPlan:
 class RepackHistoryRow:
     """One executed repack as the history report reads it back (PRD §13, §4.5).
 
-    The execution's head is its `REPACK_CREATE` movement; the consumed rows join it by
-    `(mapping, at)` — the instant every row of one execution shares. `consumed` therefore knows
-    each movement's quantity and cost but not the layer id: the ledger records what was taken and
-    at what cost, while the layer itself only carries the document that created it (§1).
+    The execution's head is its `REPACK_CREATE` movement; `id` is that movement's id, which is
+    the immutable audit record the confirm dialog reports (PRD §4.7) and the key a detail screen
+    would ask for. The consumed rows join the head by `(mapping, at)` — the instant every row of
+    one execution shares. `consumed` therefore knows each movement's quantity and cost but not
+    the layer id: the ledger records what was taken and at what cost, while the layer itself only
+    carries the document that created it (§1).
     """
 
+    id: int
     direction: str
     mapping_id: int
     parent_id: int
@@ -1252,12 +1706,103 @@ class RepackHistoryRow:
     at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class MappingSide:
+    """One product of a mapping as the picker lists it: identity only, no stock or prices."""
+
+    id: int
+    sku: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class RepackMappingDTO:
+    """A defined conversion, readable from both directions (PRD §4.2, §4.6).
+
+    `forward_label` and `reverse_label` are the PRD §4.6 wording — ``1 X = N Y`` and ``N Y = 1 X``
+    — built here from the one stored ratio, so the two directions can never be rendered from two
+    numbers that disagree. The screen shows them; it never composes a ratio itself.
+    """
+
+    id: int
+    parent: MappingSide
+    child: MappingSide
+    ratio: Decimal
+    forward_label: str
+    reverse_label: str
+
+
+def get_mapping(mapping_id: int | RepackMapping) -> RepackMappingDTO:
+    """One mapping by id, or the API's 404 when nothing in the table names it (spec §5)."""
+    pk = _pk(mapping_id)
+    mapping = RepackMapping.objects.select_related("parent", "child").filter(pk=pk).first()
+    if mapping is None:
+        raise errors.repack_mapping_not_found()
+    return _mapping_dto(mapping)
+
+
+def mapping_page(
+    *, product_id: Any = None, page: Any = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> dict[str, Any]:
+    """One page of mappings by parent name — the repack screen's MappingPicker read (spec §8).
+
+    `product_id` narrows to the mappings that name the product on either side, which is what the
+    picker asks once an item is chosen. A product with no mapping answers an empty page; the
+    screen then offers the inline create (PRD §4.7).
+    """
+    rows = RepackMapping.objects.select_related("parent", "child")
+    if not _blank(product_id):
+        pk = _int_id(product_id, "product", "Choose a product.")
+        rows = rows.filter(Q(parent_id=pk) | Q(child_id=pk))
+    return paginate(
+        rows.order_by("parent__name", "parent__pk"),
+        page=validation.clean_page(page),
+        page_size=page_size,
+        serialize=_mapping_dto,
+    )
+
+
+def _mapping_dto(mapping: RepackMapping) -> RepackMappingDTO:
+    parent = MappingSide(mapping.parent_id, mapping.parent.sku, mapping.parent.name)
+    child = MappingSide(mapping.child_id, mapping.child.sku, mapping.child.name)
+    ratio = decimal_text(mapping.ratio)
+    return RepackMappingDTO(
+        id=mapping.pk,
+        parent=parent,
+        child=child,
+        ratio=mapping.ratio,
+        forward_label=f"1 {parent.name} = {ratio} {child.name}",
+        reverse_label=f"{ratio} {child.name} = 1 {parent.name}",
+    )
+
+
+def define_mapping(
+    actor: Any, data: Mapping[str, Any], *, idempotency_key: str | None = None
+) -> RepackMapping:
+    """Define a mapping from the route's payload: `{parent, ratio, child_id | child}` (spec §7).
+
+    The payload shape — exactly one of `child_id` and `child` — is the screen's, so it is checked
+    here rather than in a view; the rule itself is `create_mapping`'s (PRD §4.2).
+    """
+    _assert_fields(data, _MAPPING_FIELDS)
+    return create_mapping(
+        actor,
+        data.get("parent"),
+        data.get("ratio"),
+        child_id=data.get("child_id"),
+        child=data.get("child"),
+        idempotency_key=idempotency_key,
+    )
+
+
 def create_mapping(
     actor: Any,
     parent: Any,
     ratio: Any,
     child_id: int | None = None,
     child: Mapping[str, Any] | Product | ProductDTO | None = None,
+    *,
+    idempotency_key: str | None = None,
 ) -> RepackMapping:
     """Define one parent ↔ one child conversion, manager/admin only (PRD §4.2, spec §5).
 
@@ -1271,7 +1816,9 @@ def create_mapping(
     one parent" hold under two simultaneous submits, and locking the parent as well is what makes
     the chain walk that refuses a cycle safe when two managers define opposite edges at once.
     Chains are allowed (a child may be a parent of another mapping); a loop is not. The duplicate
-    pair is refused as a 409 and the unique index stays the backstop for a race.
+    pair is refused as a 409 and the unique index stays the backstop for a race. An
+    `Idempotency-Key` makes a double-submitted definition run once under
+    `inventory.repack_mapping` (README §6).
     """
     require_role(actor, *MAPPING_ROLES)
     cleaned_ratio = validation.clean_ratio(ratio)
@@ -1289,10 +1836,39 @@ def create_mapping(
         )
     )
 
+    if idempotency_key is None:
+        return _create_mapping(actor, parent_pk, cleaned_ratio, child_pk, creating_child, child)
+
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={
+            "parent": parent_pk,
+            "ratio": str(cleaned_ratio),
+            "child_id": child_pk,
+            "child": dict(child) if creating_child else None,
+        },
+    )
+    with idempotency.guard(MAPPING_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(RepackMapping, claim.result(RepackMapping))
+        mapping = _create_mapping(actor, parent_pk, cleaned_ratio, child_pk, creating_child, child)
+        claim.complete(mapping)
+    return mapping
+
+
+def _create_mapping(
+    actor: Any,
+    parent_pk: int,
+    ratio: Decimal,
+    child_pk: int | None,
+    creating_child: bool,
+    child: Any,
+) -> RepackMapping:
+    """The write itself, under both product locks; callers have cleaned the arguments."""
     with transaction.atomic():
         if creating_child:
             child_pk = create_product(actor, _child_fields(cast(Mapping[str, Any], child))).pk
-        assert child_pk is not None  # one of the two branches above always produces an id
+        assert child_pk is not None  # one of the two branches at the caller always produces an id
         parent_row, child_row = _lock_mapping_pair(parent_pk, child_pk)
         for row in (parent_row, child_row):
             if row.kind != Product.Kind.STOCKED:
@@ -1310,7 +1886,7 @@ def create_mapping(
         try:
             with transaction.atomic():
                 mapping = RepackMapping.objects.create(
-                    parent=parent_row, child=child_row, ratio=cleaned_ratio
+                    parent=parent_row, child=child_row, ratio=ratio
                 )
         except IntegrityError:
             raise errors.repack_mapping_exists(parent_row, child_row) from None
@@ -1397,15 +1973,17 @@ def repack_history(
     since: datetime | None = None,
     until: datetime | None = None,
     page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
 ) -> dict[str, Any]:
     """One page of executed repacks, newest first — the PRD §13 repack-history report.
 
-    One row per execution, read from its `REPACK_CREATE` movement: direction (which side the
-    movement names), the mapping and its two products, the packs/pieces quantities, the layers
-    consumed with their costs, the resulting unit cost, the rounding remainder, the operator and
-    the instant. Filters are the ones the screen offers (PRD "Reporting requirements"): direction,
-    a mapping, a product on either side, an operator, and an inclusive date range. The date range
-    is the caller's parsed UTC instants — the route reads the two date fields and passes them.
+    One row per execution, read from its `REPACK_CREATE` movement: its id, direction (which side
+    the movement names), the mapping and its two products, the packs/pieces quantities, the
+    layers consumed with their costs, the resulting unit cost, the rounding remainder, the
+    operator and the instant. Filters are the ones the screen offers (PRD "Reporting
+    requirements"): direction, a mapping, a product on either side, an operator, and a half-open
+    date range. The range is the caller's parsed UTC instants — the route reads the two date
+    fields through `shop_date_range` and passes them, `since` inclusive and `until` exclusive.
     """
     created = StockMovement.objects.filter(
         source_type=Source.REPACK_CREATE, source_id__isnull=False
@@ -1435,15 +2013,39 @@ def repack_history(
     if since is not None:
         created = created.filter(at__gte=since)
     if until is not None:
-        created = created.filter(at__lte=until)
+        created = created.filter(at__lt=until)
 
     page_number = validation.clean_page(page)
     return paginate(
         created.order_by("-at", "-pk"),
         page=page_number,
-        page_size=DEFAULT_PAGE_SIZE,
+        page_size=page_size,
         serialize=_history_serializer(),
     )
+
+
+def repack_execution(layer: FifoLayer) -> RepackHistoryRow:
+    """The execution an `execute_repack` call just wrote, as its immutable audit record (§4.5).
+
+    `execute_repack` returns the created destination layer; the execution's head is the
+    `REPACK_CREATE` movement written beside it at the same instant for the same product. Reading
+    it back gives the route the audit id PRD §4.7's confirm dialog shows, and the same row shape
+    the history lists, so confirm and history can never disagree about what was executed.
+    """
+    movement = (
+        StockMovement.objects.select_related("operator")
+        .filter(
+            source_type=Source.REPACK_CREATE,
+            source_id=layer.source_id,
+            product_id=layer.product_id,
+            at=layer.received_at,
+        )
+        .first()
+    )
+    if movement is None or layer.source_id is None:
+        raise RuntimeError("the repack execution's REPACK_CREATE movement is missing")
+    mapping = RepackMapping.objects.select_related("parent", "child").get(pk=layer.source_id)
+    return _history_row(movement, mapping)
 
 
 # ------------------------------------------------------------------------------------ internals
@@ -1768,7 +2370,7 @@ def _execute_repack(
         )
 
 
-def _decimal_text(value: Decimal) -> str:
+def decimal_text(value: Decimal) -> str:
     """A quantity or remainder as plain decimal text: `0.0013`, `0.01`, `0` — no exponent."""
     text = format(value, "f")
     if "." in text:
@@ -1778,7 +2380,7 @@ def _decimal_text(value: Decimal) -> str:
 
 def _remainder_note(remainder: Decimal) -> str:
     """The created movement's note, exactly the spec's shape: ``remainder 0.0013`` (§5)."""
-    return f"remainder {_decimal_text(remainder)}"
+    return f"remainder {decimal_text(remainder)}"
 
 
 def _history_serializer() -> Callable[[StockMovement], RepackHistoryRow]:
@@ -1832,6 +2434,7 @@ def _history_row(movement: StockMovement, mapping: RepackMapping) -> RepackHisto
         total_cost = produced * unit_cost
     qty_parent, qty_child = (moved, produced) if forward else (produced, moved)
     return RepackHistoryRow(
+        id=movement.pk,
         direction=Direction.FORWARD if forward else Direction.REVERSE,
         mapping_id=mapping.pk,
         parent_id=mapping.parent_id,
@@ -1911,6 +2514,22 @@ def _clean_product(data: Mapping[str, Any]) -> dict[str, Any]:
         data.get("min_stock_level"), "min_stock_level", required=False
     )
     return values
+
+
+def _product_payload(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Cleaned create fields as a JSON-able payload for the idempotency fingerprint."""
+    category = values.get("category")
+    return {
+        "name": values["name"],
+        "kind": values["kind"],
+        "is_pass_through": values["is_pass_through"],
+        "category": getattr(category, "pk", category),
+        "supplier": values["supplier_id"],
+        "tax_category": values["tax_category_id"],
+        "cost_price": values["cost_price"],
+        "retail_price": values["retail_price"],
+        "min_stock_level": values["min_stock_level"],
+    }
 
 
 def _resolve_category(value: Any, *, current_id: int | None = None) -> Category | None:
@@ -1994,6 +2613,30 @@ def _rekey(exc: ValidationError, index: int) -> ValidationError:
 def _blank(value: Any) -> bool:
     """True when a payload value means "not supplied": `None` or a whitespace-only string."""
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _status(value: Any, *, default: str = "active") -> str:
+    """An active/archived/all filter value, refusing anything the PRD does not name (§1.7)."""
+    if _blank(value):
+        return default
+    chosen = str(value).strip().lower()
+    if chosen not in STATUS_FILTERS:
+        raise _field_error("status", "Choose active, archived or all.")
+    return chosen
+
+
+def _filter_flag(value: Any, field: str) -> bool:
+    """A boolean query filter (`low_stock=true`), refusing a value that is neither."""
+    if _blank(value):
+        return False
+    if isinstance(value, bool):
+        return value
+    chosen = str(value).strip().lower()
+    if chosen in {"true", "1", "yes"}:
+        return True
+    if chosen in {"false", "0", "no"}:
+        return False
+    raise _field_error(field, "Enter true or false.")
 
 
 def _int_id(value: Any, field: str, message: str) -> int:
@@ -2286,44 +2929,71 @@ def _change_quantity(locked: Product, data: Mapping[str, Any], field: str, chang
 
 
 __all__ = [
+    "CATEGORY_ARCHIVE_SCOPE",
+    "CATEGORY_CREATE_SCOPE",
     "MAPPING_ROLES",
+    "MAPPING_SCOPE",
     "OPENING_STOCK_COLUMNS",
     "OPENING_STOCK_SCOPE",
+    "PRODUCT_ARCHIVE_SCOPE",
+    "PRODUCT_CREATE_SCOPE",
+    "PRODUCT_RESTORE_SCOPE",
     "RECEIVE_SCOPE",
     "REPACK_SCOPE",
+    "SEARCH_RESULT_LIMIT",
+    "STATUS_FILTERS",
     "ConsumedLayer",
     "FifoValuation",
+    "MappingSide",
     "MovementDTO",
     "ProductDTO",
+    "ReceivingDetail",
+    "ReceivingLineDTO",
     "ReceivingSummary",
     "RepackBlocker",
     "RepackHistoryRow",
     "RepackLayerDTO",
+    "RepackMappingDTO",
     "RepackPlan",
+    "ValuationReport",
     "active_product_count_for_supplier",
     "add_opening_stock",
     "apply_stock_delta",
     "archive_category",
     "archive_product",
+    "category_page",
     "consume_fifo",
     "create_category",
     "create_mapping",
     "create_product",
+    "define_mapping",
     "execute_repack",
     "fifo_valuation",
+    "get_mapping",
     "get_product",
     "import_opening_stock_rows",
+    "inventory_valuation",
     "low_stock",
+    "low_stock_page",
+    "mapping_page",
     "normalise_name",
     "post_receiving",
     "preview_repack",
     "product_movements",
+    "product_page",
+    "receiving_detail",
+    "receiving_history",
     "receiving_history_for_supplier",
     "rename_category",
+    "repack_execution",
     "repack_history",
     "restore_product",
     "restore_stock",
     "retail_prefill",
+    "retail_prefill_hint",
+    "search_products",
+    "shop_date_range",
     "sku",
     "update_product",
+    "valuation_page",
 ]

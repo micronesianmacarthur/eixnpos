@@ -13,6 +13,7 @@ a float has a bug, so that is a `TypeError`, not a field error a form could show
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -35,6 +36,7 @@ __all__ = [
     "REASON_MAX",
     "SUPPLIER_REF_MAX",
     "clean_category_name",
+    "clean_day",
     "clean_direction",
     "clean_edit_reason",
     "clean_expected_version",
@@ -289,6 +291,18 @@ def clean_expected_version(value: Any) -> int:
     if version < 1:
         raise _invalid("version", "Enter a whole number.")
     return version
+
+
+def clean_day(value: Any, field: str) -> date:
+    """One `YYYY-MM-DD` filter as a shop-local day (README §4, §6).
+
+    The day is a *shop* day, not a UTC one: the route converts it with
+    `app_settings.services.shop_day_bounds` so a filter never buckets on a UTC date.
+    """
+    try:
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d").date()
+    except TypeError, ValueError:
+        raise _invalid(field, "Enter a date as YYYY-MM-DD.") from None
 
 
 def clean_page(value: Any) -> int:
