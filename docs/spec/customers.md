@@ -21,7 +21,9 @@
 
 Constraints: `CHECK (credit_balance >= 0 AND credit_balance <= credit_limit)`, `CHECK (NOT credit_enabled OR credit_limit > 0)`, and a unique index over a generated column `owner_marker = IF(is_owner = 1 AND is_active = 1, 1, NULL)` — MySQL has no partial index.
 
-**`CustomerPayment`**: `number` (per-store `PAY-` sequence from `core.sequences`), `customer`, `amount`, `method`, `note`, `operator`, `at`, `balance_after`. Immutable.
+**`CustomerPayment`**: `number` (per-store `PAY-` sequence from `core.sequences`, integer, rendered by the reader), `customer` (FK, `PROTECT`), `amount`, `method` (`CASH`/`CARD`/`CHEQUE`), `note`, `operator` (FK, `PROTECT`), `at`, `balance_after`. Immutable.
+
+**`CustomerAccountActivity`** (mechanism row added with §1: `charge_account` writes it, `/activity` reads it): `customer` (FK, `PROTECT`), `at`, `kind` (`CHARGE`/`PAYMENT`/`SETTLEMENT`/`REVERSAL`), `amount` (positive, `CHECK`), `direction` (`DEBIT`/`CREDIT`), `balance_after`, `reference` (varchar(64): sale number, `PAY-` number or contribution reference), `payment` (FK, null), `sale_id` (integer, null — a data reference to `sales`). Immutable, indexed `(customer, at)`.
 
 **`CustomerAuditEntry`** extends `AuditBase`.
 
