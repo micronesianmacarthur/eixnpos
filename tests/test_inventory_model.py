@@ -725,7 +725,14 @@ def test_the_app_is_installed_immediately_after_suppliers():
 
 
 def test_the_app_source_imports_no_other_apps_models():
-    """README §2.1 rule 1: cross-app FKs are string references, never imports."""
+    """README §2.1 rule 1: cross-app FKs are string references, never imports.
+
+    A cross-app *service* read is a different thing: §2.1's coupling budget declares
+    `inventory → app_settings` and `inventory → suppliers` as service reads, so a function-local
+    `...services` import is allowed. What is never allowed is reaching into another app's model
+    module (or its package), because that is the coupling rule 1 forbids — the test below still
+    fails on any `eixnpos.apps.<other>.models` import, module-level or inside a function.
+    """
     for path in sorted(INVENTORY_DIR.glob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
@@ -736,10 +743,14 @@ def test_the_app_source_imports_no_other_apps_models():
             else:
                 continue
             for name in names:
-                assert not (
-                    name.startswith("eixnpos.apps.")
-                    and not name.startswith("eixnpos.apps.inventory")
-                ), f"{path} imports {name} — cross-app model imports are forbidden"
+                if not name.startswith("eixnpos.apps."):
+                    continue
+                if name.startswith("eixnpos.apps.inventory"):
+                    continue
+                assert name.endswith(".services"), (
+                    f"{path} imports {name} — cross-app reads go through a named service only, "
+                    "never another app's models or package"
+                )
 
 
 # ----------------------------------------------------------------------------------- migrate

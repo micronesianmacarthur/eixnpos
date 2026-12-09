@@ -434,6 +434,25 @@ def skip_first_run(
 # ---------------------------------------------------------------------------------- tax lookup
 
 
+def tax_category_id(category: int | str | None) -> int | None:
+    """The primary key of a tax category by name or id, or ``None`` when it does not exist.
+
+    The reference-side read for a caller that stores the FK without importing this app's models
+    (docs/spec/README.md §2.1: inventory → app_settings is a declared read). Inventory creates a
+    product with the seeded ``STANDARD`` band and has no other way to turn a band's name into the
+    id its ``Product.tax_category`` column needs. Archived categories resolve: an old product
+    keeps pointing at the band it was taxed under (PRD §3).
+    """
+    if isinstance(category, bool):
+        return None
+    if isinstance(category, int):
+        return TaxCategory.objects.filter(pk=category).values_list("id", flat=True).first()
+    name = "" if category is None else str(category).strip()
+    if not name:
+        return None
+    return TaxCategory.objects.filter(name__iexact=name).values_list("id", flat=True).first()
+
+
 def current_tax_rate(
     category: TaxCategory | int | str,
     on_date: date | None = None,
@@ -988,6 +1007,7 @@ __all__ = [
     "shop_day_bounds",
     "shop_tz",
     "skip_first_run",
+    "tax_category_id",
     "tax_rate_for",
     "timezone_choices",
     "update",

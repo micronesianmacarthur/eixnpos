@@ -1,0 +1,187 @@
+"""The Inventory domain's stable refusals (docs/spec/inventory.md §2, §3, §4; PRD §1, §3.5).
+
+Every error raised here travels through `eixnpos.core.errors.exception_handler`, so an endpoint
+answers the one API envelope (docs/spec/README.md §6)::
+
+    {"error": {"code": "…", "message": "…", "fields": {…}?}}
+
+Input rules — a missing name, a negative price, a malformed source pair — are DRF
+`ValidationError`s from `inventory.validation` and answer ``400``. The builders here are state
+rules: a stale optimistic-locking token is ``409`` (state moved underneath the caller), a
+duplicate category name is ``409``, and a stock refusal is ``422`` — nothing the caller typed is
+invalid, the world is not in the shape the operation needed.
+
+Codes are API surface: snake_case, stable, never reused for a different rule.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from rest_framework import status
+
+from eixnpos.core.errors import BusinessRule
+
+INSUFFICIENT_STOCK = "insufficient_stock"
+VERSION_CONFLICT = "version_conflict"
+PRODUCT_ALREADY_ARCHIVED = "product_already_archived"
+PRODUCT_NOT_ARCHIVED = "product_not_archived"
+PRODUCT_IN_STOCK = "product_in_stock"
+PASS_THROUGH_REQUIRES_NON_STOCK = "pass_through_requires_non_stock"
+SKU_CONFLICT = "sku_conflict"
+CATEGORY_EXISTS = "category_exists"
+CATEGORY_ALREADY_ARCHIVED = "category_already_archived"
+CATEGORY_ARCHIVED = "category_archived"
+UNKNOWN_TAX_CATEGORY = "unknown_tax_category"
+
+
+def insufficient_stock(product: Any, requested: Decimal, available: Decimal) -> BusinessRule:
+    """422: the FIFO layers cannot cover the quantity, and nothing has been written (§3).
+
+    The product and the shortfall are both in the message and in ``fields`` — the till has to
+    name what ran out, and the shortfall is the number the operator acts on (README §6's example
+    envelope for this code).
+    """
+    shortfall = requested - available
+    label = f"{product.sku} {product.name}"
+    return BusinessRule(
+        INSUFFICIENT_STOCK,
+        f"{label} has {available} on hand; {shortfall} short of the {requested} requested.",
+        fields={
+            "product_id": product.pk,
+            "qty": str(requested),
+            "on_hand_qty": str(available),
+            "shortfall": str(shortfall),
+        },
+    )
+
+
+class StockBelowZero(BusinessRule):
+    """422: a guarded on-hand update matched no row because the product would go negative (A3).
+
+    A subclass rather than a builder because the adjustment post collects these as *blockers*
+    and needs the figures on the exception, not only in the message: it answers
+    ``422 adjustment_blocked`` with ``details.lines[]`` after trying every line
+    (docs/spec/inventory-adjustments.md §4).
+    """
+
+    def __init__(self, product: Any, delta: Decimal) -> None:
+        self.product_id = product.pk
+        self.on_hand_qty = product.on_hand_qty
+        self.delta = delta
+        super().__init__(
+            INSUFFICIENT_STOCK,
+            f"{product.sku} {product.name} has {product.on_hand_qty} on hand; cannot apply "
+            f"{delta}.",
+            fields={
+                "product_id": product.pk,
+                "on_hand_qty": str(product.on_hand_qty),
+                "delta": str(delta),
+            },
+        )
+
+
+def version_conflict() -> BusinessRule:
+    """409: the edit form was opened before another save changed the same product (PRD §7)."""
+    return BusinessRule(
+        VERSION_CONFLICT,
+        "This product was updated by someone else — reload and retry.",
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def product_already_archived() -> BusinessRule:
+    """422: archiving an archived product is rejected, not a silent no-op (PRD §1.4)."""
+    return BusinessRule(PRODUCT_ALREADY_ARCHIVED, "This product is already archived.")
+
+
+def product_not_archived() -> BusinessRule:
+    """422: restoring an active product is rejected, not a silent no-op (PRD §1.4)."""
+    return BusinessRule(PRODUCT_NOT_ARCHIVED, "This product is not archived.")
+
+
+def product_in_stock(on_hand_qty: Decimal) -> BusinessRule:
+    """422: a product holding stock cannot become non-stock; its layers would be orphaned."""
+    return BusinessRule(
+        PRODUCT_IN_STOCK,
+        f"This product still has {on_hand_qty} on hand; it cannot become non-stock.",
+        fields={"on_hand_qty": str(on_hand_qty)},
+    )
+
+
+def pass_through_requires_non_stock() -> BusinessRule:
+    """422: the pass-through token flag is meaningful only on a non-stock product (PRD §1.1)."""
+    return BusinessRule(
+        PASS_THROUGH_REQUIRES_NON_STOCK,
+        "Only a non-stock product can be a pass-through token.",
+        fields={"is_pass_through": "Only a non-stock product can be a pass-through token."},
+    )
+
+
+def sku_conflict() -> BusinessRule:
+    """409: the unique SKU index refused an insert; a generated code collided (§2)."""
+    return BusinessRule(
+        SKU_CONFLICT,
+        "A product with this generated SKU already exists — retry the create.",
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def category_exists(name: str) -> BusinessRule:
+    """409: the category name is already taken (PRD §1.6)."""
+    return BusinessRule(
+        CATEGORY_EXISTS,
+        "A category with this name already exists.",
+        fields={"existing": {"name": name}},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def category_already_archived() -> BusinessRule:
+    """422: archiving an archived category is rejected (PRD §1.6)."""
+    return BusinessRule(CATEGORY_ALREADY_ARCHIVED, "This category is already archived.")
+
+
+def category_archived(name: str) -> BusinessRule:
+    """422: an archived category cannot take new products; restore is a display change only."""
+    return BusinessRule(
+        CATEGORY_ARCHIVED,
+        f"The category {name} is archived; choose an active one.",
+    )
+
+
+def unknown_tax_category() -> BusinessRule:
+    """422: the tax category the create/edit named does not exist (PRD §1.2)."""
+    return BusinessRule(
+        UNKNOWN_TAX_CATEGORY,
+        "Select a tax category that exists.",
+        fields={"tax_category": "Select a tax category that exists."},
+    )
+
+
+__all__ = [
+    "CATEGORY_ALREADY_ARCHIVED",
+    "CATEGORY_ARCHIVED",
+    "CATEGORY_EXISTS",
+    "INSUFFICIENT_STOCK",
+    "PASS_THROUGH_REQUIRES_NON_STOCK",
+    "PRODUCT_ALREADY_ARCHIVED",
+    "PRODUCT_IN_STOCK",
+    "PRODUCT_NOT_ARCHIVED",
+    "SKU_CONFLICT",
+    "UNKNOWN_TAX_CATEGORY",
+    "VERSION_CONFLICT",
+    "StockBelowZero",
+    "category_already_archived",
+    "category_archived",
+    "category_exists",
+    "insufficient_stock",
+    "pass_through_requires_non_stock",
+    "product_already_archived",
+    "product_in_stock",
+    "product_not_archived",
+    "sku_conflict",
+    "unknown_tax_category",
+    "version_conflict",
+]
