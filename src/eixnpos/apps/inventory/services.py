@@ -1012,6 +1012,7 @@ def consume_fifo(
     operator: Any,
     *,
     at: datetime | None = None,
+    note: str | None = None,
 ) -> list[ConsumedLayer]:
     """Take ``qty`` from the oldest layers first, or refuse before writing anything (§3).
 
@@ -1028,6 +1029,9 @@ def consume_fifo(
     ``at`` pins every movement to one instant. A repack sets it so its consumed rows and its
     created row share the exact timestamp the execution began, which is what makes the two halves
     of one execution one audit record in `repack_history` (§5); every other caller omits it.
+    ``note`` rides every movement the call writes, so an adjustment's per-layer rows carry the
+    line's cause and note and the product's history explains itself without a second lookup
+    (PRD "Data and audit requirements").
     """
     wanted = validation.clean_positive_quantity(qty)
     source_type, source_id = validation.clean_source(source)
@@ -1071,6 +1075,7 @@ def consume_fifo(
                 on_hand_after=on_hand,
                 operator=operator,
                 at=posted_at,
+                note=note,
             )
             consumed.append(ConsumedLayer(layer.pk, take, layer.unit_cost))
 
@@ -1110,6 +1115,7 @@ def apply_stock_delta(
     unit_cost: Any = None,
     *,
     operator: Any,
+    note: str | None = None,
 ) -> Product:
     """Move on-hand by ``delta`` with the floor check and the write in one statement (A3).
 
@@ -1166,6 +1172,7 @@ def apply_stock_delta(
             unit_cost=cost,
             on_hand_after=product.on_hand_qty,
             operator=operator,
+            note=note,
         )
     return product
 
