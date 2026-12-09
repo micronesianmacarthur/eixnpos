@@ -36,6 +36,13 @@ CATEGORY_EXISTS = "category_exists"
 CATEGORY_ALREADY_ARCHIVED = "category_already_archived"
 CATEGORY_ARCHIVED = "category_archived"
 UNKNOWN_TAX_CATEGORY = "unknown_tax_category"
+REPACK_MAPPING_EXISTS = "repack_mapping_exists"
+REPACK_CHILD_ALREADY_MAPPED = "repack_child_already_mapped"
+REPACK_CYCLE = "repack_cycle"
+REPACK_MAPPING_NOT_FOUND = "repack_mapping_not_found"
+REPACK_NO_MAPPING = "repack_no_mapping"
+REPACK_ZERO_QUANTITY = "repack_zero_quantity"
+REPACK_QTY_TOO_SMALL = "repack_qty_too_small"
 
 
 def insufficient_stock(product: Any, requested: Decimal, available: Decimal) -> BusinessRule:
@@ -187,6 +194,73 @@ def unknown_tax_category() -> BusinessRule:
     )
 
 
+# --------------------------------------------------------------------------------------- repack
+
+
+def _label(product: Any) -> str:
+    """`SKU NAME`, the way every refusal names a product so the operator can find the row."""
+    return f"{product.sku} {product.name}"
+
+
+def repack_mapping_exists(parent: Any, child: Any) -> BusinessRule:
+    """409: this parent and child are already mapped; one row per pair (spec §1, PRD §4.2)."""
+    return BusinessRule(
+        REPACK_MAPPING_EXISTS,
+        f"{_label(parent)} is already mapped to {_label(child)}.",
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def repack_child_already_mapped(child: Any, current_parent: Any) -> BusinessRule:
+    """422: a child has at most one parent in v1, checked under the child's row lock (PRD §4.2)."""
+    return BusinessRule(
+        REPACK_CHILD_ALREADY_MAPPED,
+        f"{_label(child)} is already mapped as the child of {_label(current_parent)}.",
+        fields={"child_id": child.pk, "parent_id": current_parent.pk},
+    )
+
+
+def repack_cycle(parent: Any, child: Any) -> BusinessRule:
+    """422: the new edge would close a loop, which v1 forbids even though chains are allowed."""
+    return BusinessRule(
+        REPACK_CYCLE,
+        f"Mapping {_label(parent)} to {_label(child)} would create a repack cycle.",
+        fields={"parent_id": parent.pk, "child_id": child.pk},
+    )
+
+
+def repack_mapping_not_found() -> BusinessRule:
+    """404: the mapping an execution named is not in the table."""
+    return BusinessRule(
+        REPACK_MAPPING_NOT_FOUND,
+        "That repack mapping does not exist.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def repack_no_mapping(product: Any | None = None) -> BusinessRule:
+    """422: a parent may not be repacked until it is mapped to a child (PRD §4.2)."""
+    subject = "This product has" if product is not None else "Choose a product that has"
+    return BusinessRule(
+        REPACK_NO_MAPPING,
+        f"{subject} no repack mapping; define one before repacking.",
+    )
+
+
+def repack_zero_quantity() -> BusinessRule:
+    """422: a zero quantity moves nothing, so the preview reports it and Confirm stays disabled."""
+    return BusinessRule(REPACK_ZERO_QUANTITY, "Enter a quantity greater than zero.")
+
+
+def repack_qty_too_small(ratio: Decimal) -> BusinessRule:
+    """422: the ratio turns the quantity into less than 0.001 of the other side (3dp stock)."""
+    return BusinessRule(
+        REPACK_QTY_TOO_SMALL,
+        f"A ratio of {ratio} produces less than 0.001 of the other product at this quantity.",
+        fields={"ratio": str(ratio)},
+    )
+
+
 class OpeningStockImportError(ValueError):
     """One opening-stock CSV row cannot be imported; the command renders it as a refusal.
 
@@ -213,6 +287,13 @@ __all__ = [
     "PRODUCT_IN_STOCK",
     "PRODUCT_NOT_ARCHIVED",
     "PRODUCT_NOT_STOCKED",
+    "REPACK_CHILD_ALREADY_MAPPED",
+    "REPACK_CYCLE",
+    "REPACK_MAPPING_EXISTS",
+    "REPACK_MAPPING_NOT_FOUND",
+    "REPACK_NO_MAPPING",
+    "REPACK_QTY_TOO_SMALL",
+    "REPACK_ZERO_QUANTITY",
     "SKU_CONFLICT",
     "UNKNOWN_TAX_CATEGORY",
     "VERSION_CONFLICT",
@@ -228,6 +309,13 @@ __all__ = [
     "product_in_stock",
     "product_not_archived",
     "product_not_stocked",
+    "repack_child_already_mapped",
+    "repack_cycle",
+    "repack_mapping_exists",
+    "repack_mapping_not_found",
+    "repack_no_mapping",
+    "repack_qty_too_small",
+    "repack_zero_quantity",
     "sku_conflict",
     "unknown_tax_category",
     "version_conflict",

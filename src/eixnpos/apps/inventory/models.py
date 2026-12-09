@@ -56,6 +56,18 @@ class Source(models.TextChoices):
     ADJUSTMENT = "ADJUSTMENT", "Stock adjustment"
 
 
+class Direction(models.TextChoices):
+    """The two ways one repack mapping runs (PRD §4.3, §4.4); no column stores it.
+
+    Forward consumes the parent and creates the child; reverse is the mirror image. The value is
+    the vocabulary the preview, the execution and the history share, and a movement's product —
+    parent or child — tells the same story, which is how the history recovers it after the fact.
+    """
+
+    FORWARD = "FORWARD", "Open a pack"
+    REVERSE = "REVERSE", "Assemble packs"
+
+
 class InventoryRecordImmutable(RuntimeError):
     """A posted inventory record is append-only; a write to one is a programming error.
 

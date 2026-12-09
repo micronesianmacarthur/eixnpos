@@ -1,11 +1,11 @@
-"""The Inventory kernel: the SKU rule, FIFO, catalogue, receiving and opening stock.
+"""The Inventory kernel: the SKU rule, FIFO, catalogue, receiving, repack and opening stock.
 
 §2 and §3 of docs/spec/inventory.md put every rule about a product's code, a cost layer and a
-stock movement here; §4 (receiving) and §6 (opening stock) join it in this module, with the
-catalogue lifecycle (§1's mutable Product and Category) alongside. Views check the caller's role
-and shape a response; they never decide what a valid SKU is, which layer a sale takes, or whether
-a product may be archived. That split is what lets a script or a test receive the same refusal as
-the screen (AGENTS.md §2).
+stock movement here; §4 (receiving), §5 (repack) and §6 (opening stock) join it in this module,
+with the catalogue lifecycle (§1's mutable Product and Category) alongside. Views check the
+caller's role and shape a response; they never decide what a valid SKU is, which layer a sale
+takes, or whether a product may be archived. That split is what lets a script or a test receive
+the same refusal as the screen (AGENTS.md §2).
 
 What this module imports is the coupling budget of docs/spec/README.md §2.1 and nothing more:
 
@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -43,23 +43,27 @@ from typing import Any, NamedTuple, cast
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
-from django.db.models import DecimalField, F, Sum
+from django.db.models import DecimalField, Exists, F, OuterRef, Q, QuerySet, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from eixnpos.core import idempotency
+from eixnpos.core.auth import require_role
+from eixnpos.core.errors import BusinessRule
 from eixnpos.core.money import quantize_money, quantize_quantity
 from eixnpos.core.pagination import DEFAULT_PAGE_SIZE, paginate
 
 from . import errors, validation
 from .models import (
     Category,
+    Direction,
     FifoLayer,
     InventoryAuditEntry,
     OwnerContribution,
     Product,
     ReceivingLine,
     ReceivingRecord,
+    RepackMapping,
     Source,
     StockMovement,
 )
@@ -67,6 +71,10 @@ from .models import (
 #: Submission scopes, `<app>.<operation>` (README §6, §4 step 6, §6).
 RECEIVE_SCOPE = "inventory.receive"
 OPENING_STOCK_SCOPE = "inventory.opening_stock"
+REPACK_SCOPE = "inventory.repack"
+
+#: Defining a mapping is manager/admin; executing one is any active account (PRD §4.5).
+MAPPING_ROLES = ("MANAGER", "ADMIN")
 
 #: The opening-stock CSV columns, in PRD §5's order. The command refuses a file missing any.
 OPENING_STOCK_COLUMNS = ("name", "category", "cost", "qty", "price", "min_stock")
@@ -551,6 +559,8 @@ def consume_fifo(
     qty: Any,
     source: tuple[str, int | None],
     operator: Any,
+    *,
+    at: datetime | None = None,
 ) -> list[ConsumedLayer]:
     """Take ``qty`` from the oldest layers first, or refuse before writing anything (§3).
 
@@ -564,9 +574,13 @@ def consume_fifo(
     Each consumed layer writes one movement (decision: one per layer, so the ledger links layer to
     movement) and `on_hand_qty` falls by ``qty``. The ``operator`` is the movement's required
     attribution (§1); ``source`` is the caller's `(source_type, source_id)` document pair.
+    ``at`` pins every movement to one instant. A repack sets it so its consumed rows and its
+    created row share the exact timestamp the execution began, which is what makes the two halves
+    of one execution one audit record in `repack_history` (§5); every other caller omits it.
     """
     wanted = validation.clean_positive_quantity(qty)
     source_type, source_id = validation.clean_source(source)
+    posted_at = timezone.now() if at is None else at
     pk = _pk(product_id)
 
     with transaction.atomic():
@@ -605,6 +619,7 @@ def consume_fifo(
                 unit_cost=layer.unit_cost,
                 on_hand_after=on_hand,
                 operator=operator,
+                at=posted_at,
             )
             consumed.append(ConsumedLayer(layer.pk, take, layer.unit_cost))
 
@@ -1147,6 +1162,290 @@ def normalise_name(name: str) -> str:
     return _WHITESPACE_RE.sub(" ", name.strip()).upper()
 
 
+# -------------------------------------------------------------------------------------- repack
+
+
+@dataclass(frozen=True, slots=True)
+class RepackLayerDTO:
+    """One layer in a repack plan: the id to consume, or `None` for the layer about to be made.
+
+    A consumed layer carries the quantity this execution takes from it and the frozen unit cost;
+    the destination layer has no id yet and carries the quantity and the cost that will be
+    written. Both sides read the same shape so the screen can list them without branching.
+    """
+
+    layer_id: int | None
+    qty: Decimal
+    unit_cost: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class RepackBlocker:
+    """One reason the preview's Confirm stays disabled (PRD §4.7).
+
+    `field` names the control to put the message beside (``qty``, ``ratio``, ``child``), and
+    `product_id` the product a state blocker is about. The codes are the `inventory.errors`
+    constants, so a client branches on the same word the service would raise.
+    """
+
+    code: str
+    message: str
+    field: str | None = None
+    product_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RepackPlan:
+    """What one repack would do, computed by the code that would do it (spec §5, PRD §4.7).
+
+    Preview hands this to the operator; execution builds it again under the product and layer
+    locks it then holds and refuses if it carries a blocker, which is what makes the numbers the
+    operator approved the numbers written. `qty_parent` is always the packs figure and
+    `qty_child` the pieces figure — the two readings of the same mapping, in both directions.
+    """
+
+    direction: str
+    qty_parent: Decimal
+    mapping_id: int | None = None
+    parent: ProductDTO | None = None
+    child: ProductDTO | None = None
+    ratio: Decimal | None = None
+    qty_child: Decimal | None = None
+    source_qty: Decimal | None = None
+    destination_qty: Decimal | None = None
+    source_available: Decimal | None = None
+    consumed: tuple[RepackLayerDTO, ...] = ()
+    created: RepackLayerDTO | None = None
+    consumed_total_cost: Decimal | None = None
+    destination_unit_cost: Decimal | None = None
+    remainder: Decimal | None = None
+    parent_on_hand_after: Decimal | None = None
+    child_on_hand_after: Decimal | None = None
+    blockers: tuple[RepackBlocker, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RepackHistoryRow:
+    """One executed repack as the history report reads it back (PRD §13, §4.5).
+
+    The execution's head is its `REPACK_CREATE` movement; the consumed rows join it by
+    `(mapping, at)` — the instant every row of one execution shares. `consumed` therefore knows
+    each movement's quantity and cost but not the layer id: the ledger records what was taken and
+    at what cost, while the layer itself only carries the document that created it (§1).
+    """
+
+    direction: str
+    mapping_id: int
+    parent_id: int
+    parent_name: str
+    child_id: int
+    child_name: str
+    ratio: Decimal
+    qty_parent: Decimal
+    qty_child: Decimal
+    consumed: tuple[RepackLayerDTO, ...]
+    consumed_total_cost: Decimal
+    destination_unit_cost: Decimal
+    remainder: Decimal
+    operator_id: int
+    operator_name: str
+    at: datetime
+
+
+def create_mapping(
+    actor: Any,
+    parent: Any,
+    ratio: Any,
+    child_id: int | None = None,
+    child: Mapping[str, Any] | Product | ProductDTO | None = None,
+) -> RepackMapping:
+    """Define one parent ↔ one child conversion, manager/admin only (PRD §4.2, spec §5).
+
+    `parent` is an existing product (id, instance or DTO). The child is either `child_id` — an
+    existing product, linked non-destructively: this writes one mapping row and touches none of
+    the child's stock, cost or history — or `child`, a mapping of new-product fields from which
+    the child is created as a **stocked** product (`name`, `category`, prices), the screen's
+    inline create. Exactly one of the two is required.
+
+    Both product rows are locked in id order: the lock on the **child** is what makes "at most
+    one parent" hold under two simultaneous submits, and locking the parent as well is what makes
+    the chain walk that refuses a cycle safe when two managers define opposite edges at once.
+    Chains are allowed (a child may be a parent of another mapping); a loop is not. The duplicate
+    pair is refused as a 409 and the unique index stays the backstop for a race.
+    """
+    require_role(actor, *MAPPING_ROLES)
+    cleaned_ratio = validation.clean_ratio(ratio)
+    parent_pk = _int_id(parent, "parent", "Select a parent product that exists.")
+    creating_child = child is not None and isinstance(child, Mapping)
+    if child_id is not None and child is not None:
+        raise _field_error("child", "Choose an existing child or create a new one, not both.")
+    if child_id is None and child is None:
+        raise _field_error("child", "Choose or create the child product.")
+    child_pk = (
+        None
+        if creating_child
+        else _int_id(
+            child if child is not None else child_id, "child", "Select a child product that exists."
+        )
+    )
+
+    with transaction.atomic():
+        if creating_child:
+            child_pk = create_product(actor, _child_fields(cast(Mapping[str, Any], child))).pk
+        assert child_pk is not None  # one of the two branches above always produces an id
+        parent_row, child_row = _lock_mapping_pair(parent_pk, child_pk)
+        for row in (parent_row, child_row):
+            if row.kind != Product.Kind.STOCKED:
+                raise errors.product_not_stocked(row)
+            if not row.is_active:
+                raise errors.product_archived(row)
+
+        if RepackMapping.objects.filter(parent_id=parent_pk, child_id=child_pk).exists():
+            raise errors.repack_mapping_exists(parent_row, child_row)
+        current = RepackMapping.objects.select_related("parent").filter(child_id=child_pk).first()
+        if current is not None:
+            raise errors.repack_child_already_mapped(child_row, current.parent)
+        _assert_acyclic(parent_pk, child_pk, parent_row, child_row)
+
+        try:
+            with transaction.atomic():
+                mapping = RepackMapping.objects.create(
+                    parent=parent_row, child=child_row, ratio=cleaned_ratio
+                )
+        except IntegrityError:
+            raise errors.repack_mapping_exists(parent_row, child_row) from None
+    return mapping
+
+
+def preview_repack(actor: Any, mapping_id: Any, qty: Any, direction: Any) -> RepackPlan:
+    """The server-computed preview: layers, resulting cost and on-hand, and every blocker (§5).
+
+    Read-only — it writes nothing and takes no lock — and it runs `_plan_repack`, the same code
+    `execute_repack` runs, so the numbers the operator approves are the numbers the execution
+    writes. The three blockers PRD §4.7 disables Confirm on are always reported rather than
+    raised: no mapping, a zero quantity, and insufficient stock (plus an archived or non-stock
+    product, and a ratio that turns the quantity into less than 0.001 of the other side).
+    """
+    require_role(actor)
+    cleaned_direction = validation.clean_direction(direction)
+    quantity = validation.clean_quantity(qty, "qty", required=True)
+    assert quantity is not None  # required=True: the helper returns a Decimal or raises
+
+    mapping = _find_mapping(mapping_id)
+    if mapping is None:
+        return RepackPlan(
+            direction=cleaned_direction,
+            qty_parent=quantity,
+            blockers=(_blocker(errors.repack_no_mapping()),),
+        )
+    parent = Product.objects.select_related("category").get(pk=mapping.parent_id)
+    child = Product.objects.select_related("category").get(pk=mapping.child_id)
+    return _plan_repack(mapping, parent, child, quantity, cleaned_direction, lock=False)
+
+
+def execute_repack(
+    actor: Any,
+    mapping_id: Any,
+    qty: Any,
+    direction: Any,
+    idempotency_key: str | None = None,
+) -> FifoLayer:
+    """Run one repack in one transaction and return the destination layer (§5, PRD §4.3, §4.4).
+
+    Forward consumes the parent's oldest layers (`REPACK_CONSUME`) and creates one child layer at
+    `round_half_up(total_consumed_cost / child_qty)` with a `REPACK_CREATE` movement; reverse is
+    the mirror image. The rounding remainder — the cost the 2dp unit cannot carry — is written
+    into the created movement's note (`remainder 0.0013`) rather than dropped (PRD §3.3). Both
+    product rows are locked in id order first, so an execution and its mirror cannot deadlock on
+    each other, and the plan is rebuilt under those locks: a blocked plan — insufficient stock
+    above all — is refused **before** the first write.
+
+    Execution is open to every active account (PRD §4.5); defining the mapping is not.
+    `Idempotency-Key` under `inventory.repack` makes a replay return the same layer rather than
+    repack twice, and the same key with different details is a 409.
+    """
+    require_role(actor)
+    cleaned_direction = validation.clean_direction(direction)
+    quantity = validation.clean_positive_quantity(qty, "qty")
+    if mapping_id is None or (isinstance(mapping_id, str) and not mapping_id.strip()):
+        raise errors.repack_no_mapping()
+    mapping = _find_mapping(mapping_id)
+    if mapping is None:
+        raise errors.repack_mapping_not_found()
+
+    if idempotency_key is None:
+        return _execute_repack(actor, mapping, quantity, cleaned_direction)
+
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={"mapping": mapping.pk, "qty": str(quantity), "direction": cleaned_direction},
+    )
+    with idempotency.guard(REPACK_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return cast(FifoLayer, claim.result(FifoLayer))
+        layer = _execute_repack(actor, mapping, quantity, cleaned_direction)
+        claim.complete(layer)
+    return layer
+
+
+def repack_history(
+    *,
+    direction: Any = None,
+    mapping_id: Any = None,
+    product_id: Any = None,
+    operator_id: Any = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    page: Any = 1,
+) -> dict[str, Any]:
+    """One page of executed repacks, newest first — the PRD §13 repack-history report.
+
+    One row per execution, read from its `REPACK_CREATE` movement: direction (which side the
+    movement names), the mapping and its two products, the packs/pieces quantities, the layers
+    consumed with their costs, the resulting unit cost, the rounding remainder, the operator and
+    the instant. Filters are the ones the screen offers (PRD "Reporting requirements"): direction,
+    a mapping, a product on either side, an operator, and an inclusive date range. The date range
+    is the caller's parsed UTC instants — the route reads the two date fields and passes them.
+    """
+    created = StockMovement.objects.filter(
+        source_type=Source.REPACK_CREATE, source_id__isnull=False
+    ).select_related("operator")
+    created = created.annotate(
+        is_forward=Exists(
+            RepackMapping.objects.filter(pk=OuterRef("source_id"), child_id=OuterRef("product_id"))
+        )
+    )
+    if direction is not None and str(direction).strip():
+        chosen = validation.clean_direction(direction)
+        created = created.filter(is_forward=chosen == Direction.FORWARD)
+    if mapping_id is not None and str(mapping_id).strip():
+        created = created.filter(
+            source_id=_int_id(mapping_id, "mapping", "Choose a repack mapping.")
+        )
+    if product_id is not None and str(product_id).strip():
+        sides = RepackMapping.objects.filter(
+            Q(parent_id=_int_id(product_id, "product", "Choose a product."))
+            | Q(child_id=_int_id(product_id, "product", "Choose a product."))
+        ).values("pk")
+        created = created.filter(source_id__in=sides)
+    if operator_id is not None and str(operator_id).strip():
+        created = created.filter(
+            operator_id=_int_id(operator_id, "operator", "Choose an operator.")
+        )
+    if since is not None:
+        created = created.filter(at__gte=since)
+    if until is not None:
+        created = created.filter(at__lte=until)
+
+    page_number = validation.clean_page(page)
+    return paginate(
+        created.order_by("-at", "-pk"),
+        page=page_number,
+        page_size=DEFAULT_PAGE_SIZE,
+        serialize=_history_serializer(),
+    )
+
+
 # ------------------------------------------------------------------------------------ internals
 
 
@@ -1167,11 +1466,11 @@ def _stock_in(
 ) -> FifoLayer:
     """Add stock at a cost: one new layer, one movement, one on-hand increment, under the lock.
 
-    The single writer behind receiving, opening stock and `restore_stock` (§3, §4, §6). The lock
-    is on the product row, so `on_hand_after` on the movement is the figure this transaction
-    produced and two concurrent writers serialise; the increment is an `F()` update so it is
-    applied to the locked row's committed value rather than to a stale instance. A restore never
-    grows an old layer (decision I3) — every call inserts a new one.
+    The single writer behind receiving, opening stock, repack and `restore_stock` (§3, §4, §5,
+    §6). The lock is on the product row, so `on_hand_after` on the movement is the figure this
+    transaction produced and two concurrent writers serialise; the increment is an `F()` update
+    so it is applied to the locked row's committed value rather than to a stale instance. A
+    restore never grows an old layer (decision I3) — every call inserts a new one.
     """
     quantity = validation.clean_positive_quantity(qty)
     cost = validation.clean_money(unit_cost, "unit_cost", required=True)
@@ -1204,6 +1503,352 @@ def _stock_in(
         )
         Product.objects.filter(pk=locked.pk).update(on_hand_qty=F("on_hand_qty") + quantity)
     return layer
+
+
+# A repack's internals keep the plan, the write and the history read in one place: the plan is
+# the shared arithmetic, the write is one transaction, and the history recovers a plan from the
+# ledger after the fact.
+
+
+def _child_fields(child: Mapping[str, Any]) -> dict[str, Any]:
+    """Clean an inline-created child's fields; a repack child is always a stocked product.
+
+    The screen's inline create sends a catalogue row's fields, not a kind: a mapping between
+    things that cannot hold stock is meaningless, so a caller that names a non-stock kind is
+    refused rather than silently corrected.
+    """
+    values = dict(child)
+    if "kind" in values and validation.clean_kind(values["kind"]) != Product.Kind.STOCKED:
+        raise _field_error("child", "A repack child must be a stocked product.")
+    values["kind"] = Product.Kind.STOCKED
+    return values
+
+
+def _lock_mapping_pair(parent_id: int, child_id: int) -> tuple[Product, Product]:
+    """Lock both products of a mapping, in id order, or refuse the id that does not exist.
+
+    `SELECT … FOR UPDATE` in primary-key order is the deadlock-free order two mapping definitions
+    can both take: the child lock is what serialises "at most one parent", and the parent lock is
+    what stops two simultaneous definitions from each walking a chain that the other is closing.
+    """
+    ids = sorted({parent_id, child_id})
+    rows = {
+        row.pk: row for row in Product.objects.select_for_update().filter(pk__in=ids).order_by("pk")
+    }
+    parent = rows.get(parent_id)
+    if parent is None:
+        raise _field_error("parent", "Select a parent product that exists.")
+    child = rows.get(child_id)
+    if child is None:
+        raise _field_error("child", "Select a child product that exists.")
+    return parent, child
+
+
+def _assert_acyclic(parent_id: int, child_id: int, parent: Product, child: Product) -> None:
+    """Walk up from the new parent; meeting the new child means the edge closes a loop (PRD §4.2).
+
+    Chains are the allowed case: `A -> B` and `B -> C` both exist and neither walk meets its own
+    child. The walk is bounded by the products already in mappings and raises if it ever revisits
+    one, so a loop that somehow exists in the table cannot spin this check forever.
+    """
+    seen = {child_id}
+    cursor = parent_id
+    while cursor not in seen:
+        seen.add(cursor)
+        above = RepackMapping.objects.filter(child_id=cursor).values_list("parent_id", flat=True)
+        next_parent = above.first()
+        if next_parent is None:
+            return
+        cursor = next_parent
+    raise errors.repack_cycle(parent, child)
+
+
+def _find_mapping(mapping_id: Any) -> RepackMapping | None:
+    """The mapping a payload names, or `None` when it names nothing that exists."""
+    if mapping_id is None or (isinstance(mapping_id, str) and not mapping_id.strip()):
+        return None
+    raw = getattr(mapping_id, "pk", mapping_id)
+    try:
+        pk = int(raw)
+    except TypeError, ValueError:
+        raise _field_error("mapping", "Choose a repack mapping.") from None
+    return RepackMapping.objects.filter(pk=pk).first()
+
+
+def _source_layers(product: Product, *, lock: bool) -> QuerySet[FifoLayer]:
+    """The source product's layers with stock left, oldest first — the FIFO order (§3).
+
+    `lock` is the execution's: it takes `FOR UPDATE` on exactly the rows the consumption will
+    take, so the plan built from them cannot move underneath the write.
+    """
+    rows = FifoLayer.objects.filter(product_id=product.pk, qty_remaining__gt=0).order_by(
+        "received_at", "pk"
+    )
+    return rows.select_for_update() if lock else rows
+
+
+def _allocate(layers: Iterable[FifoLayer], needed: Decimal) -> list[tuple[FifoLayer, Decimal]]:
+    """Take `needed` from the oldest layer forward; returns the partial plan when stock is short.
+
+    The shortfall is not hidden here — the caller totals what is available and reports it — so
+    the preview can still show which layers exist while the blocker refuses the execution.
+    """
+    allocation: list[tuple[FifoLayer, Decimal]] = []
+    remaining = needed
+    for layer in layers:
+        if remaining <= 0:
+            break
+        take = min(layer.qty_remaining, remaining)
+        allocation.append((layer, take))
+        remaining -= take
+    return allocation
+
+
+def _blocker(
+    rule: BusinessRule, *, field: str | None = None, product: Any | None = None
+) -> RepackBlocker:
+    """Turn a refusal into the preview's blocker row, keeping the code the API would raise."""
+    return RepackBlocker(
+        code=rule.code,
+        message=rule.message,
+        field=field,
+        product_id=None if product is None else product.pk,
+    )
+
+
+def _plan_repack(
+    mapping: RepackMapping,
+    parent: Product,
+    child: Product,
+    qty_parent: Decimal,
+    direction: str,
+    *,
+    lock: bool,
+) -> RepackPlan:
+    """Everything one repack would do: the layers, their cost, the result and the blockers (§5).
+
+    One arithmetic for both the preview and the execution. Forward consumes `qty_parent` and
+    creates `qty_parent x ratio`; reverse consumes the pieces and creates the packs (PRD §4.4).
+    The destination cost is `round_half_up(total_consumed_cost / destination_qty)` — the money
+    boundary of PRD §3.3 — and the remainder is what the 2dp unit could not carry, kept exact
+    for the caller to record rather than dropped.
+    """
+    forward = direction == Direction.FORWARD
+    source = parent if forward else child
+    qty_child = quantize_quantity(qty_parent * mapping.ratio)
+    source_qty = qty_parent if forward else qty_child
+    destination_qty = qty_child if forward else qty_parent
+
+    layers = list(_source_layers(source, lock=lock))
+    available = sum((layer.qty_remaining for layer in layers), Decimal("0"))
+    allocation = _allocate(layers, source_qty)
+
+    blockers: list[RepackBlocker] = []
+    for product in (parent, child):
+        if not product.is_active:
+            blockers.append(_blocker(errors.product_archived(product), product=product))
+        elif product.kind != Product.Kind.STOCKED:
+            blockers.append(_blocker(errors.product_not_stocked(product), product=product))
+    if qty_parent <= 0:
+        empty = errors.repack_zero_quantity()
+        blockers.append(RepackBlocker(empty.code, empty.message, "qty"))
+    elif destination_qty <= 0:
+        blockers.append(_blocker(errors.repack_qty_too_small(mapping.ratio), field="ratio"))
+    if source_qty > 0 and available < source_qty:
+        blockers.append(
+            _blocker(
+                errors.insufficient_stock(source, source_qty, available),
+                field="qty",
+                product=source,
+            )
+        )
+
+    consumed = tuple(RepackLayerDTO(layer.pk, take, layer.unit_cost) for layer, take in allocation)
+    parent_after = parent.on_hand_qty - qty_parent if forward else parent.on_hand_qty + qty_parent
+    child_after = child.on_hand_qty + qty_child if forward else child.on_hand_qty - qty_child
+
+    created: RepackLayerDTO | None = None
+    total_cost: Decimal | None = None
+    unit_cost: Decimal | None = None
+    remainder: Decimal | None = None
+    if not blockers:
+        total_cost = sum((take * layer.unit_cost for layer, take in allocation), Decimal("0"))
+        unit_cost = quantize_money(total_cost / destination_qty)
+        remainder = total_cost - destination_qty * unit_cost
+        created = RepackLayerDTO(None, destination_qty, unit_cost)
+
+    return RepackPlan(
+        direction=direction,
+        qty_parent=qty_parent,
+        mapping_id=mapping.pk,
+        parent=_product_dto(parent),
+        child=_product_dto(child),
+        ratio=mapping.ratio,
+        qty_child=qty_child,
+        source_qty=source_qty,
+        destination_qty=destination_qty,
+        source_available=available,
+        consumed=consumed,
+        created=created,
+        consumed_total_cost=total_cost,
+        destination_unit_cost=unit_cost,
+        remainder=remainder,
+        parent_on_hand_after=parent_after,
+        child_on_hand_after=child_after,
+        blockers=tuple(blockers),
+    )
+
+
+def _refuse(plan: RepackPlan, parent: Product, child: Product) -> None:
+    """Raise the refusal behind a blocked plan, in the shape the API already uses for it."""
+    blocker = plan.blockers[0]
+    products = {parent.pk: parent, child.pk: child}
+    product = products.get(blocker.product_id)
+    if blocker.code == errors.INSUFFICIENT_STOCK and plan.source_qty is not None:
+        source = parent if plan.direction == Direction.FORWARD else child
+        available = plan.source_available or Decimal("0")
+        raise errors.insufficient_stock(source, plan.source_qty, available)
+    if blocker.code == errors.PRODUCT_ARCHIVED and product is not None:
+        raise errors.product_archived(product)
+    if blocker.code == errors.PRODUCT_NOT_STOCKED and product is not None:
+        raise errors.product_not_stocked(product)
+    if blocker.code == errors.REPACK_ZERO_QUANTITY:
+        raise errors.repack_zero_quantity()
+    if blocker.code == errors.REPACK_QTY_TOO_SMALL and plan.ratio is not None:
+        raise errors.repack_qty_too_small(plan.ratio)
+    raise BusinessRule(blocker.code, blocker.message)
+
+
+def _lock_repack_pair(mapping: RepackMapping) -> tuple[Product, Product]:
+    """Lock a mapping's parent and child in id order for the execution's transaction.
+
+    Id order, not direction order, is the point: a forward repack locks parent then child and its
+    mirror locks child then parent, so without a shared order the two could deadlock each other.
+    """
+    parent, child = _lock_mapping_pair(mapping.parent_id, mapping.child_id)
+    return parent, child
+
+
+def _execute_repack(
+    actor: Any, mapping: RepackMapping, qty_parent: Decimal, direction: str
+) -> FifoLayer:
+    """The write: plan under the locks, refuse a blocker, consume FIFO, create one layer (§5)."""
+    with transaction.atomic():
+        parent, child = _lock_repack_pair(mapping)
+        plan = _plan_repack(mapping, parent, child, qty_parent, direction, lock=True)
+        if plan.blockers:
+            _refuse(plan, parent, child)
+
+        forward = direction == Direction.FORWARD
+        source = parent if forward else child
+        destination = child if forward else parent
+        posted_at = timezone.now()
+        taken = consume_fifo(
+            source.pk,
+            cast(Decimal, plan.source_qty),
+            (Source.REPACK_CONSUME, mapping.pk),
+            actor,
+            at=posted_at,
+        )
+        # The plan was built from the rows this transaction holds locked, so the kernel must take
+        # exactly the plan: if it did not, the cost the operator approved would not be the cost
+        # written and the ledger would carry a plan that never happened.
+        if [(row.layer_id, row.qty) for row in taken] != [
+            (row.layer_id, row.qty) for row in plan.consumed
+        ]:
+            raise RuntimeError("the repack plan and the FIFO consumption disagree")
+        return _stock_in(
+            destination.pk,
+            cast(Decimal, plan.destination_qty),
+            cast(Decimal, plan.destination_unit_cost),
+            (Source.REPACK_CREATE, mapping.pk),
+            actor,
+            at=posted_at,
+            note=_remainder_note(cast(Decimal, plan.remainder)),
+        )
+
+
+def _decimal_text(value: Decimal) -> str:
+    """A quantity or remainder as plain decimal text: `0.0013`, `0.01`, `0` — no exponent."""
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _remainder_note(remainder: Decimal) -> str:
+    """The created movement's note, exactly the spec's shape: ``remainder 0.0013`` (§5)."""
+    return f"remainder {_decimal_text(remainder)}"
+
+
+def _history_serializer() -> Callable[[StockMovement], RepackHistoryRow]:
+    """A one-page serializer that re-reads each row's mapping once per distinct id."""
+    mappings: dict[int, RepackMapping] = {}
+
+    def serialize(movement: StockMovement) -> RepackHistoryRow:
+        mapping = mappings.get(movement.source_id)
+        if mapping is None:
+            assert movement.source_id is not None  # the queryset filters nulls out
+            mapping = RepackMapping.objects.select_related("parent", "child").get(
+                pk=movement.source_id
+            )
+            mappings[movement.source_id] = mapping
+        return _history_row(movement, mapping)
+
+    return serialize
+
+
+def _history_row(movement: StockMovement, mapping: RepackMapping) -> RepackHistoryRow:
+    """One execution's row: its head movement plus the consumed rows that share its instant.
+
+    The created movement names the destination, so it also names the direction. The consumed
+    rows are the `REPACK_CONSUME` movements for the same mapping at the same instant — the one
+    timestamp `consume_fifo` pins them to so the halves cannot drift apart.
+    """
+    forward = movement.product_id == mapping.child_id
+    source_id = mapping.parent_id if forward else mapping.child_id
+    consumed_rows = list(
+        StockMovement.objects.filter(
+            source_type=Source.REPACK_CONSUME,
+            source_id=mapping.pk,
+            at=movement.at,
+            product_id=source_id,
+        ).order_by("pk")
+    )
+    consumed = tuple(RepackLayerDTO(None, -row.qty_delta, row.unit_cost) for row in consumed_rows)
+    produced = movement.qty_delta
+    unit_cost = movement.unit_cost or Decimal("0")
+    if consumed:
+        moved = sum((row.qty for row in consumed), Decimal("0"))
+        total_cost = sum((row.qty * row.unit_cost for row in consumed), Decimal("0"))
+    else:
+        # No consumed row can only mean the ledger was written by something other than
+        # `execute_repack`; fall back to the arithmetic so the report still reads coherently.
+        moved = (
+            quantize_quantity(produced / mapping.ratio)
+            if forward
+            else quantize_quantity(produced * mapping.ratio)
+        )
+        total_cost = produced * unit_cost
+    qty_parent, qty_child = (moved, produced) if forward else (produced, moved)
+    return RepackHistoryRow(
+        direction=Direction.FORWARD if forward else Direction.REVERSE,
+        mapping_id=mapping.pk,
+        parent_id=mapping.parent_id,
+        parent_name=mapping.parent.name,
+        child_id=mapping.child_id,
+        child_name=mapping.child.name,
+        ratio=mapping.ratio,
+        qty_parent=qty_parent,
+        qty_child=qty_child,
+        consumed=consumed,
+        consumed_total_cost=total_cost,
+        destination_unit_cost=unit_cost,
+        remainder=total_cost - produced * unit_cost,
+        operator_id=movement.operator_id,
+        operator_name=movement.operator.display_name,
+        at=movement.at,
+    )
 
 
 def _product_dto(product: Product) -> ProductDTO:
@@ -1353,7 +1998,9 @@ def _blank(value: Any) -> bool:
 
 def _int_id(value: Any, field: str, message: str) -> int:
     """An id from a payload, accepting a model/DTO or an int; anything else is a field error."""
-    raw = getattr(value, "pk", value)
+    raw = getattr(value, "pk", None)
+    if raw is None:
+        raw = getattr(value, "id", value)
     if isinstance(raw, bool):
         raise _field_error(field, message)
     try:
@@ -1639,14 +2286,20 @@ def _change_quantity(locked: Product, data: Mapping[str, Any], field: str, chang
 
 
 __all__ = [
+    "MAPPING_ROLES",
     "OPENING_STOCK_COLUMNS",
     "OPENING_STOCK_SCOPE",
     "RECEIVE_SCOPE",
+    "REPACK_SCOPE",
     "ConsumedLayer",
     "FifoValuation",
     "MovementDTO",
     "ProductDTO",
     "ReceivingSummary",
+    "RepackBlocker",
+    "RepackHistoryRow",
+    "RepackLayerDTO",
+    "RepackPlan",
     "active_product_count_for_supplier",
     "add_opening_stock",
     "apply_stock_delta",
@@ -1654,16 +2307,20 @@ __all__ = [
     "archive_product",
     "consume_fifo",
     "create_category",
+    "create_mapping",
     "create_product",
+    "execute_repack",
     "fifo_valuation",
     "get_product",
     "import_opening_stock_rows",
     "low_stock",
     "normalise_name",
     "post_receiving",
+    "preview_repack",
     "product_movements",
     "receiving_history_for_supplier",
     "rename_category",
+    "repack_history",
     "restore_product",
     "restore_stock",
     "retail_prefill",

@@ -20,7 +20,7 @@ from rest_framework.exceptions import ValidationError
 
 from eixnpos.core.money import quantize_money, quantize_quantity
 
-from .models import Product, Source
+from .models import Direction, Product, Source
 
 NAME_MAX = 200
 CATEGORY_NAME_MAX = 100
@@ -35,6 +35,7 @@ __all__ = [
     "REASON_MAX",
     "SUPPLIER_REF_MAX",
     "clean_category_name",
+    "clean_direction",
     "clean_edit_reason",
     "clean_expected_version",
     "clean_flag",
@@ -44,6 +45,7 @@ __all__ = [
     "clean_page",
     "clean_positive_quantity",
     "clean_quantity",
+    "clean_ratio",
     "clean_reason",
     "clean_signed_quantity",
     "clean_source",
@@ -154,6 +156,31 @@ def clean_positive_quantity(value: Any, field: str = "qty") -> Decimal:
 def clean_signed_quantity(value: Any, field: str = "delta") -> Decimal:
     """A signed quantity delta, 3dp; zero is a no-op the caller may ask for (A3)."""
     return quantize_quantity(_decimal(value, field))
+
+
+def clean_ratio(value: Any) -> Decimal:
+    """A mapping ratio: child units per one parent unit, 3dp and strictly positive (PRD §4.6).
+
+    Stored canonically on the mapping (`DECIMAL(10,3)`), so the screen can always render both
+    directions — `1 pack = 20 pieces` and `20 pieces = 1 pack` — from the one number rather than
+    keeping two that could disagree.
+    """
+    ratio = quantize_quantity(_decimal(value, "ratio"))
+    if ratio <= 0:
+        raise _invalid("ratio", "Enter a ratio greater than zero.")
+    return ratio
+
+
+def clean_direction(value: Any) -> str:
+    """`FORWARD` or `REVERSE`, case-insensitively (PRD §4.3, §4.4).
+
+    The two words are the whole vocabulary: forward consumes the parent, reverse the child. A
+    third value is refused here rather than reaching a branch that would treat it as forward.
+    """
+    direction = "" if value is None else str(value).strip().upper()
+    if direction not in Direction.values:
+        raise _invalid("direction", "Choose forward or reverse.")
+    return direction
 
 
 def clean_category_name(value: Any) -> str:
