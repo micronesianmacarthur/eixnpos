@@ -100,6 +100,8 @@ def call(api: APIClient, method: str, path: str, data=None, *, key: str = ""):
 
 
 def test_a_cashier_reads_every_screen_and_records_a_payment():
+    """§6 Authority — a cashier records a payment and reads everything, and cannot edit,
+    archive, restore, set the owner flag, read the audit trail or settle."""
     cashier = make_user(Role.CASHIER.value)
     owner = make_credit_customer("OWNER", balance="100.00")
     contribution = make_contribution(cashier, "500.00")
@@ -477,6 +479,8 @@ def test_the_activity_order_parameter_is_validated():
 
 
 def test_the_owner_panel_renders_contributions_and_settlements():
+    """§6 Owner panel — contributions and settlements render; settlement is manager/admin only
+    (the cashier's 403 on `POST /api/contributions/{id}/settle` is asserted in the role matrix)."""
     manager = make_user(Role.MANAGER.value)
     owner = make_credit_customer("OWNER", balance="120.00")
     contribution = make_contribution(manager, "500.00")
@@ -525,6 +529,8 @@ def test_a_non_owner_reads_an_empty_owner_panel():
 
 
 def test_a_duplicate_name_is_a_warning_not_a_refusal():
+    """PRD row the §6 table does not name — the duplicate-name warning is non-blocking and
+    create-anyway works: 201, the warning text, two rows."""
     api = signed_in(make_user(Role.MANAGER.value))
     make_customer("SAME NAME")
 

@@ -133,7 +133,9 @@ def test_create_enabling_credit_requires_a_limit_above_zero():
 
 
 def test_create_accepts_an_initial_balance_only_inside_the_limit_and_stamps_it():
-    """PRD §2.3, acceptance #3: `0 <= initial_balance <= limit`, at creation only."""
+    """§6 Initial balance — accepted only at creation; a later PATCH cannot set it.
+
+    PRD §2.3, acceptance #3: `0 <= initial_balance <= limit`, at creation only."""
     actor = make_actor()
 
     dto = services.create(
@@ -357,7 +359,8 @@ def test_update_refuses_a_zero_limit_while_enabled_and_disabling_with_a_balance(
 
 
 def test_disabling_at_zero_clears_the_limit_and_re_enabling_prefills_the_current_default():
-    """PRD §2.5, acceptance #5: disable clears the stored limit; re-enable reads today's default."""
+    """PRD row the §6 table does not name — disabling credit at a zero balance clears the
+    stored limit, and re-enabling prefills the current global default (PRD §2.5, acceptance #5)."""
     actor = make_actor()
     created = services.create(
         actor, {"name": "ADA", "credit_enabled": True, "credit_limit": "250.00"}
@@ -574,7 +577,7 @@ def test_set_owner_refuses_a_second_owner_and_names_the_current_one():
 
 
 def test_set_owner_enables_the_credit_profile_in_the_same_transaction():
-    """PRD §3.2: a disabled profile gets the default limit and keeps a zero balance."""
+    """§6 Single owner — the flag enables the credit profile in one transaction; PRD §3.2."""
     actor = make_actor()
     plain = make_customer("PLAIN")
 
@@ -634,7 +637,8 @@ def test_clear_owner_refuses_while_the_owner_balance_is_outstanding():
 
 
 def test_clear_owner_refuses_while_a_contribution_remainder_is_unapplied():
-    """PRD §3.3: an unapplied owner contribution also blocks clearing the flag."""
+    """PRD row the §6 table does not name — clearing the owner flag is refused while an
+    unapplied contribution remainder exists (PRD §3.3)."""
     from eixnpos.apps.inventory.models import OwnerContribution, ReceivingRecord
     from eixnpos.apps.suppliers.models import Supplier
 
