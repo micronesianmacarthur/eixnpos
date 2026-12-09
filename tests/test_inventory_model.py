@@ -307,7 +307,7 @@ def test_a_product_name_is_stored_uppercased():
 
 
 def test_a_direct_decrement_below_zero_fails_the_check_constraint():
-    """Decision I2: the database refuses negative stock, not a service check or a comment."""
+    """§9 "Negative stock" / decision I2: the database refuses negative stock, not a service."""
     product = make_product(on_hand_qty=Decimal("2.000"))
 
     with pytest.raises(IntegrityError), transaction.atomic():

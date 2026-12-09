@@ -480,6 +480,9 @@ def test_the_product_list_searches_name_and_sku():
 
 
 def test_the_receive_search_is_capped_at_fifteen_active_hits_and_needs_two_characters():
+    """§9 "Receive layout" (server half): per-line search capped at 15; §9 "Archived
+    product": the picker sees active rows only, while history still resolves the row.
+    """
     api = signed_in(make_user(Role.CASHIER.value))
     for number in range(20):
         make_product(f"WIDGET {number:02d}")
@@ -662,6 +665,9 @@ def test_opening_stock_writes_the_layer_movement_and_on_hand_and_replays(worksho
 
 
 def test_the_preview_is_server_computed_with_no_editable_cost(workshop):
+    """§9 "Repack preview": the numbers are a server response (the same code that will
+    execute), the payload carries no editable cost the client could set.
+    """
     api = signed_in(make_user(Role.CASHIER.value))
     response = api.post(
         "/api/repacks/preview",
