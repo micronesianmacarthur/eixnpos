@@ -28,6 +28,8 @@ VERSION_CONFLICT = "version_conflict"
 PRODUCT_ALREADY_ARCHIVED = "product_already_archived"
 PRODUCT_NOT_ARCHIVED = "product_not_archived"
 PRODUCT_IN_STOCK = "product_in_stock"
+PRODUCT_ARCHIVED = "product_archived"
+PRODUCT_NOT_STOCKED = "product_not_stocked"
 PASS_THROUGH_REQUIRES_NON_STOCK = "pass_through_requires_non_stock"
 SKU_CONFLICT = "sku_conflict"
 CATEGORY_EXISTS = "category_exists"
@@ -110,6 +112,31 @@ def product_in_stock(on_hand_qty: Decimal) -> BusinessRule:
     )
 
 
+def product_archived(product: Any) -> BusinessRule:
+    """422: an archived product cannot be received or given opening stock (PRD §1.4, §2.8).
+
+    Archived products stay resolvable on the records that already name them — receiving lines,
+    layers and movements — but they are out of every flow that would add stock to them. The SKU
+    and name are in the message because the operator has to find the row in the catalogue.
+    """
+    return BusinessRule(
+        PRODUCT_ARCHIVED,
+        f"{product.sku} {product.name} is archived; restore it before adding stock.",
+    )
+
+
+def product_not_stocked(product: Any) -> BusinessRule:
+    """422: only a stocked product has layers and on-hand, so it cannot receive stock (PRD §2.4).
+
+    A service or token has no inventory to add to; the refusal names the row rather than leaving
+    the operator to guess why the product picker accepted it.
+    """
+    return BusinessRule(
+        PRODUCT_NOT_STOCKED,
+        f"{product.sku} {product.name} is not a stocked product; it cannot hold stock.",
+    )
+
+
 def pass_through_requires_non_stock() -> BusinessRule:
     """422: the pass-through token flag is meaningful only on a non-stock product (PRD §1.1)."""
     return BusinessRule(
@@ -160,6 +187,21 @@ def unknown_tax_category() -> BusinessRule:
     )
 
 
+class OpeningStockImportError(ValueError):
+    """One opening-stock CSV row cannot be imported; the command renders it as a refusal.
+
+    Not a `BusinessRule`: the importer runs from `manage.py`, not an endpoint, and the operator
+    editing a spreadsheet needs the row number, which an API envelope has no place for. `row` is
+    the 1-based data row (the header is line 1); `field` is the column at fault when there is one.
+    """
+
+    def __init__(self, row: int, message: str, field: str | None = None) -> None:
+        self.row = row
+        self.field = field
+        self.message = message
+        super().__init__(f"row {row}: {message}")
+
+
 __all__ = [
     "CATEGORY_ALREADY_ARCHIVED",
     "CATEGORY_ARCHIVED",
@@ -167,11 +209,14 @@ __all__ = [
     "INSUFFICIENT_STOCK",
     "PASS_THROUGH_REQUIRES_NON_STOCK",
     "PRODUCT_ALREADY_ARCHIVED",
+    "PRODUCT_ARCHIVED",
     "PRODUCT_IN_STOCK",
     "PRODUCT_NOT_ARCHIVED",
+    "PRODUCT_NOT_STOCKED",
     "SKU_CONFLICT",
     "UNKNOWN_TAX_CATEGORY",
     "VERSION_CONFLICT",
+    "OpeningStockImportError",
     "StockBelowZero",
     "category_already_archived",
     "category_archived",
@@ -179,8 +224,10 @@ __all__ = [
     "insufficient_stock",
     "pass_through_requires_non_stock",
     "product_already_archived",
+    "product_archived",
     "product_in_stock",
     "product_not_archived",
+    "product_not_stocked",
     "sku_conflict",
     "unknown_tax_category",
     "version_conflict",

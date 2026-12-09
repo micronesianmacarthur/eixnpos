@@ -25,23 +25,29 @@ from .models import Product, Source
 NAME_MAX = 200
 CATEGORY_NAME_MAX = 100
 REASON_MAX = 500
+NOTE_MAX = 500
+SUPPLIER_REF_MAX = 100
 
 __all__ = [
     "CATEGORY_NAME_MAX",
     "NAME_MAX",
+    "NOTE_MAX",
     "REASON_MAX",
+    "SUPPLIER_REF_MAX",
     "clean_category_name",
     "clean_edit_reason",
     "clean_expected_version",
     "clean_flag",
     "clean_kind",
     "clean_money",
+    "clean_note",
     "clean_page",
     "clean_positive_quantity",
     "clean_quantity",
     "clean_reason",
     "clean_signed_quantity",
     "clean_source",
+    "clean_supplier_ref",
 ]
 
 
@@ -187,6 +193,41 @@ def clean_edit_reason(value: Any) -> str | None:
     if len(reason) > REASON_MAX:
         raise _invalid("reason", f"A reason must be {REASON_MAX} characters or fewer.")
     return reason
+
+
+def clean_note(value: Any) -> str | None:
+    """The free-text note an opening-stock movement carries, bounded by its column (§6).
+
+    "No note" is `None`, not an empty string: a movement either has a reason recorded or it does
+    not, and the ledger column is nullable for exactly that distinction.
+    """
+    if value is None:
+        return None
+    note = str(value).strip()
+    if not note:
+        return None
+    if len(note) > NOTE_MAX:
+        raise _invalid("note", f"A note must be {NOTE_MAX} characters or fewer.")
+    return note
+
+
+def clean_supplier_ref(value: Any) -> str | None:
+    """The supplier's own invoice/delivery number, ≤100 characters, or absent (PRD §2.6).
+
+    The system never generates one: a blank field stays `None` rather than becoming a placeholder
+    the supplier would not recognise.
+    """
+    if value is None:
+        return None
+    reference = str(value).strip()
+    if not reference:
+        return None
+    if len(reference) > SUPPLIER_REF_MAX:
+        raise _invalid(
+            "supplier_ref",
+            f"The supplier reference must be {SUPPLIER_REF_MAX} characters or fewer.",
+        )
+    return reference
 
 
 def clean_source(source: Any) -> tuple[str, int | None]:

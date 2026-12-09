@@ -66,6 +66,8 @@ Retail prefill: `retail = cost × (1 + default_margin/100)` rounded half-up, onl
 
 `manage.py import_opening_stock --csv path` — create-only: `name,category,cost,qty,price,min_stock`; unknown categories are an error, not an auto-create; product rows are created with `opening_stock` source layers and movements; the whole file is one transaction (all-or-nothing).
 
+Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, product_id, qty, unit_cost, note)` adds a batch to an **existing active stocked** product — the one-off item that was missed during migration. It writes one `OPENING_STOCK` layer at the entered cost and one movement carrying the operator and the note, incrementing on-hand under the product's row lock. It creates no catalogue row and refuses an archived or non-stock product. §1 has no opening-stock header table, so the layer's `source_id` is null: the batch's audit is the layer's `at` plus its movement's operator, and it is reported separately from supplier receiving history. Like the import it is one transaction and accepts an `Idempotency-Key` under `inventory.opening_stock`.
+
 ## 7. API
 
 | Method | Path | Notes |
