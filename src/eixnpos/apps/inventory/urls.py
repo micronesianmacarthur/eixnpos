@@ -1,9 +1,10 @@
 """The `/api/…` routes of the inventory slice (spec §7, PRD §1-§5, §13).
 
 This module is included under `api/`, so the patterns carry no leading slash and the collection
-paths match the spec's table exactly (`/api/products`, `/api/receivings`, `/api/repacks`). The
-sub-resources are declared before their `<int:pk>` sibling even though the integer converter
-could not match them; keeping the table in the spec's order is what makes it reviewable.
+paths match the spec's table exactly (`/api/products`, `/api/receivings`, `/api/repacks`,
+`/api/adjustments`). The sub-resources are declared before their `<int:pk>` sibling even though
+the integer converter could not match them; keeping the table in the spec's order is what makes
+it reviewable.
 
 `POST /api/contributions/{id}/settle` is deliberately **absent**: it calls
 `customers.services.apply_settlement_credit` and `customers` is built after inventory in the
@@ -79,4 +80,41 @@ urlpatterns = [
     path("repacks/execute", views.RepackExecuteView.as_view(), name="inventory-repack-execute"),
     # The §13 FIFO valuation report.
     path("inventory/valuation", views.InventoryValuationView.as_view(), name="inventory-valuation"),
+    # Stock adjustments: the list/start, the variance report, then one sheet and its actions.
+    path("adjustments", views.AdjustmentListView.as_view(), name="inventory-adjustments"),
+    path(
+        "adjustments/report",
+        views.AdjustmentReportView.as_view(),
+        name="inventory-adjustments-report",
+    ),
+    path(
+        "adjustments/<int:pk>",
+        views.AdjustmentDetailView.as_view(),
+        name="inventory-adjustment-detail",
+    ),
+    path(
+        "adjustments/<int:pk>/lines",
+        views.AdjustmentLineCountView.as_view(),
+        name="inventory-adjustment-lines",
+    ),
+    path(
+        "adjustments/<int:pk>/lines/<int:line_id>/reset",
+        views.AdjustmentLineResetView.as_view(),
+        name="inventory-adjustment-line-reset",
+    ),
+    path(
+        "adjustments/<int:pk>/preview",
+        views.AdjustmentPreviewView.as_view(),
+        name="inventory-adjustment-preview",
+    ),
+    path(
+        "adjustments/<int:pk>/post",
+        views.AdjustmentPostView.as_view(),
+        name="inventory-adjustment-post",
+    ),
+    path(
+        "adjustments/<int:pk>/cancel",
+        views.AdjustmentCancelView.as_view(),
+        name="inventory-adjustment-cancel",
+    ),
 ]

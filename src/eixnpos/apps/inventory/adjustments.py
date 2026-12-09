@@ -1,9 +1,10 @@
 """The stock-adjustment document: the count sheet, its posting and its variance report.
 
-docs/spec/inventory-adjustments.md §3, §4 and §5 put every rule of the adjustment flow here.
-Views check the caller's role and shape a response; they never decide whether a sheet is open,
-what a line's expected quantity is, or how a measured difference reaches the ledger. A script and
-a test call the same functions and receive the same refusals (AGENTS.md §2).
+docs/spec/inventory-adjustments.md §3, §4 and §5 put every rule of the adjustment flow here,
+and §6's list read is the `page` function below. Views check the caller's role and shape a
+response; they never decide whether a sheet is open, what a line's expected quantity is, or how
+a measured difference reaches the ledger. A script and a test call the same functions and
+receive the same refusals (AGENTS.md §2).
 
 What this module imports is its declared edge and nothing else (spec §3 last line): this app's
 own `models`, `services`, `errors` and `validation`, the shared kernel (`core.auth`,
@@ -39,7 +40,7 @@ from decimal import Decimal
 from typing import Any
 
 from django.db import IntegrityError, transaction
-from django.db.models import DecimalField, F, OuterRef, Subquery, Sum
+from django.db.models import Case, DecimalField, F, OuterRef, Subquery, Sum, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -47,7 +48,7 @@ from rest_framework.exceptions import ValidationError
 from eixnpos.core import idempotency
 from eixnpos.core.auth import require_role
 from eixnpos.core.money import quantize_money, quantize_quantity
-from eixnpos.core.pagination import DEFAULT_PAGE_SIZE
+from eixnpos.core.pagination import DEFAULT_PAGE_SIZE, paginate
 from eixnpos.core.sequences import next_number
 
 from . import errors, services, validation
@@ -329,6 +330,59 @@ def read_lines(adjustment: StockAdjustment) -> list[AdjustmentLineRead]:
     ]
 
 
+def page(
+    *,
+    state: Any = None,
+    date_from: Any = None,
+    date_to: Any = None,
+    started_by: Any = None,
+    posted_by: Any = None,
+    page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> dict[str, Any]:
+    """One page of the adjustment list, open sheet first, newest document next (spec §6).
+
+    The list is the Adjustments tab's own table (PRD UI): the single `OPEN` sheet is pinned at
+    the top so **Resume** is the first row, and posted and cancelled documents follow newest
+    first. Filters are the ones §6 names: `state`, a half-open shop-day range over when the
+    sheet was **started**, and the two operators. A range that fell back to the post time would
+    hide a sheet carried across midnight, which the PRD says is legitimate.
+
+    The rows are `AdjustmentSummary` (the same shape the detail header uses), so the coverage
+    counts in the list and on the sheet can never disagree.
+    """
+    rows = StockAdjustment.objects.select_related(
+        "started_by", "posted_by", "cancelled_by", "scope_category"
+    ).prefetch_related("lines")
+    chosen = _clean_state(state)
+    if chosen is not None:
+        rows = rows.filter(state=chosen)
+    start, end = _shop_range(date_from, date_to)
+    if start is not None:
+        rows = rows.filter(started_at__gte=start)
+    if end is not None:
+        rows = rows.filter(started_at__lt=end)
+    if not _blank(started_by):
+        rows = rows.filter(
+            started_by_id=_int_id(started_by, "started_by", "Choose an account that exists.")
+        )
+    if not _blank(posted_by):
+        rows = rows.filter(
+            posted_by_id=_int_id(posted_by, "posted_by", "Choose an account that exists.")
+        )
+    ordered = rows.order_by(
+        Case(When(state=AdjustmentState.OPEN, then=0), default=1),
+        "-started_at",
+        "-pk",
+    )
+    return paginate(
+        ordered,
+        page=validation.clean_page(page),
+        page_size=page_size,
+        serialize=summary_of,
+    )
+
+
 # ------------------------------------------------------------------------------------ services
 
 
@@ -467,18 +521,24 @@ def count(
     return line
 
 
-def reset(actor: Any, line_id: Any) -> StockAdjustmentLine:
+def reset(actor: Any, line_id: Any, *, adjustment_id: Any = None) -> StockAdjustmentLine:
     """Return one line to `NOT COUNTED`, clearing the measurement so it can be re-taken (§3).
 
     Any active account may reset (spec §7). `expected_qty` goes too: this is the **only** way to
     re-measure a line once counted (A2), and the next count captures a fresh figure. The row's
     cause, cost and note go with it, because none of them describes a row nobody has counted.
+
+    `adjustment_id` is the sheet the route named: when it is supplied and the line belongs to a
+    different sheet, the line is addressed by a path that does not contain it and the answer is
+    the same 404 an unknown line gets. A line is only ever reset through its own document.
     """
     require_role(actor)
     pk = _pk(line_id)
     with transaction.atomic():
         line = StockAdjustmentLine.objects.select_for_update().filter(pk=pk).first()
         if line is None:
+            raise errors.adjustment_line_not_found()
+        if adjustment_id is not None and line.adjustment_id != _pk(adjustment_id):
             raise errors.adjustment_line_not_found()
         _lock_open(line.adjustment_id)
         line.expected_qty = None
@@ -691,6 +751,16 @@ def _clean_direction(value: Any) -> str | None:
     chosen = str(value).strip().upper()
     if chosen not in DIRECTION_FILTERS:
         raise _field_error("direction", "Choose GAIN or LOSS.")
+    return chosen
+
+
+def _clean_state(value: Any) -> str | None:
+    """The list's `state` filter: `OPEN`, `POSTED` or `CANCELLED`, or `None` for all (§6)."""
+    if _blank(value):
+        return None
+    chosen = str(value).strip().upper()
+    if chosen not in AdjustmentState.values:
+        raise _field_error("state", "Choose OPEN, POSTED or CANCELLED.")
     return chosen
 
 
@@ -1093,6 +1163,7 @@ __all__ = [
     "cancel",
     "count",
     "get_adjustment",
+    "page",
     "post",
     "preview",
     "read_lines",

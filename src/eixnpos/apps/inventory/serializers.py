@@ -282,3 +282,156 @@ class LayerSerializer(serializers.Serializer):
     unit_cost = MoneyField()
     at = ShopDateTimeField(source="received_at")
     source_type = serializers.CharField()
+
+
+# --------------------------------------------------------------------------------- adjustments
+
+
+class AdjustmentSummarySerializer(serializers.Serializer):
+    """One adjustment document as the list and the detail header render it (spec §2, §6).
+
+    The coverage counts (`lines`, `counted`, `not_counted`) are the only quantities here: the
+    header never carries an aggregate that could be inverted back into the ledger figure on an
+    open sheet (ADR 0024). Expected quantities, differences and costs live on the *lines*, and
+    `AdjustmentLineSerializer` omits them there while the sheet is `OPEN`.
+    """
+
+    id = serializers.IntegerField()
+    reference = serializers.CharField(allow_null=True)
+    state = serializers.CharField()
+    started_by_id = serializers.IntegerField()
+    started_by_name = serializers.CharField()
+    started_at = ShopDateTimeField()
+    scope_kind = serializers.CharField()
+    scope_category_id = serializers.IntegerField(allow_null=True)
+    default_cause = serializers.CharField()
+    note = serializers.CharField(allow_null=True)
+    posted_by_id = serializers.IntegerField(allow_null=True)
+    posted_by_name = serializers.CharField(allow_null=True)
+    posted_at = ShopDateTimeField(allow_null=True)
+    cancelled_by_id = serializers.IntegerField(allow_null=True)
+    cancelled_at = ShopDateTimeField(allow_null=True)
+    cancel_reason = serializers.CharField(allow_null=True)
+    version = serializers.IntegerField()
+    lines = serializers.IntegerField()
+    counted = serializers.IntegerField()
+    not_counted = serializers.IntegerField()
+
+
+class AdjustmentLineSerializer(serializers.Serializer):
+    """One sheet row, shaped by the **document's state**, not by the caller's role (§2).
+
+    Every role sees the same row. While the sheet is `OPEN`, `expected_qty`, `difference_qty`
+    and `unit_cost` are not in the payload at all — not `null`, absent — because the service
+    read (`adjustments.read_lines`) hands them over as `None` and this serializer drops them
+    (ADR 0024 §1, §5). After posting or cancelling they are present, `null` where the line
+    genuinely has none.
+    """
+
+    id = serializers.IntegerField()
+    adjustment_id = serializers.IntegerField()
+    product_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    category_name = serializers.CharField(allow_null=True)
+    is_archived = serializers.BooleanField()
+    state = serializers.CharField()
+    expected_qty = QuantityField(allow_null=True)
+    counted_qty = QuantityField(allow_null=True)
+    difference_qty = QuantityField(allow_null=True)
+    unit_cost = MoneyField(allow_null=True)
+    cause_code = serializers.CharField(allow_null=True)
+    note = serializers.CharField(allow_null=True)
+    touched_by_id = serializers.IntegerField()
+    touched_by_name = serializers.CharField()
+    touched_at = ShopDateTimeField()
+
+    #: The three figures the blind rule removes from an open sheet (ADR 0024 §1).
+    BLIND_FIELDS = ("expected_qty", "difference_qty", "unit_cost")
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        if self.context.get("blind"):
+            for field in self.BLIND_FIELDS:
+                data.pop(field, None)
+        return data
+
+
+class AdjustmentDetailSerializer(serializers.Serializer):
+    """One sheet or document in full: its header, its coverage counts and its lines (§2, §6).
+
+    `adjustment` is the same summary the list rows carry, and `lines` are the rows themselves.
+    The two are separate keys because `lines` on the header is a **count**, and a document that
+    showed a count where the screen expects rows would be a payload that lies about its shape.
+    """
+
+    adjustment = AdjustmentSummarySerializer()
+    lines = AdjustmentLineSerializer(many=True)
+
+
+class AdjustmentBlockerSerializer(serializers.Serializer):
+    """One reason a post would be refused, as `details.lines[]` renders it (§4 step 4, §6).
+
+    A per-line blocker names the product, the counted quantity, the on-hand the post saw and the
+    delta it could not apply, so the screen can render it against that line. A header blocker
+    (`nothing_counted`) has no line and carries `null` in those fields.
+    """
+
+    code = serializers.CharField()
+    message = serializers.CharField()
+    line_id = serializers.IntegerField(allow_null=True)
+    product_id = serializers.IntegerField(allow_null=True)
+    product = serializers.CharField(allow_null=True)
+    counted_qty = QuantityField(allow_null=True)
+    on_hand_qty = QuantityField(allow_null=True)
+    delta = QuantityField(allow_null=True)
+
+
+class AdjustmentPreviewLineSerializer(serializers.Serializer):
+    """One line of the posting confirmation: the blind sheet, revealed (ADR 0024 §3)."""
+
+    line_id = serializers.IntegerField()
+    product_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    state = serializers.CharField()
+    expected_qty = QuantityField(allow_null=True)
+    counted_qty = QuantityField(allow_null=True)
+    difference_qty = QuantityField(allow_null=True)
+    unit_cost = MoneyField(allow_null=True)
+    unit_cost_hint = MoneyField(allow_null=True)
+    value = MoneyField(allow_null=True)
+    blockers = AdjustmentBlockerSerializer(many=True)
+
+
+class AdjustmentPreviewSerializer(serializers.Serializer):
+    """What approving the post will do: per-line figures, totals and every blocker (§3, §6)."""
+
+    id = serializers.IntegerField()
+    reference = serializers.CharField(allow_null=True)
+    lines = AdjustmentPreviewLineSerializer(many=True)
+    counted = serializers.IntegerField()
+    not_counted = serializers.IntegerField()
+    net_qty = QuantityField()
+    net_value = MoneyField(allow_null=True)
+    blockers = AdjustmentBlockerSerializer(many=True)
+
+
+class AdjustmentReportLineSerializer(serializers.Serializer):
+    """One variance row: the document, the product, the measurement and its ledger value (§6)."""
+
+    line_id = serializers.IntegerField()
+    adjustment_id = serializers.IntegerField()
+    reference = serializers.CharField()
+    posted_at = ShopDateTimeField()
+    product_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    cause_code = serializers.CharField(allow_null=True)
+    expected_qty = QuantityField()
+    counted_qty = QuantityField()
+    difference_qty = QuantityField()
+    unit_cost = MoneyField(allow_null=True)
+    value = MoneyField()
+    operator_id = serializers.IntegerField()
+    operator_name = serializers.CharField()
