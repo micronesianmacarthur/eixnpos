@@ -624,6 +624,354 @@ class SettlementApplication(ImmutableRecord):
         return f"settlement {self.amount} of contribution {self.contribution_id}"
 
 
+class AdjustmentState(models.TextChoices):
+    """The three states of a count sheet (ADR 0017). `OPEN` **is** the draft; there is no fourth.
+
+    `POSTED` and `CANCELLED` are both final. Posting is the only transition that touches stock,
+    and a cancelled sheet keeps its lines as the record of work that was done (ADR 0025 §3).
+    """
+
+    OPEN = "OPEN", "Open"
+    POSTED = "POSTED", "Posted"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
+class AdjustmentScope(models.TextChoices):
+    """What a sheet was seeded with when it was started (PRD §6, decision A7)."""
+
+    ALL = "ALL", "All stocked products"
+    CATEGORY = "CATEGORY", "One category"
+    NONE = "NONE", "Nothing"
+
+
+class AdjustmentCause(models.TextChoices):
+    """The fixed six-code cause list every posting line carries (ADR 0022; §5).
+
+    Stored as the codes' own words, including the space in `COUNT ERROR`: the list is data the
+    variance report sums, not an API error vocabulary.
+    """
+
+    BROKEN = "BROKEN", "Broken"
+    MISSING = "MISSING", "Missing"
+    EXPIRED = "EXPIRED", "Expired"
+    SAMPLE = "SAMPLE", "Sample"
+    COUNT_ERROR = "COUNT ERROR", "Count error"
+    OTHER = "OTHER", "Other"
+
+
+class AdjustmentLineState(models.TextChoices):
+    """A line is counted or it is not; the state is stored, never inferred from a blank field."""
+
+    COUNTED = "COUNTED", "Counted"
+    NOT_COUNTED = "NOT_COUNTED", "Not counted"
+
+
+class StockAdjustment(models.Model):
+    """One stock count document: the `OPEN` sheet and, once posted, the count record (§1).
+
+    Two phases (ADR 0017): while `OPEN` the sheet changes nothing — no movement, no layer, no
+    on-hand — and posting applies every measured difference in one transaction. `number` is
+    null until posting, because a public number for work that was never posted would punch a
+    hole in the sequence (PRD §9); it is an **integer** and the `ADJ-` prefix plus padding is
+    the reader's job (§5).
+
+    The one-open-sheet rule is a database fact, not a service convention (A5, ADR 0025): MySQL
+    has no partial unique index, so `open_guard` is a stored generated column that carries `1`
+    only while the row is `OPEN` and `NULL` otherwise, with a unique index over it. Repeated
+    `NULL`s do not collide, so any number of posted and cancelled sheets coexist with at most
+    one open one.
+
+    Immutability (§1): once `POSTED` this row refuses `save()` and `delete()`. The transition
+    itself is allowed because the stored state is still `OPEN` when the post writes it, which
+    is also why the guard reads the stored row rather than the in-memory one. A `CANCELLED`
+    sheet refuses `delete()` too — it stays in the list and history (ADR 0025 §4).
+    """
+
+    number = models.IntegerField(
+        null=True,
+        blank=True,
+        unique=True,
+        help_text=(
+            "The `ADJ-` sequence value, assigned inside the post transaction; null until posted."
+        ),
+    )
+    state = models.CharField(
+        max_length=16,
+        choices=AdjustmentState.choices,
+        default=AdjustmentState.OPEN,
+        help_text="`OPEN` while counting, then `POSTED` or `CANCELLED`; both are final.",
+    )
+    open_guard = models.GeneratedField(
+        expression=models.Case(
+            models.When(state=AdjustmentState.OPEN, then=models.Value(1)),
+            default=models.Value(None, output_field=models.IntegerField(null=True)),
+            output_field=models.IntegerField(null=True),
+        ),
+        output_field=models.IntegerField(null=True),
+        db_persist=True,
+        help_text=(
+            "1 while `OPEN`, NULL otherwise — the unique index behind the one-open rule (A5)."
+        ),
+    )
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The manager/admin who started the sheet.",
+    )
+    started_at = models.DateTimeField(default=timezone.now, help_text="When it was started, UTC.")
+    scope_kind = models.CharField(
+        max_length=16,
+        choices=AdjustmentScope.choices,
+        help_text="What the sheet was seeded with: every stocked product, one category or nothing.",
+    )
+    scope_category = models.ForeignKey(
+        Category,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The category a `CATEGORY` sheet was seeded from; null for `ALL` and `NONE`.",
+    )
+    default_cause = models.CharField(
+        max_length=32,
+        choices=AdjustmentCause.choices,
+        help_text="The cause a newly counted line inherits; each line may override it (ADR 0022).",
+    )
+    note = models.CharField(  # noqa: DJ001 - "no note" is not an empty note
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text="The document note, uppercased on save; null when there is none.",
+    )
+    posted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The manager/admin who posted it; set once.",
+    )
+    posted_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it was posted, UTC; set once."
+    )
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The manager/admin who cancelled it; set once.",
+    )
+    cancelled_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it was cancelled, UTC; set once."
+    )
+    cancel_reason = models.CharField(  # noqa: DJ001 - "no reason" is not an empty reason
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text="The optional reason given when the sheet was cancelled.",
+    )
+    version = models.IntegerField(
+        default=1,
+        help_text=(
+            "Optimistic-locking token for header edits (scope, note); counts are last-write-wins."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "stock adjustment"
+        verbose_name_plural = "stock adjustments"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # A5: one `OPEN` sheet at a time, enforced by the database rather than the service.
+            models.UniqueConstraint(
+                fields=["open_guard"],
+                name="inventory_stockadjustment_open_guard_uq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        label = "open" if self.number is None else f"ADJ-{self.number:06d}"
+        return f"{label} {self.state.lower()}"
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Store the canonical notes and refuse a write to a `POSTED` document (§1)."""
+        if self.note:
+            self.note = self.note.strip().upper()
+        if self.cancel_reason:
+            self.cancel_reason = self.cancel_reason.strip().upper()
+        if not self._state.adding:
+            stored = (
+                StockAdjustment.objects.filter(pk=self.pk).values_list("state", flat=True).first()
+            )
+            if stored == AdjustmentState.POSTED:
+                raise InventoryRecordImmutable(
+                    f"stock adjustment {self.pk} is POSTED: it cannot be edited or re-posted"
+                )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args: Any, **kwargs: Any) -> None:
+        """Refuse: a posted document is the record and a cancelled one stays in the history."""
+        stored = (
+            StockAdjustment.objects.filter(pk=self.pk).values_list("state", flat=True).first()
+            if not self._state.adding
+            else None
+        )
+        if stored in (AdjustmentState.POSTED, AdjustmentState.CANCELLED):
+            raise InventoryRecordImmutable(
+                f"stock adjustment {self.pk} is {stored}: it cannot be deleted"
+            )
+        super().delete(*args, **kwargs)
+
+
+class StockAdjustmentLine(models.Model):
+    """One product's row on a count sheet: what the system said, what the shelf held (§1).
+
+    `expected_qty` is written on the **first** count and kept on a re-save (A2): refreshing it
+    would silently absorb sales that happened after the measurement into the difference, which
+    is exactly what ADR 0018 forbids. `reset` is the only way to clear it and re-measure.
+
+    `difference_qty` is stored, never recomputed at read time, and the database checks it equals
+    `counted_qty - expected_qty`. `unit_cost` is a positive-difference column only (ADR 0020):
+    a loss takes its value from the FIFO layers it consumes.
+
+    Lines are writable only while their document is `OPEN` (ADR 0017 §4). The service is the
+    only writer; this guard is the belt to the service's braces, and it also makes the Django
+    admin's read-only registration true of the model.
+    """
+
+    adjustment = models.ForeignKey(
+        StockAdjustment,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        help_text="The count sheet this row belongs to.",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="adjustment_lines",
+        help_text="The product counted; archived products still resolve (PRD §1.4).",
+    )
+    expected_qty = models.DecimalField(
+        max_digits=10,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        help_text="On-hand the system reported at the first count, 3dp; kept on re-save (A2).",
+    )
+    state = models.CharField(
+        max_length=16,
+        choices=AdjustmentLineState.choices,
+        default=AdjustmentLineState.NOT_COUNTED,
+        help_text="Stored, never inferred from a blank field (PRD §7).",
+    )
+    counted_qty = models.DecimalField(
+        max_digits=10,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        help_text="The quantity counted on the shelf, 3dp; required when COUNTED.",
+    )
+    difference_qty = models.DecimalField(
+        max_digits=10,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        help_text="`counted - expected`, stored and never recomputed (ADR 0018).",
+    )
+    unit_cost = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Money, 2dp, on a positive difference only: the cost the manager stated.",
+    )
+    cause_code = models.CharField(  # noqa: DJ001 - "no difference yet" is not an empty code
+        max_length=32,
+        choices=AdjustmentCause.choices,
+        null=True,
+        blank=True,
+        help_text="One of the six codes, required once the line has a difference (ADR 0022).",
+    )
+    note = models.CharField(  # noqa: DJ001 - "no note" is not an empty note
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text="Free-text detail a code cannot carry, uppercased on save.",
+    )
+    touched_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The last account that wrote this row (decision A9: no separate audit table).",
+    )
+    touched_at = models.DateTimeField(
+        default=timezone.now, help_text="When the last write happened, UTC."
+    )
+
+    class Meta:
+        verbose_name = "stock adjustment line"
+        verbose_name_plural = "stock adjustment lines"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # A1: one row per product per document, so one measurement cannot post twice.
+            models.UniqueConstraint(
+                fields=["adjustment", "product"],
+                name="inventory_stockadjustmentline_adjustment_product_uq",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(difference_qty__isnull=True)
+                | models.Q(difference_qty=models.F("counted_qty") - models.F("expected_qty")),
+                name="inventory_stockadjustmentline_difference_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(counted_qty__isnull=True) | models.Q(expected_qty__isnull=False),
+                name="inventory_stockadjustmentline_counted_needs_expected_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(state=AdjustmentLineState.NOT_COUNTED)
+                | models.Q(counted_qty__isnull=False),
+                name="inventory_stockadjustmentline_counted_needs_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(state=AdjustmentLineState.COUNTED)
+                | (models.Q(counted_qty__isnull=True) & models.Q(difference_qty__isnull=True)),
+                name="inventory_stockadjustmentline_not_counted_blank_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(unit_cost__isnull=True) | models.Q(difference_qty__gt=0),
+                name="inventory_stockadjustmentline_cost_is_gain_ck",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.adjustment_id} product {self.product_id} {self.state.lower()}"
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Store the canonical note and refuse a write unless the document is `OPEN` (§1)."""
+        if self.note:
+            self.note = self.note.strip().upper()
+        self._assert_document_open()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args: Any, **kwargs: Any) -> None:
+        """Refuse: lines are written by the service and only while the sheet is `OPEN` (§1)."""
+        self._assert_document_open()
+        super().delete(*args, **kwargs)
+
+    def _assert_document_open(self) -> None:
+        """Raise unless the document this row belongs to is still `OPEN` (ADR 0017 §4)."""
+        state = (
+            StockAdjustment.objects.filter(pk=self.adjustment_id)
+            .values_list("state", flat=True)
+            .first()
+        )
+        if state != AdjustmentState.OPEN:
+            raise InventoryRecordImmutable(
+                f"stock adjustment {self.adjustment_id} is {state or 'missing'}: "
+                "its lines are read-only"
+            )
+
+
 class InventoryAuditEntry(AuditBase):
     """One immutable line of product-master and category history (§1; README §7, PRD §1.3).
 

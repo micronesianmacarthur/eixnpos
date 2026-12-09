@@ -261,6 +261,128 @@ def repack_qty_too_small(ratio: Decimal) -> BusinessRule:
     )
 
 
+# --------------------------------------------------------------------------------- adjustments
+
+OPEN_ADJUSTMENT_EXISTS = "open_adjustment_exists"
+NOT_OPEN = "not_open"
+NOTHING_COUNTED = "nothing_counted"
+CAUSE_REQUIRED = "cause_required"
+CAUSE_DIRECTION = "cause_direction"
+COST_REQUIRED = "cost_required"
+OPENING_STOCK_REQUIRED = "opening_stock_required"
+ADJUSTMENT_BLOCKED = "adjustment_blocked"
+
+
+def open_adjustment_exists(adjustment: Any) -> BusinessRule:
+    """409: only one sheet may be open, and this one is (ADR 0025 §2).
+
+    The refusal names the sheet, who started it and when, because the manager's remedy is to
+    cancel that one — and the AP-visible id is what the resume link needs.
+    """
+    return BusinessRule(
+        OPEN_ADJUSTMENT_EXISTS,
+        f"An open stock adjustment already exists — started by "
+        f"{adjustment.started_by.display_name} on "
+        f"{adjustment.started_at.strftime('%Y-%m-%d %H:%M')} UTC. Cancel it before starting "
+        "another.",
+        fields={
+            "adjustment_id": adjustment.pk,
+            "started_by": adjustment.started_by.display_name,
+            "started_at": adjustment.started_at.isoformat(),
+        },
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def adjustment_not_found() -> BusinessRule:
+    """404: the document the caller named is not in the table."""
+    return BusinessRule(
+        "not_found",
+        "That stock adjustment does not exist.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def adjustment_line_not_found() -> BusinessRule:
+    """404: the line the caller named is not on any sheet."""
+    return BusinessRule(
+        "not_found",
+        "That adjustment line does not exist.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def not_open(adjustment: Any) -> BusinessRule:
+    """409: a posted or cancelled sheet is final — nothing may be counted, reset or posted."""
+    return BusinessRule(
+        NOT_OPEN,
+        f"This stock adjustment is {adjustment.state.lower()}; only an open sheet can change.",
+        status_code=status.HTTP_409_CONFLICT,
+        fields={"adjustment_id": adjustment.pk, "state": adjustment.state},
+    )
+
+
+def nothing_counted() -> BusinessRule:
+    """422: an untouched sheet is not a count, so it cannot post (decision A6)."""
+    return BusinessRule(
+        NOTHING_COUNTED,
+        "Count at least one line before posting; an untouched sheet is not a count.",
+    )
+
+
+def cause_required(product: Any) -> BusinessRule:
+    """422: every line with a difference carries a cause code (ADR 0022 §2)."""
+    return BusinessRule(
+        CAUSE_REQUIRED,
+        f"{_label(product)} has a difference but no cause code; give the line a cause.",
+        fields={"product_id": product.pk},
+    )
+
+
+def cause_direction(product: Any, cause: str) -> BusinessRule:
+    """422: a leaving-only cause cannot explain stock appearing (PRD §5)."""
+    return BusinessRule(
+        CAUSE_DIRECTION,
+        f"{_label(product)} gains stock, but the cause {cause} describes stock leaving; "
+        "choose COUNT ERROR or OTHER.",
+        fields={"product_id": product.pk, "cause_code": cause},
+    )
+
+
+def cost_required(product: Any) -> BusinessRule:
+    """422: found stock enters at a stated cost, never an implicit zero (ADR 0020 §4)."""
+    return BusinessRule(
+        COST_REQUIRED,
+        f"{_label(product)} gains stock but carries no unit cost; enter the cost of the found "
+        "stock.",
+        fields={"product_id": product.pk},
+    )
+
+
+def opening_stock_required(product: Any) -> BusinessRule:
+    """422: stock this ledger never held enters through Opening Stock, not a count (PRD §3)."""
+    return BusinessRule(
+        OPENING_STOCK_REQUIRED,
+        f"{_label(product)} has no FIFO layers; stock this ledger has never held enters through "
+        "Opening Stock, not through a count.",
+        fields={"product_id": product.pk},
+    )
+
+
+def adjustment_blocked(blockers: list[dict[str, Any]]) -> BusinessRule:
+    """422: every blocker the post found, collected before any write (§4 step 5).
+
+    The list is the ``details.lines[]`` the post's refusal carries: one entry per offending
+    line, a state blocker with product, counted quantity, current on-hand and the delta that
+    cannot be applied, or a rule blocker with the code the API branches on.
+    """
+    return BusinessRule(
+        ADJUSTMENT_BLOCKED,
+        "This adjustment cannot post; correct the listed lines and post again.",
+        fields={"lines": list(blockers)},
+    )
+
+
 class OpeningStockImportError(ValueError):
     """One opening-stock CSV row cannot be imported; the command renders it as a refusal.
 
@@ -277,10 +399,18 @@ class OpeningStockImportError(ValueError):
 
 
 __all__ = [
+    "ADJUSTMENT_BLOCKED",
     "CATEGORY_ALREADY_ARCHIVED",
     "CATEGORY_ARCHIVED",
     "CATEGORY_EXISTS",
+    "CAUSE_DIRECTION",
+    "CAUSE_REQUIRED",
+    "COST_REQUIRED",
     "INSUFFICIENT_STOCK",
+    "NOTHING_COUNTED",
+    "NOT_OPEN",
+    "OPENING_STOCK_REQUIRED",
+    "OPEN_ADJUSTMENT_EXISTS",
     "PASS_THROUGH_REQUIRES_NON_STOCK",
     "PRODUCT_ALREADY_ARCHIVED",
     "PRODUCT_ARCHIVED",
@@ -299,10 +429,20 @@ __all__ = [
     "VERSION_CONFLICT",
     "OpeningStockImportError",
     "StockBelowZero",
+    "adjustment_blocked",
+    "adjustment_line_not_found",
+    "adjustment_not_found",
     "category_already_archived",
     "category_archived",
     "category_exists",
+    "cause_direction",
+    "cause_required",
+    "cost_required",
     "insufficient_stock",
+    "not_open",
+    "nothing_counted",
+    "open_adjustment_exists",
+    "opening_stock_required",
     "pass_through_requires_non_stock",
     "product_already_archived",
     "product_archived",
