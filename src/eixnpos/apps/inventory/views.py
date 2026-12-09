@@ -1,17 +1,19 @@
-"""The Inventory API: products, categories, receiving, repack and the valuation report (§7).
+"""The Inventory API: products, categories, receiving, repack, valuation and adjustments.
 
 Every view is thin. `require_role` is the only authority check and it runs before anything else,
 so a cashier's direct URL to a write is a 403 rather than an empty screen. The rules — the SKU,
-the FIFO layers, the optimistic-locking token, the archive state, the rounding of a repack cost
-and the low-stock predicate — all live in `inventory.services`, which is what lets a script or a
-test receive the same refusal as the screen (AGENTS.md §2).
+the FIFO layers, the optimistic-locking token, the archive state, the rounding of a repack cost,
+the low-stock predicate and every rule of the adjustment flow — all live in
+`inventory.services` and `inventory.adjustments`, which is what lets a script or a test receive
+the same refusal as the screen (AGENTS.md §2).
 
-Role split (PRD "Users and permissions", §4.5, §4.7):
+Role split (PRD "Users and permissions", §4.5, §4.7; inventory-adjustments §7):
 
 * every active account **reads** products, categories, receiving history, repack mappings and
-  repack history, and **executes** a repack — staff must be able to serve a customer when no
-  manager is present;
-* manager and admin **write** the catalogue, categories, receivings, opening stock and mappings.
+  repack history, **executes** a repack, and **counts, resets and reads** a stock count sheet —
+  staff must be able to serve a customer, or walk a shelf, when no manager is present;
+* manager and admin **write** the catalogue, categories, receivings, opening stock, mappings,
+  and **start, preview, post and cancel** an adjustment.
 
 The deferred route is named so nobody stubs it: `POST /api/contributions/{id}/settle` calls
 `customers.services.apply_settlement_credit`, and `customers` is built after inventory in the
@@ -31,13 +33,15 @@ from rest_framework.views import APIView
 from eixnpos.core import pagination
 from eixnpos.core.auth import require_role
 
-from . import serializers, services
-from .models import Category, Product, ReceivingRecord
+from . import adjustments, serializers, services
+from .models import AdjustmentState, Category, Product, ReceivingRecord
 
 #: Every active account may read the inventory screens' data (PRD "Users and permissions").
 READ_ROLES = ("CASHIER", "MANAGER", "ADMIN")
 #: Catalogue, category, receiving, opening-stock and mapping writes (PRD §2.2, §4.5, §5).
 WRITE_ROLES = ("MANAGER", "ADMIN")
+#: Starting, previewing, posting and cancelling an adjustment (inventory-adjustments §7).
+ADJUSTMENT_ROLES = adjustments.ADJUSTMENT_ROLES
 
 
 # -------------------------------------------------------------------------------------- products
@@ -419,6 +423,175 @@ class InventoryValuationView(APIView):
         )
 
 
+# -------------------------------------------------------------------------------- adjustments
+
+
+class AdjustmentListView(APIView):
+    """GET/POST `/api/adjustments` — the Adjustments tab and the start dialog (spec §6, §7).
+
+    The list is 25 per page with the open sheet pinned first and the filters §6 names: state, a
+    shop-day range over when the sheet was started, and the two operators. Starting is
+    manager/admin; a cashier's `POST` is the 403 the view raises before the body is read, and
+    the service refuses the same caller again if a script reaches it (ADR 0016).
+
+    The start payload is `{scope:{kind, category_id?}, default_cause, note?}` and a second start
+    while a sheet is open is the 409 `open_adjustment_exists` naming that sheet.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        rows = adjustments.page(
+            state=request.query_params.get("state"),
+            date_from=request.query_params.get("from"),
+            date_to=request.query_params.get("to"),
+            started_by=request.query_params.get("started_by"),
+            posted_by=request.query_params.get("posted_by"),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(_serialized_page(rows, serializers.AdjustmentSummarySerializer))
+
+    def post(self, request):
+        require_role(request.user, *ADJUSTMENT_ROLES)
+        payload = _payload(request)
+        adjustment = adjustments.start(
+            request.user,
+            payload.get("scope"),
+            payload.get("default_cause"),
+            payload.get("note"),
+        )
+        return Response(_adjustment_detail(adjustment), status=status.HTTP_201_CREATED)
+
+
+class AdjustmentReportView(APIView):
+    """GET `/api/adjustments/report` — variance by cause, product and period (spec §6, A10).
+
+    Every role may read it: a variance a cashier cannot see is one they cannot report (PRD
+    "Users and permissions"). The summary is the service's own quantized shape over the **whole
+    filtered period**, so the strip and the page of lines below it cannot disagree; the rows are
+    the only part a serializer shapes.
+    """
+
+    def get(self, request):
+        require_role(request.user, *READ_ROLES)
+        page, page_size = _page_params(request)
+        found = adjustments.report(
+            request.query_params.get("from"),
+            request.query_params.get("to"),
+            cause=request.query_params.get("cause"),
+            product_id=request.query_params.get("product"),
+            direction=request.query_params.get("direction"),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(
+            {
+                "summary": found.summary,
+                "count": found.count,
+                "page": found.page,
+                "page_size": found.page_size,
+                "pages": found.pages,
+                "results": serializers.AdjustmentReportLineSerializer(
+                    found.results, many=True
+                ).data,
+            }
+        )
+
+
+class AdjustmentDetailView(APIView):
+    """GET `/api/adjustments/{id}` — the sheet or the posted/cancelled document (spec §2, §6).
+
+    One route, two payloads: an `OPEN` sheet is blind for every role — no `expected_qty`, no
+    `difference_qty`, no `unit_cost` on any line, only coverage counts — and a final document
+    publishes all three (ADR 0024).
+    """
+
+    def get(self, request, pk):
+        require_role(request.user, *READ_ROLES)
+        return Response(_adjustment_detail(adjustments.get_adjustment(pk)))
+
+
+class AdjustmentLineCountView(APIView):
+    """POST `/api/adjustments/{id}/lines` — count one product on the open sheet (spec §3, §6).
+
+    Any active account counts: the service gates on the sheet being `OPEN`, not on the role
+    (§7). `{product_id, counted_qty, cause_code?, note?}` upserts that product's single line and
+    the answer is the sheet as the blind payload now stands, so the table can show coverage
+    without a second read.
+
+    `unit_cost` is accepted beside those fields because found stock enters at a cost the manager
+    states (ADR 0020) and this is the only route that writes a line; the open payload never
+    echoes it back (ADR 0024), while `preview` shows it to the manager who posts.
+    """
+
+    def post(self, request, pk):
+        require_role(request.user)
+        payload = _payload(request)
+        adjustments.count(
+            request.user,
+            pk,
+            payload.get("product_id"),
+            payload.get("counted_qty"),
+            payload.get("cause_code"),
+            payload.get("note"),
+            unit_cost=payload.get("unit_cost"),
+        )
+        return Response(_adjustment_detail(adjustments.get_adjustment(pk)))
+
+
+class AdjustmentLineResetView(APIView):
+    """POST `/api/adjustments/{id}/lines/{line_id}/reset` — back to `NOT COUNTED` (spec §3).
+
+    Any active account may reset; `OPEN` is the gate. The response is the sheet again, so the
+    row leaves the counted list and the coverage counts move together. A line that belongs to a
+    different sheet than the path names is the same 404 an unknown line gets.
+    """
+
+    def post(self, request, pk, line_id):
+        require_role(request.user)
+        adjustments.reset(request.user, line_id, adjustment_id=pk)
+        return Response(_adjustment_detail(adjustments.get_adjustment(pk)))
+
+
+class AdjustmentPreviewView(APIView):
+    """POST `/api/adjustments/{id}/preview` — the posting confirmation (spec §3, A8, §7).
+
+    Manager/admin only and read-only: it writes nothing and takes no lock. Every blocker the
+    post would hit is in the answer, so the screen can render them against their rows before
+    anyone confirms.
+    """
+
+    def post(self, request, pk):
+        require_role(request.user, *ADJUSTMENT_ROLES)
+        plan = adjustments.preview(request.user, pk)
+        return Response(serializers.AdjustmentPreviewSerializer(plan).data)
+
+
+class AdjustmentPostView(APIView):
+    """POST `/api/adjustments/{id}/post` — post the sheet, or refuse it in full (spec §4, §6).
+
+    Manager/admin only. `Idempotency-Key` (`inventory.adjustment`) makes a replay answer the
+    document the first submit posted; without one the service still refuses a second post with
+    the `not_open` 409. A blocked sheet is the 422 `adjustment_blocked` with one entry per
+    offending line, and the sheet is still `OPEN`.
+    """
+
+    def post(self, request, pk):
+        require_role(request.user, *ADJUSTMENT_ROLES)
+        adjustment = adjustments.post(request.user, pk, _idempotency_key(request))
+        return Response(_adjustment_detail(adjustments.get_adjustment(adjustment.pk)))
+
+
+class AdjustmentCancelView(APIView):
+    """POST `/api/adjustments/{id}/cancel` — `{reason?}`; final, lines kept (spec §3, §7)."""
+
+    def post(self, request, pk):
+        require_role(request.user, *ADJUSTMENT_ROLES)
+        adjustments.cancel(request.user, pk, _payload(request).get("reason"))
+        return Response(_adjustment_detail(adjustments.get_adjustment(pk)))
+
+
 # ------------------------------------------------------------------------------------- helpers
 
 
@@ -459,6 +632,23 @@ def _serialized_page(
 def _product(product: Any) -> dict[str, Any]:
     """The detail document for a product the service just wrote (it returns the model)."""
     return serializers.ProductSerializer(services.get_product(product)).data
+
+
+def _adjustment_detail(adjustment: Any) -> dict[str, Any]:
+    """One adjustment's full payload: header, coverage counts and rows (§2, §6).
+
+    The blind rule is applied here by naming the document's state once: the summary carries only
+    counts whatever the state, and the line serializer drops the three figures while it is
+    `OPEN`. There is no role input to this function — the payload is the same for a cashier, a
+    manager and an admin (ADR 0024).
+    """
+    return serializers.AdjustmentDetailSerializer(
+        {
+            "adjustment": adjustments.summary_of(adjustment),
+            "lines": adjustments.read_lines(adjustment),
+        },
+        context={"blind": adjustment.state == AdjustmentState.OPEN},
+    ).data
 
 
 def _target_product(pk: int) -> services.ProductDTO:
