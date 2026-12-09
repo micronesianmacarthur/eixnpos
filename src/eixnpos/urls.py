@@ -31,6 +31,9 @@ urlpatterns = [
     # `api/suppliers/`, exactly as suppliers.md §6 spells the paths.
     path("api/suppliers", SupplierListView.as_view(), name="suppliers-list"),
     path("api/suppliers/", include("eixnpos.apps.suppliers.urls")),
+    # Inventory's whole `/api` surface, written without a leading slash in its own module exactly
+    # as inventory.md §7 spells it (`/api/products`, `/api/receivings`, `/api/repacks`, …).
+    path("api/", include("eixnpos.apps.inventory.urls")),
     path("api/settings/", include("eixnpos.apps.app_settings.urls")),
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).
