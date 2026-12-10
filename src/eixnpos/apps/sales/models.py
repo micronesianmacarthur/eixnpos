@@ -301,7 +301,9 @@ class Sale(models.Model):
         help_text="`COMPLETED`, or `VOIDED` once the void service reversed it (ADR 0006 §2).",
     )
     subtotal = models.DecimalField(
-        max_digits=12, decimal_places=2, help_text="Money, 2dp: the lines before tax and discount."
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: the net of tax, `total - tax_total` (spec §3).",
     )
     discount_total = models.DecimalField(
         max_digits=12, decimal_places=2, help_text="Money, 2dp: every line discount, summed."

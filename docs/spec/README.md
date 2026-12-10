@@ -48,7 +48,8 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | --- | --- | --- |
 | sales → inventory | `consume_fifo`, `restore_stock`, `assert_stockable` | service call, inside the sale transaction |
 | sales → customers | `charge_account`, `release_credit` | service call, inside the sale transaction |
-| sales → app_settings | `tax_rate_for` | read |
+| sales → app_settings | `tax_rate_for`, `shop_tz` | read |
+| sales → users | `verify_approver` | service call, inside the sale transaction |
 | close → sales | session lock and post, `session_totals`, `cash_flow_in_session` | service call + event emission |
 | close → customers | `cash_payments_in_session` | read (aggregate function) |
 | close → core | next sequence, emit `session_posted` | call |
