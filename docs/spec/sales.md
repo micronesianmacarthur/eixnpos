@@ -22,6 +22,17 @@
 
 `Sale.state` has no `DRAFT`: a row exists only after completion (ADR 0006). Immutability is enforced in `Sale.save()`/`delete()` overrides that raise when `session.state == POSTED`, plus a DB trigger-free guard in services; admin registration is read-only. A session's `open_guard` is `IF(state = 'OPEN', 1, NULL)` under a unique index (MySQL has no partial index), so at most one session is `OPEN` at the database.
 
+The close register's state operations are owner functions here too (README §2.1):
+`sales.services.lock_session_for_post(session)` takes the `SELECT … FOR UPDATE` and refuses a
+session that is not `OPEN` with `409 session_posted`; `sales.services.mark_session_posted(session,
+actor, at)` performs `OPEN → POSTED`, stamps `posted_by`/`posted_at` and writes the
+`TradingSessionAuditEntry`. Neither emits `core.events.session_posted`: the register emits it after
+its close record is written, still inside the same transaction (close spec §4 step 7).
+
+`sales.services.reporting` owns the aggregate reads other apps call — `session_totals(session)`
+and `cash_flow_in_session(session)` (close spec §2, dashboard §2) — so no caller joins this app's
+tables or reimplements what a sale, a void or a return is worth.
+
 ## 2. Numbering
 
 `core.sequences.next_number(name)` runs `SELECT … FOR UPDATE` on the `NumberSequence` row inside the caller's transaction — sale numbers are gapless per store *except* for rolled-back transactions, which is acceptable (PRD: gaps allowed, never reused). The counter table lives in `core`, not here, so `customers` can allocate a `PAY-` number without importing `sales`.
