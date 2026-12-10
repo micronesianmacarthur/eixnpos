@@ -1,0 +1,458 @@
+"""The close tables: denominations, the disposable attempt, the immutable record and backups.
+
+`docs/spec/close.md` §1 fixes these columns; the PRD's "Data and audit requirements" fixes what
+must be immutable. The conventions they inherit are docs/spec/README.md §3 (money
+`DECIMAL(12,2)`, quantities are integers) and §7 (audit tables).
+
+Four shapes of ownership, enforced here rather than left to a service to remember:
+
+- `Denomination` is **reference data**: the US set is seeded by a data migration and administered
+  in Django admin in v1 (PRD §Non-goals, §Data). `version` is what `CloseRecord`'s
+  `denomination_set_version` names, so a report rendered years later knows which sheet produced
+  it.
+- `CloseAttempt` is a **draft** and is disposable: one row per session, written on every step,
+  deleted on commit, on discard or after 24 hours of inactivity (spec §3).
+- `CloseRecord` and `CloseRecordLine` are **written once and never again**: a close is the
+  immutability boundary (PRD §5 "never edited, never deleted"), so they refuse `save()` on an
+  existing row, `delete()`, and the queryset writes that would skip both — the admin registers
+  them read-only on top of that.
+- `BackupRun` is operational history: it starts `RUNNING` and is finished in place. "One run at a
+  time" is `running_marker`, a stored generated column carrying `1` only while the row is
+  `RUNNING`, with a unique index over it — MySQL has no partial unique index (README §1,
+  decision K4). Repeated `NULL`s do not collide, so any number of finished runs coexist with at
+  most one running one.
+
+Nothing here imports another app's models: `sales.TradingSession` and the signed-in account are
+string references, and a reference is data, not behaviour (README §2.1 rule 1).
+"""
+
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+from eixnpos.core.audit import AuditBase
+
+
+class DenominationKind(models.TextChoices):
+    """The sheet's two rows kinds, in the order the count sheet draws them (PRD §2)."""
+
+    COIN = "COIN", "Coin"
+    BILL = "BILL", "Bill"
+
+
+class CloseStep(models.IntegerChoices):
+    """The three steps of the register (spec §3): count, remove, preview."""
+
+    COUNT = 1, "Count"
+    REMOVE = 2, "Remove"
+    PREVIEW = 3, "Preview"
+
+
+class Direction(models.TextChoices):
+    """How the drawer sits against expected cash (PRD §4.1, §Definition "Difference")."""
+
+    OVER = "OVER", "Over"
+    SHORT = "SHORT", "Short"
+    BALANCED = "BALANCED", "Balanced"
+
+
+class BackupStatus(models.TextChoices):
+    """A dump's lifecycle; only `RUNNING` may exist once at a time (spec §6, decision K4)."""
+
+    RUNNING = "RUNNING", "Running"
+    SUCCEEDED = "SUCCEEDED", "Succeeded"
+    FAILED = "FAILED", "Failed"
+
+
+class CloseRecordImmutable(RuntimeError):
+    """A written close record is append-only; a write to one is a programming error.
+
+    Raised by the instance and queryset write paths. Not a validation error: nothing an
+    operator types can make a close record editable, so a caller that hits this has a bug, not
+    bad input (PRD §5, §Data and audit requirements).
+    """
+
+
+class CloseRecordQuerySet(models.QuerySet):
+    """A queryset that can read and insert but never rewrite a closed register.
+
+    `save()` guards an existing instance; `update()`, `bulk_update()` and `delete()` would
+    change rows without ever calling it, so they raise here too. Creation is untouched, so
+    `create()` and `bulk_create()` still work.
+    """
+
+    def update(self, **kwargs: Any) -> int:
+        raise CloseRecordImmutable("close records are append-only: QuerySet.update() is refused")
+
+    def bulk_update(self, objs: Any, fields: Any, batch_size: int | None = None) -> int:
+        raise CloseRecordImmutable("close records are append-only: bulk_update() is refused")
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        raise CloseRecordImmutable("close records are append-only: QuerySet.delete() is refused")
+
+
+class ImmutableCloseRecord(models.Model):
+    """A table written once: insert is allowed, update and delete are not (spec §1)."""
+
+    objects = CloseRecordQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Insert a new row; refuse to update a written one. A correction is impossible."""
+        if not self._state.adding:
+            raise CloseRecordImmutable(
+                f"{type(self).__name__} is append-only: save() cannot update a written row"
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args: Any, **kwargs: Any) -> None:
+        """Refuse: there is no delete path for a close record, including the Django admin."""
+        raise CloseRecordImmutable(f"{type(self).__name__} is append-only: delete() is refused")
+
+
+class Denomination(models.Model):
+    """One coin or note in the configured set (spec §1, PRD §Definition "Denomination").
+
+    Reference data, not code: the sheet is built from these rows (PRD §18 "No currency or
+    denomination hardcoding"), so swapping the set changes the screens without a change here.
+    `display_order` carries coins before bills and largest-last within each kind — the seed
+    migration's ordering is the one the sheet draws. `(value, kind)` is unique because the US set
+    legitimately holds a $1 coin next to a $1 bill and nothing else may repeat. `version` is
+    bumped when a row's face changes; a close record snapshots the set's maximum so a report can
+    say which sheet it was counted against.
+    """
+
+    value = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Money, 2dp: the denomination's face value."
+    )
+    label = models.CharField(
+        max_length=32, help_text="How the row reads on the count sheet, e.g. `25¢` or `$20`."
+    )
+    kind = models.CharField(
+        max_length=8, choices=DenominationKind.choices, help_text="`COIN` or `BILL`."
+    )
+    display_order = models.PositiveIntegerField(
+        help_text="Sort key for the sheet; the seeded set puts coins first (PRD §2)."
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Inactive rows stay in history but are not offered on a new count (PRD §7).",
+    )
+    version = models.PositiveIntegerField(
+        default=1,
+        help_text="Bumped when the row's face changes; snapshotted by `CloseRecord` (PRD §5).",
+    )
+
+    class Meta:
+        verbose_name = "denomination"
+        verbose_name_plural = "denominations"
+        ordering = ("display_order", "pk")
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # §1: a $1 coin and a $1 bill are two rows; nothing else may repeat.
+            models.UniqueConstraint(
+                fields=["value", "kind"], name="close_denomination_value_kind_uq"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(value__gt=0), name="close_denomination_value_positive_ck"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.label
+
+
+class CloseAttempt(models.Model):
+    """A saved, resumable close for one session — a draft, not a document (spec §1, §3).
+
+    One row per session: the register keeps the operator's quantities in `payload` so a
+    half-finished count survives a refresh or a different device (PRD §8). `step` only moves
+    forward except for a recount, which returns to step 1 preserving the quantities (PRD §4.3).
+    `keep_float` is null until step 2 writes it. `updated_at` is what the 24-hour staleness read
+    measures, so nothing has to keep a separate clock true.
+    """
+
+    session = models.OneToOneField(
+        "sales.TradingSession",
+        on_delete=models.CASCADE,
+        related_name="close_attempt",
+        help_text="The session being closed; one attempt per session (PRD §8).",
+    )
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The account that started the attempt; a second user is told who (PRD §8).",
+    )
+    step = models.PositiveSmallIntegerField(
+        choices=CloseStep.choices,
+        default=CloseStep.COUNT,
+        help_text="The furthest step reached: 1 count, 2 remove, 3 preview (spec §3).",
+    )
+    keep_float = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Money, 2dp: the float kept for tomorrow; null until step 2 writes it.",
+    )
+    recounts = models.PositiveIntegerField(
+        default=0, help_text="How many times the operator went back to step 1 (PRD §4.3)."
+    )
+    payload = models.JSONField(
+        default=dict,
+        help_text=(
+            '`{denomination_id: qty}` counted, plus `{"removed": {…}}` from step 2 (decision K1).'
+        ),
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True, help_text="When the draft last changed, UTC; 24-hour staleness (PRD §8)."
+    )
+
+    class Meta:
+        verbose_name = "close attempt"
+        verbose_name_plural = "close attempts"
+        ordering = ("-updated_at",)
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # spec §3: the three steps only; a fourth state is a bug, not data.
+            models.CheckConstraint(
+                condition=models.Q(step__gte=1) & models.Q(step__lte=3),
+                name="close_attempt_step_range_ck",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"attempt on {self.session_id} at step {self.step}"
+
+
+class CloseRecord(ImmutableCloseRecord):
+    """The immutable result of one close — the report regenerates from this row alone (PRD §5).
+
+    Every figure is stored, not recomputed: the cash walk's components, the denomination set's
+    version and the difference all belong to the moment of posting, and regenerating the PDF
+    years later must produce the same numbers (decision K3). `direction` is stored with the
+    amount because "SHORT 3.45" reads correctly in the negative and a client that only sees the
+    signed number can render the wrong sentence.
+
+    `opened_by`/`opened_at` snapshot the session's opener so the record can describe the session
+    without reading a sales table; the FK is `PROTECT` because a session named by a close record
+    must never disappear.
+    """
+
+    session = models.OneToOneField(
+        "sales.TradingSession",
+        on_delete=models.PROTECT,
+        related_name="close_record",
+        help_text="The session this close posted; one record per session (PRD §5).",
+    )
+    opened_at = models.DateTimeField(help_text="When the session opened, UTC (snapshot).")
+    opened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The account that opened the session (snapshot).",
+    )
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The account that closed it (PRD §17: the operator and closer are recorded).",
+    )
+    closed_at = models.DateTimeField(help_text="When it closed, UTC; the same instant is posted.")
+    opening_float = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Money, 2dp: the float declared at open."
+    )
+    counted_total = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Money, 2dp: the step-1 count's total (PRD §10)."
+    )
+    kept_float = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Money, 2dp: `counted_total - removed`."
+    )
+    cash_tendered = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: cash tenders in the session, net of voids (close spec §2).",
+    )
+    cash_refunded = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: cash refunded by voids and returns in the session.",
+    )
+    payments_received = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: cash paid against customer accounts in the session.",
+    )
+    expected_cash = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: float + tenders - refunds + payments.",
+    )
+    difference = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        help_text="Money, 2dp: `counted_total - expected_cash`, signed; never adjusted (PRD §10).",
+    )
+    direction = models.CharField(
+        max_length=8,
+        choices=Direction.choices,
+        help_text="`OVER`, `SHORT` or `BALANCED` — the sign restated for the report (PRD §4.1).",
+    )
+    reason = models.CharField(  # noqa: DJ001 - "no reason" is not the empty string
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text="Required when the difference is non-zero (PRD §4.3); null when balanced.",
+    )
+    recounts = models.PositiveIntegerField(
+        help_text="How many times the operator recounted before closing (PRD §5)."
+    )
+    denomination_set_version = models.PositiveIntegerField(
+        help_text="The highest `Denomination.version` the sheet was built from (PRD §5).",
+    )
+
+    class Meta:
+        verbose_name = "close record"
+        verbose_name_plural = "close records"
+        ordering = ("-closed_at", "-pk")
+        indexes: ClassVar[list[models.Index]] = [
+            # The closed-session list reads newest-first; `session` carries Django's own FK index.
+            models.Index(fields=["closed_at", "id"], name="close_record_closed_at_id"),
+        ]
+
+    def __str__(self) -> str:
+        return f"close of {self.session_id}"
+
+
+class CloseRecordLine(ImmutableCloseRecord):
+    """One denomination's line on a close record: counted, removed and kept (PRD §5).
+
+    The label, the value and the kind are **snapshots**: the sheet that produced the close may
+    be renamed, re-valued or deactivated in admin later, and the report must still print what
+    the operator counted (decision K3).
+    """
+
+    record = models.ForeignKey(
+        CloseRecord,
+        on_delete=models.PROTECT,
+        related_name="lines",
+        help_text="The close record this line belongs to.",
+    )
+    kind = models.CharField(
+        max_length=8,
+        choices=DenominationKind.choices,
+        help_text="`COIN` or `BILL`, as the sheet drew it (snapshot).",
+    )
+    label = models.CharField(max_length=32, help_text="The denomination's label (snapshot).")
+    value = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Money, 2dp: the face value (snapshot)."
+    )
+    counted_qty = models.PositiveIntegerField(help_text="Whole notes/coins counted in step 1.")
+    removed_qty = models.PositiveIntegerField(help_text="Whole notes/coins removed in step 2.")
+    kept_qty = models.PositiveIntegerField(help_text="`counted_qty - removed_qty`.")
+
+    class Meta:
+        verbose_name = "close record line"
+        verbose_name_plural = "close record lines"
+        ordering = ("pk",)
+
+    def __str__(self) -> str:
+        return f"{self.counted_qty} x {self.label}"
+
+
+class BackupRun(models.Model):
+    """One database dump and its outcome — operational history, never on the close record.
+
+    ADR 0009 makes the backup a `BackupRun` row so the dashboard can answer "did last night's
+    backup work" without a log reader. It is not immutable: it starts `RUNNING` and is finished
+    in place. `running_marker` is the database's "one run at a time" (decision K4), the same
+    generated-column trick as the session's `open_guard`.
+    """
+
+    started_at = models.DateTimeField(default=timezone.now, help_text="When the dump started, UTC.")
+    finished_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it ended, UTC; null while `RUNNING`."
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=BackupStatus.choices,
+        default=BackupStatus.RUNNING,
+        help_text="`RUNNING` until the command exits, then `SUCCEEDED` or `FAILED` (spec §6).",
+    )
+    size_bytes = models.BigIntegerField(
+        null=True, blank=True, help_text="The written file's size; null until it finishes."
+    )
+    filename = models.CharField(
+        max_length=255, help_text="The dump's file name in the configured export directory."
+    )
+    triggered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The account that asked for it; null for a system-triggered run.",
+    )
+    trigger_source = models.CharField(
+        max_length=32,
+        help_text="What asked for the dump: the API's `source` string, e.g. `manual` or `close`.",
+    )
+    error = models.TextField(  # noqa: DJ001 - "no error" is not the empty string
+        null=True, blank=True, help_text="Why it failed, as text; null on success."
+    )
+    running_marker = models.GeneratedField(
+        expression=models.Case(
+            models.When(status=BackupStatus.RUNNING, then=models.Value(1)),
+            default=models.Value(None, output_field=models.IntegerField(null=True)),
+            output_field=models.IntegerField(null=True),
+        ),
+        output_field=models.IntegerField(null=True),
+        db_persist=True,
+        help_text=(
+            "1 while `RUNNING`, NULL otherwise — the unique index behind one run at a time "
+            "(decision K4)."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "backup run"
+        verbose_name_plural = "backup runs"
+        ordering = ("-started_at", "-pk")
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # spec §6, decision K4: at most one `RUNNING` row, enforced by the database.
+            models.UniqueConstraint(
+                fields=["running_marker"], name="close_backuprun_running_marker_uq"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.filename} ({self.status})"
+
+
+class CloseAuditEntry(AuditBase):
+    """One immutable line of a session's *close* history (README §7, close spec §1).
+
+    The row §1 did not list, added by the card that built the tables: the PRD's "Data and audit
+    requirements" make close started, committed and discarded audited, so the register needs its
+    own append-only history table, exactly like every other audited record in the project. It is
+    separate from `sales.TradingSessionAuditEntry` because that table is Sales' trail of opening
+    and posting; this one is the register's trail of attempts and closes. `subject` is `PROTECT`
+    so a session with close history cannot be hard-deleted.
+    """
+
+    subject = models.ForeignKey(
+        "sales.TradingSession",
+        on_delete=models.PROTECT,
+        related_name="close_audit_entries",
+        help_text="The trading session this entry is about.",
+    )
+
+    class Meta:
+        verbose_name = "close audit entry"
+        verbose_name_plural = "close audit entries"
+        ordering = ("-at", "-pk")
