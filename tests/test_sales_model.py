@@ -574,10 +574,12 @@ def test_the_reversal_tables_are_exactly_the_spec_tables():
         "unit_cost",
         "restock",
     }
-    assert field_names(RefundLine) == {"id", "reversal", "method", "amount"}
+    assert field_names(RefundLine) == {"id", "reversal", "method", "amount", "note"}
     assert column_types("sales_reversal")["refund_total"] == "decimal(12,2)"
     assert column_types("sales_reversalline")["qty"] == "decimal(10,3)"
     assert column_types("sales_refundline")["amount"] == "decimal(12,2)"
+    # §4/§5: the forced-cash explanation a refund line carries, and it is optional (PRD §10.4).
+    assert column_types("sales_refundline")["note"] == "varchar(500)"
 
 
 def test_a_void_carries_no_number_and_a_return_does():

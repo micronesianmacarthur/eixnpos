@@ -70,6 +70,21 @@ class TenderMethod(models.TextChoices):
     ON_ACCOUNT = "ON_ACCOUNT", "On account"
 
 
+class ReturnState(models.TextChoices):
+    """What a sale shows once its reversals are counted — **computed, never stored** (§5, D3).
+
+    `Sale.state` holds `COMPLETED`/`VOIDED` and nothing else; "returned" is a reading of the
+    reversal documents, so the posted sale is never written to by a return (PRD §10.5, §17).
+    The four values are the ones `sales-manager` §4.2 filters and §5.1 renders by name, which is
+    why they are spelled here rather than in that app: one vocabulary, one owner.
+    """
+
+    COMPLETED = "COMPLETED", "Completed"
+    PARTIALLY_RETURNED = "PARTIALLY RETURNED", "Partially returned"
+    RETURNED = "RETURNED", "Returned"
+    VOIDED = "VOIDED", "Voided"
+
+
 class ApprovalAction(models.TextChoices):
     """The three supervisor-authorized actions a sale may record (users.md PRD §4.1)."""
 
@@ -543,7 +558,10 @@ class Reversal(ImmutableSalesRecord):
         null=True,
         blank=True,
         related_name="+",
-        help_text="The manager/admin who approved a return; null when the actor could do it alone.",
+        help_text=(
+            "The manager/admin who approved the reversal — the acting user for a return, which "
+            "only manager/admin may perform (PRD §10.2); null for a void, which any role may do."
+        ),
     )
     refund_total = models.DecimalField(
         max_digits=12,
@@ -629,6 +647,15 @@ class RefundLine(ImmutableSalesRecord):
     )
     amount = models.DecimalField(
         max_digits=12, decimal_places=2, help_text="Money, 2dp: the amount refunded."
+    )
+    note = models.CharField(  # noqa: DJ001 - "no note" is not the empty string
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text=(
+            "Why this line is refunded the way it is — the explanation shown when an on-account "
+            "portion exceeds the outstanding balance and is paid out in cash (PRD §10.4)."
+        ),
     )
 
     class Meta:

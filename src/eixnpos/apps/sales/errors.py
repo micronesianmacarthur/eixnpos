@@ -1,4 +1,4 @@
-"""The Sales domain's stable refusals (spec §3, §6; PRD §1.2, §7, §12).
+"""The Sales domain's stable refusals (spec §3-§6; PRD §1.2, §7, §9, §10, §12).
 
 Every error raised here travels through `eixnpos.core.errors.exception_handler`, so an endpoint
 answers the one API envelope (docs/spec/README.md §6)::
@@ -7,7 +7,9 @@ answers the one API envelope (docs/spec/README.md §6)::
 
 Two sentences are the PRD's own and are written once here so every caller reads the same text:
 the already-open refusal (PRD §1.2) and the session-posted-during-tender refusal (PRD §7). The
-rest are completion's refusals — the ones a sale cannot be written through (spec §3).
+rest are completion's refusals — the ones a sale cannot be written through (spec §3) — and the
+reversals' (spec §4-§5): a sale that may not be voided or returned, a quantity that is more than
+what is left, a refund total that is not the returned value.
 
 Codes are API surface: snake_case, stable, never reused for a different rule.
 """
@@ -31,6 +33,11 @@ ON_ACCOUNT_NEEDS_CUSTOMER = "on_account_needs_customer"
 CREDIT_NOT_ENABLED = "credit_not_enabled"
 CUSTOMER_ARCHIVED = "customer_archived"
 APPROVAL_REQUIRED = "approval_required"
+USE_RETURN = "use_return"
+USE_VOID = "use_void"
+ALREADY_VOIDED = "already_voided"
+OVER_RETURN = "over_return"
+REFUND_MISMATCH = "refund_mismatch"
 
 #: How each override reads in a refusal (users PRD §4.1 names the three).
 APPROVAL_LABELS = {
@@ -155,6 +162,97 @@ def approval_required(action: str) -> BusinessRule:
         f"{label.capitalize()} needs a manager's approval.",
         fields={"action": action},
         status_code=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def use_return(sale: Any) -> BusinessRule:
+    """409: this sale is in a posted session, so it is returned, never voided (§4; PRD §9.2).
+
+    The sentence is `sales-manager` §5.5's hand-off wording, so the refusal the till receives
+    and the one the list shows name the same action (decision S5 of that spec: one eligibility
+    rule, two screens).
+    """
+    reference = f"{sale.number:06d}"
+    return BusinessRule(
+        USE_RETURN,
+        "This sale's session was posted — use Return instead.",
+        fields={"sale": reference},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def use_void(sale: Any) -> BusinessRule:
+    """409: this sale is still in the open session, so it is voided, never returned (§5; PRD §10.2).
+
+    A return reverses takings that have already been counted; a sale the register has not posted
+    is undone in place instead, which is cheaper and leaves no second document.
+    """
+    reference = f"{sale.number:06d}"
+    return BusinessRule(
+        USE_VOID,
+        "This sale's session is still open — void it instead.",
+        fields={"sale": reference},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def already_voided(sale: Any) -> BusinessRule:
+    """409: void is final, and a voided sale has no money left to give back (PRD §9.2, §12).
+
+    The same refusal answers a second void and a return against a voided sale: both would pay
+    out a value that the void has already reversed.
+    """
+    reference = f"{sale.number:06d}"
+    return BusinessRule(
+        ALREADY_VOIDED,
+        f"Sale {reference} is already voided.",
+        fields={"sale": reference},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def no_open_session_for_return() -> BusinessRule:
+    """409: a return posts into the current session, so one must be open (PRD §10.2, §13).
+
+    The PRD gives this flow its own sentence — a return is not a sale, and "Open one to start
+    selling" would send the operator to the wrong place.
+    """
+    return BusinessRule(
+        NO_OPEN_SESSION,
+        "Open a trading session to record a return.",
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def over_return(label: str, line_id: int, remaining: Decimal, requested: Decimal) -> BusinessRule:
+    """409: more of a line came back than was sold less what already came back (§5 step 2).
+
+    409 and not 422 because the same request can be corrected against the new figure the message
+    carries — the concurrency case is exactly this refusal (PRD §10.5, §14).
+    """
+    return BusinessRule(
+        OVER_RETURN,
+        f"{label} has {remaining:.3f} left to return; {requested:.3f} was requested.",
+        fields={
+            "line_id": line_id,
+            "remaining": str(remaining),
+            "requested": str(requested),
+        },
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def refund_mismatch(refunds: Decimal, returned_value: Decimal) -> BusinessRule:
+    """422: the refunds must pay back exactly the returned lines' value (PRD §10.4).
+
+    There is no change due and no over-refund on a return, so the only successful total is the
+    returned value itself; both figures are in ``fields`` because the panel shows the difference.
+    """
+    return BusinessRule(
+        REFUND_MISMATCH,
+        f"Refunds add up to {_money(refunds)}, but the returned lines are worth "
+        f"{_money(returned_value)}.",
+        fields={"refunds": str(_money(refunds)), "returned_value": str(_money(returned_value))},
     )
 
 

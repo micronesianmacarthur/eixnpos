@@ -11,9 +11,9 @@
 | `Sale` | `number` int unique, `session` FK, `customer` FK null, `cashier`, `state` (`COMPLETED`/`VOIDED`), `subtotal`, `discount_total`, `tax_total`, `total`, `completed_at`, `idempotency_key` |
 | `SaleLine` | `sale`, `product`, `sku_snapshot`, `name_snapshot`, `qty` DECIMAL(10,3), `unit_price`, `discount_pct`, `discount_amount`, `line_total`, `tax_category_id`, **`tax_rate_applied` DECIMAL(5,2)**, `unit_cost` |
 | `TenderLine` | `sale`, `method`, `amount`, `at`, `cashier`, `change_due` (cash only) |
-| `Reversal` | `kind` (`VOID`/`RETURN`), `number` (`RET-` for returns, null for voids), `original_sale`, `session`, `reason`, `actor`, `approver` null, `refund_total`, `at` |
+| `Reversal` | `kind` (`VOID`/`RETURN`), `number` (`RET-` for returns, null for voids), `original_sale`, `session`, `reason`, `actor`, `approver` (the acting manager on a return), `refund_total`, `at` |
 | `ReversalLine` | `reversal`, `sale_line`, `qty`, `unit_cost`, `restock` bool |
-| `RefundLine` | `reversal`, `method`, `amount` |
+| `RefundLine` | `reversal`, `method`, `amount`, `note` (the explanation a forced-cash refund carries) |
 | `Approval` | `sale`, `action`, `actor`, `approver`, `reason`, `old_value`, `new_value`, `at` |
 | `SaleAuditEntry` | extends `AuditBase` |
 | `TradingSessionAuditEntry` | extends `AuditBase` — opening (§1.2 of the PRD) and posting (§1.3) are audited |
@@ -74,29 +74,50 @@ Idempotency: `sales.complete` scope; a replay returns the same sale, a different
 
 ## 4. Void
 
-`void_sale(actor, sale, reason)` — sale's session must be `OPEN` (else `409 use_return`), actor may be any role:
+`void_sale(actor, sale, reason, idempotency_key=None)` — sale's session must be `OPEN` (else `409 use_return`), actor may be any role:
 
-1. lock the sale and its session;
-2. `Reversal(kind=VOID, original_sale=sale, session=sale.session, reason, actor)`;
-3. per line `inventory.services.restore_stock(product, qty, unit_cost=line.unit_cost, source=('VOID', reversal.id))`;
+1. lock the sale and its session; an already `VOIDED` sale is `409 already_voided` — checked first,
+   because void is final and a sale voided and then posted still answers *that*, not *use Return*;
+2. `Reversal(kind=VOID, original_sale=sale, session=sale.session, reason, actor, number=None)`;
+3. per line `inventory.services.restore_stock(product, qty, unit_cost=line.unit_cost, source=('SALE_VOID', reversal.id), actor)` — only for a **stocked** line: a non-stock line has no layer and is written to the reversal without moving stock;
 4. reverse tenders: cash/card/cheque recorded as `RefundLine`; on-account → `customers.services.release_credit()`;
-5. `sale.state = VOIDED`; audit.
+5. `sale.state = VOIDED`; audit (`state: COMPLETED → VOIDED`, reason).
 
 Void is final: a second call returns `409 already_voided`.
 
+**The money a tender reverses.** A refund line carries `amount − change_due`, not the amount tendered: the change was handed back at the counter, so only what stayed in the till can be given back, and `refund_total` is that sum — the sale's `total`, since completion makes the tenders settle it exactly.
+
+**Inventory's own source names.** The restore's source is `Source.SALE_VOID` and a return's is `Source.RETURN`, not a sales-local `VOID` string: `stock_movement.source_type` is `inventory.models.Source`'s vocabulary and a third spelling in that column would make the ledger unqueryable by the app that owns it.
+
+**An on-account portion the balance cannot absorb.** `release_credit()` credits up to what the customer owes and returns `(credited, remainder)`. The credited part is an `ON_ACCOUNT` refund line and the remainder a `CASH` one whose `note` is PRD §10.4's own explanation, *"Customer has no outstanding balance — this portion is refunded in cash."* — the PRD requires that sentence where the operator and the receipt can read it, and the refund line is the only row that is about that money. The balance never goes negative (customers PRD §2.4) and the document still totals the full reversed value, so a mixed credit-and-cash refund adds up.
+
 ## 5. Return
 
-`return_sale(actor, sale, lines, refunds, reason)` — manager/admin, sale's session must be `POSTED`, the current session must be `OPEN`:
+`return_sale(actor, sale, lines, refunds, reason, idempotency_key=None)` — manager/admin, sale's session must be `POSTED`, the current session must be `OPEN`:
 
 1. lock the sale, the current session, and the sale's existing `ReversalLine`s;
 2. per line: `0 ≤ qty ≤ sold_qty − already_returned_qty` (`409 over_return` otherwise);
-3. restock lines → `restore_stock(..., unit_cost=line.unit_cost)`; unticked → no movement;
-4. build the **suggested** refund split pro-rata over the original tenders, then apply the caller's overrides;
-5. on-account refunds call `customers.services.release_credit()`; the returned remainder becomes a cash `RefundLine` with note `no outstanding balance`;
+3. restock lines → `restore_stock(..., unit_cost=line.unit_cost, source=('RETURN', reversal.id))`; unticked → no movement (but still refunded);
+4. build the **suggested** refund split pro-rata over the original tenders, then apply the caller's overrides (an omitted `refunds` means "the suggested split"; an **empty list** means no refund at all and is a mismatch unless the returned value is zero);
+5. on-account refunds call `customers.services.release_credit()`; the returned remainder becomes a cash `RefundLine` with the PRD §10.4 note;
 6. total refund must equal the returned value (`422 refund_mismatch`);
-7. insert `Reversal(kind=RETURN)`, `ReversalLine`s, `RefundLine`s, `RET-` number, audit.
+7. insert `Reversal(kind=RETURN)` with `next_number('return')`, `ReversalLine`s, `RefundLine`s, `approver = actor` (PRD §10.2: the acting manager is the approver), audit;
+8. the original sale is never written to.
 
-The original sale is never written to; "returned" state is computed (`sales.services.return_state(sale)`).
+`return_preview(actor, sale)` — manager/admin, read-only, no locks: the same eligibility (`409 use_void` when the sale is still in the open session, `409 no_open_session` in the PRD's return wording), one row per sale line with `qty_sold` / `qty_returned` / `qty_remaining` / `remaining_value`, and the **suggested** split for the whole remaining value.
+
+`return_state(sale)` — `VOIDED` overrides, else `RETURNED` when no line has quantity left, `PARTIALLY RETURNED` when some has come back, `COMPLETED` when none has (`sales-manager` D3). Computed from the reversal documents; the sale row is untouched.
+
+**What a returned quantity is worth.** A line is returned in pieces, so the money must telescope::
+
+```
+value(q)        = round_half_up(line_total x q / sold)
+document value  = value(already + qty) - value(already)
+```
+
+Both roundings are half-up at 2dp. A 10.00 line sold as three pieces therefore refunds 3.33, 3.34 and 3.33 — the line totals exactly 10.00 across its documents, where pro-rating each instalment from zero would lose a cent each time and leave a fully returned sale a few cents short of its own total. A line returned once is simply its pro-rata share.
+
+**The split's rounding.** `share_i = round_half_up(value × tender_i / tenders)` per tender, half-up to the cent, and the residual — `value − Σ share_i`, which can be a cent or two with several tenders — is added to the **largest** share (the first tender wins a tie). The split therefore always sums to the figure it splits, which is what makes `refund_total` equal the returned value to the cent instead of depending on how the shares happened to round. Only tenders that took money share in it: a tender net of its change can be zero, and a zero share writes no refund line.
 
 ## 6. API
 
@@ -146,3 +167,8 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | S5 | `SaleLine.unit_cost` is the **weighted average of the layers consumed**, half-up 2dp | the column holds one cost per line and a void or return restores at it; recording a single layer's cost would restore the wrong money on a line that took two, and the layers it took may be consumed downstream before the reversal lands |
 | S6 | A cashier's On Account tender **is** the "credit override" of users PRD §4.1 | extending credit is a manager capability (glossary "Manager") and the modal is not used where the role already permits the action — and the customer's limit stays the hard ceiling (customers PRD §2.4), so the approval authorises taking credit, never raising it |
 | S7 | A store with recorded sessions and none `OPEN` answers `session_posted`, not `no_open_session` | the batch was closed under the cart; a store that never opened a session has nothing to sell into (PRD §1.5, §7) |
+| S8 | A reversal restores stock under `Source.SALE_VOID` / `Source.RETURN`, and `RefundLine.note` carries the forced-cash explanation | the movement column is inventory's vocabulary — a sales-local `VOID` string would sit in the ledger as a fourth spelling nothing filters; and the explanation PRD §10.4 requires belongs on the one row that is about that money, not folded into the operator's reason |
+| S9 | A returned quantity is worth the **difference** of the line's pro-rata values before and after it, half-up 2dp | instalments then telescope to the line's `line_total`; pro-rating each document from zero loses up to a cent per instalment, and a fully returned sale must refund exactly what it took |
+| S10 | The pro-rata split rounds each share half-up and gives the residual to the largest share | `refund_total` must equal the returned value to the cent, and a split that rounds per line does not sum to what it splits; the largest share is where a cent is least visible and the rule is deterministic (first tender wins a tie) |
+| S11 | A refund line carries the tender net of its `change_due` | the change was handed back at the counter; refunding the tended amount would pay the customer twice, and `refund_total` is then the sale's `total` by construction |
+| S12 | `already_voided` is checked before `use_return`, and a return refuses a `VOIDED` sale with the same code | void is final (PRD §9.2) and the money is already back; "use Return instead" would offer an action that cannot pay out (§10.2) |
