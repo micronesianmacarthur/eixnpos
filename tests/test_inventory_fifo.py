@@ -142,6 +142,57 @@ def test_insufficient_stock_counts_every_layer_before_refusing():
     assert Product.objects.get(pk=product.pk).on_hand_qty == Decimal("4.000")
 
 
+def test_assert_stockable_checks_the_batch_without_writing_anything():
+    """§3 step 3 as Sales calls it: a covered batch passes, and the ledger is untouched."""
+    product = make_product(on_hand="5")
+    layer = make_layer(product, "5", "1.25")
+
+    services.assert_stockable([(product.pk, "2"), (product.pk, "3")])
+
+    layer.refresh_from_db()
+    assert layer.qty_remaining == Decimal("5.000")
+    assert StockMovement.objects.filter(product=product).count() == 0
+    assert Product.objects.get(pk=product.pk).on_hand_qty == Decimal("5.000")
+
+
+def test_assert_stockable_refuses_a_shortfall_naming_the_product_and_the_gap():
+    """The refusal is the one a refused consumption gives: product, shortfall and figures."""
+    product = make_product(on_hand="3")
+    make_layer(product, "3", "1.25")
+
+    with pytest.raises(errors.BusinessRule) as info:
+        services.assert_stockable([(product.pk, "5")])
+
+    error = info.value
+    assert error.code == errors.INSUFFICIENT_STOCK
+    assert error.fields["product_id"] == product.pk
+    assert error.fields["shortfall"] == "2.000"
+    assert product.sku in error.message
+
+
+def test_assert_stockable_is_one_claim_per_product_across_the_batch():
+    """Two lines of one product are one claim: 2 + 2 against 3 is short, though each line is not."""
+    product = make_product(on_hand="3")
+    make_layer(product, "3", "1.00")
+
+    with pytest.raises(errors.BusinessRule) as info:
+        services.assert_stockable([(product.pk, "2"), (product.pk, "2")])
+
+    assert info.value.fields["qty"] == "4.000"
+    assert info.value.fields["shortfall"] == "1.000"
+
+
+def test_assert_stockable_refuses_an_unknown_product_as_the_models_own_missing_lookup():
+    """A product that is gone is a 404, not a stock refusal (README §6)."""
+    with pytest.raises(Product.DoesNotExist):
+        services.assert_stockable([(999_999, "1")])
+
+
+def test_assert_stockable_accepts_an_empty_batch():
+    """A cart of nothing is Sales' refusal to make, not this check's (§3 step 2)."""
+    services.assert_stockable([])
+
+
 def test_a_quantity_that_is_not_positive_is_a_field_error_not_a_stock_refusal():
     """§3: only a positive quantity consumes; zero or negative is bad input (400)."""
     actor = make_actor()

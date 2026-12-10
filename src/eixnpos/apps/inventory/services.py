@@ -1200,6 +1200,45 @@ class ConsumedLayer(NamedTuple):
     unit_cost: Decimal
 
 
+def assert_stockable(lines: Iterable[tuple[int | Product, Any]]) -> None:
+    """Refuse a batch of take-from-stock requirements before the caller writes anything (§3).
+
+    Sales calls this once per cart, before its first write, so an oversell on the third line
+    leaves no sale, no number and no tender behind (sales spec §8 "Atomicity"). The
+    requirements are **aggregated per product** first: two cart lines of the same product are
+    one claim on the layers, and a per-line check would pass a cart that oversells the product
+    across its own lines.
+
+    The figure compared is the one `consume_fifo` refuses on — the sum of the layers that still
+    hold stock, not the denormalised `on_hand_qty` — so the pre-check and the writer cannot
+    disagree about what is available. It is a snapshot: `consume_fifo` re-locks the product and
+    its layers and stays the arbiter when another till sells the same unit in between. Nothing
+    is written here, and nothing is locked beyond the read.
+
+    A missing product is the model's own `Product.DoesNotExist` (README §6: the caller's 404),
+    and a shortfall raises the same `insufficient_stock` a refused consumption would, naming the
+    product and the shortfall.
+    """
+    wanted: dict[int, Decimal] = {}
+    for product, qty in lines:
+        pk = _pk(product)
+        wanted[pk] = wanted.get(pk, Decimal("0")) + validation.clean_positive_quantity(qty)
+
+    if not wanted:
+        return
+
+    products = Product.objects.in_bulk(sorted(wanted))
+    for pk in sorted(wanted):
+        product = products.get(pk)
+        if product is None:
+            raise Product.DoesNotExist(f"product {pk} does not exist: nothing can be sold from it")
+        available = FifoLayer.objects.filter(product_id=pk, qty_remaining__gt=0).aggregate(
+            total=Sum("qty_remaining")
+        )["total"] or Decimal("0")
+        if available < wanted[pk]:
+            raise errors.insufficient_stock(product, wanted[pk], available)
+
+
 def consume_fifo(
     product_id: int | Product,
     qty: Any,
