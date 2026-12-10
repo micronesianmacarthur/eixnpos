@@ -35,6 +35,8 @@ INSTALLED_APPS = [
     "eixnpos.apps.inventory",
     # Fifth: sales, inventory settlement and close all point at a customer (§9).
     "eixnpos.apps.customers",
+    # Sixth: the sale points at a customer and its lines at inventory products (§1).
+    "eixnpos.apps.sales",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
