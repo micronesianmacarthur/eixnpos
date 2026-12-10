@@ -15,10 +15,12 @@
 | `ReversalLine` | `reversal`, `sale_line`, `qty`, `unit_cost`, `restock` bool |
 | `RefundLine` | `reversal`, `method`, `amount` |
 | `Approval` | `sale`, `action`, `actor`, `approver`, `reason`, `old_value`, `new_value`, `at` |
-| `NumberSequence` | `name` (`sale`,`return`,`payment`,`session`), `next_value` |
 | `SaleAuditEntry` | extends `AuditBase` |
+| `TradingSessionAuditEntry` | extends `AuditBase` — opening (§1.2 of the PRD) and posting (§1.3) are audited |
 
-`Sale.state` has no `DRAFT`: a row exists only after completion (ADR 0006). Immutability is enforced in `Sale.save()`/`delete()` overrides that raise when `session.state == POSTED`, plus a DB trigger-free guard in services; admin registration is read-only.
+`NumberSequence` is **not** a sales model: the counter lives in `core` (§2), so `customers` allocates a `PAY-` number without importing this app. The sales models are the eight transactional tables above plus the two audit trails.
+
+`Sale.state` has no `DRAFT`: a row exists only after completion (ADR 0006). Immutability is enforced in `Sale.save()`/`delete()` overrides that raise when `session.state == POSTED`, plus a DB trigger-free guard in services; admin registration is read-only. A session's `open_guard` is `IF(state = 'OPEN', 1, NULL)` under a unique index (MySQL has no partial index), so at most one session is `OPEN` at the database.
 
 ## 2. Numbering
 

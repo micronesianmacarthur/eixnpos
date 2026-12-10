@@ -33,7 +33,7 @@ Rules that follow from `base.md`: an app never imports another app's **models**;
 | inventory | `Product`, `Category`, `FifoLayer`, `StockMovement`, `ReceivingRecord`, `ReceivingLine`, `RepackMapping`, `OwnerContribution`, `SettlementApplication`, `StockAdjustment`, `StockAdjustmentLine`, `InventoryAuditEntry` |
 | suppliers | `Supplier` |
 | customers | `Customer`, `CustomerPayment`, `CustomerAccountActivity`, `CustomerAuditEntry` |
-| sales | `TradingSession`, `Sale`, `SaleLine`, `TenderLine`, `Reversal`, `ReversalLine`, `RefundLine`, `Approval`, `SaleAuditEntry` |
+| sales | `TradingSession`, `Sale`, `SaleLine`, `TenderLine`, `Reversal`, `ReversalLine`, `RefundLine`, `Approval`, `SaleAuditEntry`, `TradingSessionAuditEntry` |
 | close | `Denomination`, `CloseAttempt`, `CloseRecord`, `CloseRecordLine`, `BackupRun` |
 | dashboard | — |
 | core (shared kernel) | `NumberSequence`, audit base (abstract), event signals — not a feature app |
