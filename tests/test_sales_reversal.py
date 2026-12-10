@@ -17,6 +17,9 @@ they insist on:
   all while still being refunded (PRD §10.5);
 - an on-account reversal never takes the customer's balance below zero: the excess is paid in
   cash and says so (customers PRD §2.4, sales PRD §10.4).
+
+The screens half of the spec belongs to the SPA build — there is no `web/` tree yet — so this
+file owns the §8 invariants on the services and API only.
 """
 
 import threading

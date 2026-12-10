@@ -22,6 +22,9 @@ What else this file owns, and why it lives at the wire rather than in the servic
   register's act (PRD §1.3, ADR 0007), so its absence is asserted rather than assumed.
 * **Precision at the boundary.** Money is a 2dp string, quantities a 3dp string, timestamps
   ISO-8601 in the shop's offset (README §3, §4).
+
+The screens half of the spec (the `/sale` and `/receipt` screens) belongs to the SPA build —
+there is no `web/` tree yet — so this file owns the §8 invariants on the wire only.
 """
 
 from __future__ import annotations

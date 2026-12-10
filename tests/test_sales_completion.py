@@ -14,6 +14,9 @@ Three things the tests insist on, because they are the ones a till gets wrong:
   branch), and the rate that produced it is snapshotted on the line (§8 "Tax snapshot");
 - an override is either performed by a role that may perform it, or authorised by a different
   account's username and PIN — and the `Approval` row says who (users PRD §4).
+
+The screens half of the spec (the `/sale` and `/receipt` screens) belongs to the SPA build —
+there is no `web/` tree yet — so this file owns the §8 invariants on the API and services only.
 """
 
 import threading
@@ -299,6 +302,54 @@ def test_completion_writes_one_audit_row_for_the_sale():
     assert [(entry.action, entry.actor_id, entry.field) for entry in entries] == [
         ("completed", actor.pk, None)
     ]
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_a_crash_right_after_the_commit_loses_nothing():
+    """§8 Immediate persistence: the commit happens before the call returns.
+
+    A process that dies in the instant after the call leaves only what the commit put on disk,
+    so every row is read back through a brand-new connection — the sale, its line, its tender,
+    the movement and the on-hand it explained all survive.
+    """
+    actor, _ = open_session()
+    product = make_product(price="10.00", cost="4.00")
+    stock(product, "5", "4.00")
+
+    dto = services.complete_sale(actor, [line(product, "2.000")], [cash("20.00")])
+
+    from contextlib import closing
+
+    import MySQLdb
+    from django.db import connections
+
+    settings = connections["default"].settings_dict
+    with (
+        closing(
+            MySQLdb.connect(
+                host=settings["HOST"],
+                port=int(settings["PORT"] or 3306),
+                user=settings["USER"],
+                passwd=settings["PASSWORD"] or "",
+                db=settings["NAME"],
+            )
+        ) as crash,
+        crash.cursor() as cursor,
+    ):
+        cursor.execute("SELECT state FROM sales_sale WHERE id = %s", (dto.id,))
+        assert cursor.fetchone()[0] == SaleState.COMPLETED
+        cursor.execute("SELECT COUNT(*) FROM sales_saleline WHERE sale_id = %s", (dto.id,))
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT COUNT(*) FROM sales_tenderline WHERE sale_id = %s", (dto.id,))
+        assert cursor.fetchone()[0] == 1
+        cursor.execute(
+            "SELECT COUNT(*) FROM inventory_stockmovement"
+            " WHERE source_type = %s AND source_id = %s",
+            (Source.SALE.value if hasattr(Source.SALE, "value") else str(Source.SALE), dto.id),
+        )
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT on_hand_qty FROM inventory_product WHERE id = %s", (product.pk,))
+        assert cursor.fetchone()[0] == Decimal("3.000")
 
 
 # ---------------------------------------------------------------------------------- the money
@@ -913,6 +964,34 @@ def test_the_sale_number_comes_from_the_sale_sequence_and_is_zero_padded():
     assert dto.reference == "000042"
     assert Sale.objects.get(pk=dto.id).number == 42
     assert sale_sequence() == 42
+
+
+def test_a_number_once_issued_is_never_issued_again():
+    """§8 Numbering: gaps never reuse — a committed sale's number stays burnt.
+
+    A refused completion in between burns nothing (the counter stands still), so the next sale
+    continues straight past the issued number; it can never come back round to it.
+    """
+    actor, _ = open_session()
+    product = make_product(price="1.00")
+    short = make_product(price="2.00")
+    stock(product, "5")
+    stock(short, "1")
+
+    first = services.complete_sale(actor, [line(product)], [cash("1.00")])
+    before = sale_sequence()
+
+    refused = broken(
+        services.complete_sale,
+        actor,
+        [line(product), line(short, "2.000")],
+        [cash("5.00")],
+    )
+    assert refused.code == "insufficient_stock"
+    assert sale_sequence() == before
+
+    second = services.complete_sale(actor, [line(product)], [cash("1.00")])
+    assert second.number == first.number + 1
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)

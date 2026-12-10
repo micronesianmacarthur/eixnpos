@@ -18,6 +18,9 @@ What this file owns, and why it lives at the wire rather than in the services su
   own ``409 use_return`` sentence, and a cashier is refused Return twice over — by the route (403)
   and by the payload that omits the action (§6, §9 rows 10-12).
 
+The screens half of the spec (the `/sales-manager` screen) belongs to the SPA build — there is no
+`web/` tree yet — so this file owns the §9 invariants on the wire only.
+
 Fixtures are built from the models rather than through completion: the ledger reads written rows,
 and a test that must place a sale at 23:40 or tie three timestamps cannot wait for a clock.
 """
