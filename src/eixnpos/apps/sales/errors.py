@@ -52,6 +52,20 @@ def session_reference(session: Any) -> str:
     return f"S-{session.number:06d}"
 
 
+def sale_reference(number: int) -> str:
+    """Render a sale's public number: zero-padded to six digits, past six unchanged (§2).
+
+    Here rather than in `services` because the ledger, the receipt and the refusal messages all
+    spell it, and one of them must not import another to get the format.
+    """
+    return f"{int(number):06d}"
+
+
+def return_reference(number: int) -> str:
+    """Render a return's public number: `RET-` and six digits, past six unchanged (§2)."""
+    return f"RET-{int(number):06d}"
+
+
 def already_open(session: Any) -> BusinessRule:
     """409: a session is already open, so the store cannot start a second batch (PRD §1.2).
 

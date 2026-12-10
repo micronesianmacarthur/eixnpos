@@ -32,4 +32,36 @@ urlpatterns = [
         name="sales-return-preview",
     ),
     path("sales/<int:number>/return", views.SaleReturnView.as_view(), name="sales-return"),
+    # Sales Manager: the read-only ledger of sales and returns (§4-§5). GET only — there is no
+    # write route on this surface, and the absence is asserted by the tests rather than assumed.
+    path(
+        "sales-manager/rows",
+        views.SalesManagerRowsView.as_view(),
+        name="sales-manager-rows",
+    ),
+    path(
+        "sales-manager/sales/<int:number>",
+        views.SalesManagerSaleView.as_view(),
+        name="sales-manager-sale",
+    ),
+    path(
+        "sales-manager/sales/<int:number>/receipt",
+        views.SalesManagerReceiptView.as_view(),
+        name="sales-manager-receipt",
+    ),
+    path(
+        "sales-manager/sales/<int:number>/handoff",
+        views.SalesManagerHandoffView.as_view(),
+        name="sales-manager-handoff",
+    ),
+    path(
+        "sales-manager/returns/<int:number>",
+        views.SalesManagerReturnView.as_view(),
+        name="sales-manager-return",
+    ),
+    path(
+        "sales-manager/customers/<int:customer_id>/purchases",
+        views.SalesManagerPurchasesView.as_view(),
+        name="sales-manager-purchases",
+    ),
 ]
