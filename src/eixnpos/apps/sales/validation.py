@@ -37,6 +37,12 @@ LINE_KEYS = frozenset(
 #: The keys one tender may carry (PRD §6.1, §6.2).
 TENDER_KEYS = frozenset({"method", "amount", "change_due"})
 
+#: The keys one return line may carry (PRD §10.3: which line, how much, and back to stock?).
+RETURN_LINE_KEYS = frozenset({"line", "line_id", "qty", "restock"})
+
+#: The keys one refund line may carry (PRD §10.4: pro-rata by method, re-allocatable).
+REFUND_KEYS = frozenset({"method", "amount"})
+
 #: The keys one approval may carry (users PRD §4.4: action, approver, reason, old and new value).
 APPROVAL_KEYS = frozenset({"action", "approver", "pin", "reason", "old_value", "new_value"})
 
@@ -71,6 +77,21 @@ class ApprovalInput(NamedTuple):
     reason: str
     old_value: str | None
     new_value: str | None
+
+
+class ReturnLineInput(NamedTuple):
+    """One cleaned return line: which sale line, how much of it, and whether it goes back."""
+
+    line_id: int
+    qty: Decimal
+    restock: bool
+
+
+class RefundInput(NamedTuple):
+    """One cleaned refund line: how the money goes back, and how much of it."""
+
+    method: str
+    amount: Decimal
 
 
 def clean_cart(cart: Any) -> tuple[int | None, list[LineInput]]:
@@ -136,6 +157,54 @@ def clean_approvals(approvals: Any) -> list[ApprovalInput]:
         raise _invalid(
             "approvals",
             f"One approval per action: {', '.join(duplicated)} is listed more than once.",
+        )
+    return cleaned
+
+
+def clean_return_lines(lines: Any) -> list[ReturnLineInput]:
+    """Clean the return selection: one entry per sale line, 0..sold-and-unreturned (PRD §10.2).
+
+    A zero quantity is accepted and means "this line is not coming back": the till's form posts
+    every line with a quantity, and the default is 0 (PRD §10.3). Whether the line still has any
+    quantity left, and whether the selection adds up to anything, are facts about the sale and
+    are the service's to check under its lock.
+    """
+    if lines is None or isinstance(lines, (str, bytes, Mapping)) or not isinstance(lines, Sequence):
+        raise _invalid("lines", "Return lines must be a list of return lines.")
+    if len(lines) == 0:
+        raise _invalid("lines", "Select at least one line to return.")
+
+    cleaned = [_clean_return_line(entry, index) for index, entry in enumerate(lines, start=1)]
+    ids = [entry.line_id for entry in cleaned]
+    duplicated = sorted({line_id for line_id in ids if ids.count(line_id) > 1})
+    if duplicated:
+        raise _invalid(
+            "lines",
+            f"One entry per sale line: {', '.join(str(line_id) for line_id in duplicated)} "
+            "is listed more than once.",
+        )
+    return cleaned
+
+
+def clean_refunds(refunds: Any) -> list[RefundInput] | None:
+    """Clean the refund lines; `None` means "use the suggested split" (decision S3).
+
+    An **empty** list is not the same request: it says the caller wants no refund at all, which
+    is only payable when the returned lines are worth nothing, and the service refuses it with
+    `422 refund_mismatch` otherwise (PRD §10.4).
+    """
+    if refunds is None:
+        return None
+    if isinstance(refunds, (str, bytes, Mapping)) or not isinstance(refunds, Sequence):
+        raise _invalid("refunds", "Refunds must be a list of refund lines.")
+
+    cleaned = [_clean_refund(entry, index) for index, entry in enumerate(refunds, start=1)]
+    methods = [refund.method for refund in cleaned]
+    duplicated = sorted({method for method in methods if methods.count(method) > 1})
+    if duplicated:
+        raise _invalid(
+            "refunds",
+            f"One refund line per method: {', '.join(duplicated)} is listed more than once.",
         )
     return cleaned
 
@@ -318,6 +387,75 @@ def _clean_approval(entry: Any, index: int) -> ApprovalInput:
         old_value=clean_text(entry.get("old_value"), f"approvals[{index}].old_value"),
         new_value=clean_text(entry.get("new_value"), f"approvals[{index}].new_value"),
     )
+
+
+def _clean_return_line(entry: Any, index: int) -> ReturnLineInput:
+    """One return line: which sale line, how much of it, and whether it goes back (PRD §10.3).
+
+    The quantity is 3dp and may be zero — the form posts every line, with 0 meaning "not
+    coming back". It cannot be negative, and `restock` defaults to on, which is the PRD's
+    default toggle (§10.3).
+    """
+    if not isinstance(entry, Mapping):
+        raise _invalid("lines", f"Return line {index} must be an object.")
+    unknown = sorted(set(entry) - RETURN_LINE_KEYS)
+    if unknown:
+        raise _invalid("lines", f"Return line {index} has unknown field(s): {', '.join(unknown)}.")
+
+    field = f"lines[{index}]"
+    line_id = _clean_return_line_id(entry, index)
+    qty = quantize_quantity(_decimal(entry.get("qty"), f"{field}.qty"))
+    if qty < 0:
+        raise _invalid(f"{field}.qty", "Enter a quantity that is zero or greater.")
+    return ReturnLineInput(line_id=line_id, qty=qty, restock=_clean_restock(entry, field))
+
+
+def _clean_return_line_id(entry: Mapping[str, Any], index: int) -> int:
+    """The sale line's id, accepting `line_id` or its `line` alias (a form field, either name)."""
+    raw = entry.get("line_id", entry.get("line"))
+    if raw is None or isinstance(raw, (bool, Mapping)):
+        raise _invalid("lines", f"Return line {index} must name a sale line.")
+    if isinstance(raw, str) and not raw.strip().isdigit():
+        raise _invalid("lines", f"Return line {index} must name a sale line.")
+    try:
+        line_id = int(raw)
+    except TypeError, ValueError:
+        raise _invalid("lines", f"Return line {index} must name a sale line.") from None
+    if line_id <= 0:
+        raise _invalid("lines", f"Return line {index} must name a sale line.")
+    return line_id
+
+
+def _clean_restock(entry: Mapping[str, Any], field: str) -> bool:
+    """The "Return to stock" toggle: a real boolean, on by default (PRD §10.3).
+
+    A string is refused rather than parsed: `"false"` read as a truthy value is how a damaged
+    item goes back onto the shelf and the stock ledger starts lying.
+    """
+    value = entry.get("restock")
+    if value is None:
+        return True
+    if not isinstance(value, bool):
+        raise _invalid(f"{field}.restock", "Return to stock must be true or false.")
+    return value
+
+
+def _clean_refund(entry: Any, index: int) -> RefundInput:
+    """One refund line: a payment method and the money going back through it (PRD §10.4)."""
+    if not isinstance(entry, Mapping):
+        raise _invalid("refunds", f"Refund {index} must be an object.")
+    unknown = sorted(set(entry) - REFUND_KEYS)
+    if unknown:
+        raise _invalid("refunds", f"Refund {index} has unknown field(s): {', '.join(unknown)}.")
+
+    raw_method = "" if entry.get("method") is None else str(entry["method"]).strip().upper()
+    if raw_method not in TenderMethod.values:
+        raise _invalid("refunds", f"Refund {index} must name a payment method.")
+    field = f"refunds[{index}].amount"
+    amount = clean_money(entry.get("amount"), field)
+    if amount <= 0:
+        raise _invalid(field, "Enter an amount greater than zero.")
+    return RefundInput(method=raw_method, amount=amount)
 
 
 def _decimal(value: Any, field: str) -> Decimal:

@@ -1,26 +1,31 @@
-"""The Sales kernel: the trading session and the only write path that creates a sale (§1-§3).
+"""The Sales kernel: the trading session, the only write path that creates a sale, and the two
+reversals (§1-§5).
 
 Views check the caller's role and shape a response; they never decide whether a session may be
-opened, what a sale's number is or what it totals. That split is what lets a script and a test
-receive the same refusal as the sale screen (AGENTS.md §2). Void and return are §4-§5 and land in
-the same module when their cards do.
+opened, what a sale's number is, what it totals, or whether a sale may still be voided. That split
+is what lets a script and a test receive the same refusal as the sale screen (AGENTS.md §2).
 
 What this module imports is the coupling budget of docs/spec/README.md §2.1 and nothing more: this
 app's own `models`, `errors` and `validation`, the shared kernel (`core.money`, `core.sequences`,
 `core.idempotency`, `core.auth`), and the four declared service partners — `inventory.services`
-(`assert_stockable`, `consume_fifo`, `get_product`), `customers.services` (`charge_account`),
-`app_settings.services` (`tax_rate_for`, `shop_tz`) and `users.services` (`verify_approver`). No
-other app's **models** are imported: every cross-app read is a DTO or a function call (README §2.1
-rule 1).
+(`assert_stockable`, `consume_fifo`, `get_product`, `restore_stock`), `customers.services`
+(`charge_account`, `release_credit`, `get`), `app_settings.services` (`tax_rate_for`, `shop_tz`)
+and `users.services` (`verify_approver`). No other app's **models** are imported: every cross-app
+read is a DTO or a function call (README §2.1 rule 1).
 
 Completion is one transaction, and the order is the one spec §3 fixes: the session lock, the cart
 and tender validation, the tax extraction, the stock pre-check, the overrides, and only then the
-documents — number, sale, lines, tenders, approvals, the credit charge and the audit. The lock
-order is session → sale sequence → product and FIFO layers → customer, which keeps the inventory →
-customers order README §2.1 rule 6 names. Two mechanism points §3 left silent are settled in the
-docstrings below and written back into the spec in this branch: the order in which tax is
-extracted from a tax-inclusive price, and the unit cost a line spanning several FIFO layers
-captures.
+documents — number, sale, lines, tenders, approvals, the credit charge and the audit. A void (§4)
+and a return (§5) are the same shape: the sale's row lock first, so a second reversal of the same
+units waits and is then refused on the quantities it can see. The lock order is sale → session →
+reversal lines → product and FIFO layers → customer, which keeps the inventory → customers order
+README §2.1 rule 6 names.
+
+Four mechanism points the spec left silent are settled in the docstrings below and written back
+into §4/§5 in this branch: the order in which tax is extracted from a tax-inclusive price, the
+unit cost a line spanning several FIFO layers captures (§3), the value of a partially returned
+line and the pro-rata split's rounding rule, and what a reversal does with an on-account portion
+the customer's balance cannot absorb (§5).
 
 The session's opening float is declared when the session opens. The prefill with the previous
 close's kept float is a read of the close register's last `CloseRecord` and belongs to the `close`
@@ -34,32 +39,40 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from django.db import IntegrityError, transaction
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from eixnpos.apps.app_settings.services import shop_tz, tax_rate_for
-from eixnpos.apps.customers.services import charge_account
+from eixnpos.apps.customers.services import charge_account, release_credit
 from eixnpos.apps.customers.services import get as get_customer
 from eixnpos.apps.inventory.services import (
     ProductDTO,
     assert_stockable,
     consume_fifo,
     get_product,
+    restore_stock,
 )
 from eixnpos.apps.users.services import verify_approver
 from eixnpos.core.auth import require_role
 from eixnpos.core.idempotency import fingerprint
 from eixnpos.core.idempotency import guard as idempotency_guard
-from eixnpos.core.money import quantize_money, round_half_up
+from eixnpos.core.money import quantize_money, quantize_quantity, round_half_up
 from eixnpos.core.sequences import next_number
 
 from . import errors, validation
 from .models import (
     Approval,
     ApprovalAction,
+    RefundLine,
+    ReturnState,
+    Reversal,
+    ReversalKind,
+    ReversalLine,
     Sale,
     SaleAuditEntry,
     SaleLine,
+    SaleState,
     SessionState,
     TenderLine,
     TenderMethod,
@@ -70,18 +83,30 @@ from .models import (
 #: The largest amount `DECIMAL(12,2)` can hold; anything above it is a field error, not a crash.
 MONEY_MAX = Decimal("9999999999.99")
 
-#: The completion's idempotency scope (README §6: `<app>.<operation>`).
+#: Zero at the money and quantity boundaries, so a sum of nothing is still a 2dp `Decimal`.
+ZERO = Decimal("0.00")
+
+#: The idempotency scopes (README §6: `<app>.<operation>`).
 SALE_SCOPE = "sales.complete"
+VOID_SCOPE = "sales.void"
+RETURN_SCOPE = "sales.return"
 
 #: The two roles that may override, refund and take a cheque without a second signature
 #: (users PRD §4.2, sales PRD §"Users and permissions"). Role strings, not an imported enum:
 #: `users.models` is another app's model module (README §2.1 rule 1).
 MANAGER_ROLES = ("MANAGER", "ADMIN")
 
-#: `inventory.models.Source.SALE` and `Product.Kind.STOCKED`, by value: a reference, not a model
-#: import. The ledger names the sale a movement belongs to, and only a stocked product has layers.
+#: `inventory.models.Source.SALE`, `SALE_VOID` and `RETURN`, and `Product.Kind.STOCKED`, by
+#: value: a reference, not a model import. The ledger names the operation that moved the stock —
+#: inventory's vocabulary is the one stored, so a restore is never a third spelling of a void.
 SALE_SOURCE = "SALE"
+VOID_SOURCE = "SALE_VOID"
+RETURN_SOURCE = "RETURN"
 STOCKED_KIND = "STOCKED"
+
+#: The explanation a refund line carries when credit could not absorb a returned on-account
+#: portion and the money went back in cash — PRD §10.4's sentence, written once (§5 step 5).
+NO_BALANCE_NOTE = "Customer has no outstanding balance — this portion is refunded in cash."
 
 
 def open_session(actor: Any, opening_float: Any) -> TradingSession:
@@ -816,5 +841,735 @@ def _sale_dto(sale: Sale) -> SaleDTO:
                 at=approval.at,
             )
             for approval in Approval.objects.filter(sale=sale).order_by("pk")
+        ),
+    )
+
+
+# --------------------------------------------------------------------------------- reversal (§4-§5)
+
+
+@dataclass(frozen=True, slots=True)
+class ReversalLineDTO:
+    """One reversed quantity of a sale line, at the cost the sale captured (spec §4-§5)."""
+
+    id: int
+    sale_line_id: int
+    product_id: int
+    sku: str
+    name: str
+    qty: Decimal
+    unit_cost: Decimal
+    restock: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RefundDTO:
+    """One refund line: how the money went back, how much, and why it went that way."""
+
+    id: int
+    method: str
+    amount: Decimal
+    note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReversalDTO:
+    """A written reversal as its caller receives it — the void's or the return's document.
+
+    `number`/`reference` are null for a void, which is not a document of its own (§1), and the
+    `RET-` number for a return. `refund_total` is the value given back, which is the sum of the
+    refund lines by construction, so a mixed credit-and-cash refund still adds up to one figure.
+    """
+
+    id: int
+    kind: str
+    number: int | None
+    reference: str | None
+    original_sale_id: int
+    original_sale_reference: str
+    session_id: int
+    session_reference: str
+    reason: str
+    actor_id: int
+    approver_id: int | None
+    refund_total: Decimal
+    at: Any
+    lines: tuple[ReversalLineDTO, ...]
+    refunds: tuple[RefundDTO, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RefundSuggestion:
+    """One suggested refund line of the preview: the method and the money's share of it."""
+
+    method: str
+    amount: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnLinePreview:
+    """One line of a returnable sale: what was sold, what has come back, what is left (§10.3).
+
+    `remaining_value` is the money still unreturned on that line, at the price and discount the
+    sale captured — the figure the refund panel starts from, not a recomputation at today's price.
+    """
+
+    line_id: int
+    product_id: int
+    sku: str
+    name: str
+    qty_sold: Decimal
+    qty_returned: Decimal
+    qty_remaining: Decimal
+    unit_price: Decimal
+    unit_cost: Decimal
+    remaining_value: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnPreviewDTO:
+    """What the return mode renders before the operator types a quantity (PRD §10.3).
+
+    `returnable_value` is everything still on the sale, and `suggested_refunds` is that figure
+    split over the original tenders — the default the operator may re-allocate (§10.4, decision
+    S3). The session is the one the return would post into, which is the current open session and
+    not the sale's (PRD §10.2).
+    """
+
+    sale_id: int
+    sale_reference: str
+    session_id: int
+    session_reference: str
+    lines: tuple[ReturnLinePreview, ...]
+    returnable_value: Decimal
+    suggested_refunds: tuple[RefundSuggestion, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedReturnLine:
+    """One selected return line with its money resolved under the sale's lock (§5)."""
+
+    line: SaleLine
+    qty: Decimal
+    restock: bool
+    stocked: bool
+    value: Decimal
+
+
+def return_reference(number: int) -> str:
+    """Render a return's public number: `RET-` and six digits, past six unchanged (§2)."""
+    return f"RET-{int(number):06d}"
+
+
+def void_sale(
+    actor: Any,
+    sale: Any,
+    reason: Any,
+    idempotency_key: str | None = None,
+) -> ReversalDTO:
+    """Void a sale that is still in the open session (spec §4, PRD §9).
+
+    The reversal is a document of its own — `Reversal(kind=VOID)` with no number — so the sale
+    keeps its number and its tender lines and a re-display can show what was taken and what was
+    given back (PRD §9.4). In one transaction:
+
+    1. the sale's row is locked; an already `VOIDED` sale is refused, because void is final and
+       there is no un-void (PRD §9.2);
+    2. its session is locked and must still be `OPEN` — a posted sale answers `409 use_return`,
+       which names the action that *is* available (PRD §9.2, §10.2);
+    3. every line is written to the reversal at the cost the sale captured, and each **stocked**
+       line restores that quantity as a new FIFO layer at that cost, not at today's (PRD §9.4);
+    4. the tenders are reversed: cash, card and cheque become refund lines, and an on-account
+       tender calls `customers.services.release_credit`, which credits up to the balance owed and
+       returns the rest to be paid in cash — the customer's balance is never driven negative
+       (customers PRD §2.4, §9.4);
+    5. the sale moves `COMPLETED → VOIDED` and the audit records the state change and the reason.
+
+    A cash tender's refund is what stayed in the till, `amount - change_due`: the change was
+    handed back at the counter and giving it back a second time would pay the customer twice.
+
+    Any signed-in account may void (PRD §9.2), so the role gate is authentication only. The
+    `sales.void` idempotency scope makes a double submit return the first reversal instead of
+    failing on the second `already_voided`.
+    """
+    require_role(actor)
+    text = validation.clean_reason(reason)
+    pk = _sale_pk(sale)
+
+    if idempotency_key is None:
+        return _void(actor, pk, text)
+
+    proof = fingerprint(actor=actor, payload={"sale": pk, "reason": text})
+    with idempotency_guard(VOID_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return _reversal_dto(cast(Reversal, claim.result(Reversal)))
+        dto = _void(actor, pk, text)
+        claim.complete(Reversal.objects.get(pk=dto.id))
+    return dto
+
+
+def _void(actor: Any, sale_pk: int, reason: str) -> ReversalDTO:
+    """The void's transaction: §4's steps in §4's order (see `void_sale`)."""
+    with transaction.atomic():
+        sale = Sale.objects.select_for_update().get(pk=sale_pk)
+        if sale.state == SaleState.VOIDED:
+            raise errors.already_voided(sale)
+
+        session = TradingSession.objects.select_for_update().get(pk=sale.session_id)
+        if session.state != SessionState.OPEN:
+            raise errors.use_return(sale)
+
+        lines = list(SaleLine.objects.filter(sale=sale).order_by("pk"))
+        tenders = list(TenderLine.objects.filter(sale=sale).order_by("pk"))
+        refund_total = quantize_money(sum((_net_amount(t) for t in tenders), ZERO))
+
+        reversal = Reversal.objects.create(
+            kind=ReversalKind.VOID,
+            number=None,
+            original_sale=sale,
+            session=session,
+            reason=reason,
+            actor=actor,
+            approver=None,
+            refund_total=refund_total,
+        )
+
+        for line in lines:
+            ReversalLine.objects.create(
+                reversal=reversal,
+                sale_line=line,
+                qty=line.qty,
+                unit_cost=line.unit_cost,
+                restock=True,
+            )
+            if _stocked(line.product_id):
+                restore_stock(
+                    line.product_id,
+                    line.qty,
+                    line.unit_cost,
+                    (VOID_SOURCE, reversal.pk),
+                    actor,
+                )
+
+        for tender in tenders:
+            _write_reversal_refund(reversal, sale, tender.method, _net_amount(tender))
+
+        sale.state = SaleState.VOIDED
+        sale.save()
+        SaleAuditEntry.record(
+            actor,
+            "voided",
+            sale,
+            {"state": (SaleState.COMPLETED, SaleState.VOIDED)},
+            reason=reason,
+        )
+
+    return _reversal_dto(reversal)
+
+
+def return_preview(actor: Any, sale: Any) -> ReturnPreviewDTO:
+    """What may still come back, and how the money would go back (spec §5, PRD §10.3).
+
+    Manager/admin only, because a return pays money back against takings that have already been
+    counted (PRD §"Users and permissions"). Read-only: nothing here locks a row, writes an audit
+    entry or reserves a quantity — `return_sale` re-reads everything under its locks, so the
+    preview is a convenience and never the control (decision S5 of `sales-manager`).
+
+    Eligibility is the pair PRD §10.2 fixes: the sale's session must be `POSTED` (`409 use_void`
+    when the sale is still in the open session) and a session must be open to post the return
+    into (`409 no_open_session`, in the PRD's own return wording).
+
+    The suggested split is the default of PRD §10.4 — the returnable value spread over the
+    sale's tenders in proportion to what each took — and it is computed for the *whole* remaining
+    value: it is the answer to "if everything left came back, this is how it would be paid".
+    """
+    require_role(actor, *MANAGER_ROLES)
+    entity = _load_sale(sale)
+    if entity.state == SaleState.VOIDED:
+        raise errors.already_voided(entity)
+    if _session_state(entity.session_id) != SessionState.POSTED:
+        raise errors.use_void(entity)
+
+    session = TradingSession.objects.filter(state=SessionState.OPEN).first()
+    if session is None:
+        raise errors.no_open_session_for_return()
+
+    returned = _returned_quantities(entity.pk)
+    lines: list[ReturnLinePreview] = []
+    for line in SaleLine.objects.filter(sale=entity).order_by("pk"):
+        already = returned.get(line.pk, ZERO)
+        lines.append(
+            ReturnLinePreview(
+                line_id=line.pk,
+                product_id=line.product_id,
+                sku=line.sku_snapshot,
+                name=line.name_snapshot,
+                qty_sold=line.qty,
+                qty_returned=already,
+                qty_remaining=quantize_quantity(line.qty - already),
+                unit_price=line.unit_price,
+                unit_cost=line.unit_cost,
+                remaining_value=quantize_money(line.line_total - _line_value(line, already)),
+            )
+        )
+
+    returnable = quantize_money(sum((entry.remaining_value for entry in lines), ZERO))
+    return ReturnPreviewDTO(
+        sale_id=entity.pk,
+        sale_reference=sale_reference(entity.number),
+        session_id=session.pk,
+        session_reference=errors.session_reference(session),
+        lines=tuple(lines),
+        returnable_value=returnable,
+        suggested_refunds=tuple(
+            RefundSuggestion(method=refund.method, amount=refund.amount)
+            for refund in _suggested_refunds(entity, returnable)
+        ),
+    )
+
+
+def return_sale(
+    actor: Any,
+    sale: Any,
+    lines: Any,
+    refunds: Any = None,
+    reason: Any = None,
+    idempotency_key: str | None = None,
+) -> ReversalDTO:
+    """Return all or part of a posted sale into the current open session (spec §5, PRD §10).
+
+    `lines` is one entry per sale line — `{"line_id": …, "qty": …, "restock": true|false}` — where
+    a quantity of 0 means the line is not coming back; `refunds` is the refund panel and is
+    **omitted** (null) to accept the suggested split. `reason` is required (PRD §10.2).
+
+    One transaction, under §5's locks and in §5's order:
+
+    1. the sale's row is locked, then the current open session, then the sale's existing
+       `ReversalLine`s. Two operators returning the same units therefore serialise on those
+       rows: the second one waits, then reads the first one's quantities under its own locking
+       read and is refused `409 over_return` — the quantities are cumulative across returns,
+       enforced server-side (PRD §10.5, §14);
+    2. each line is checked `0 <= qty <= sold - already returned`; the sold and already-returned
+       figures are the locked ones, never the client's;
+    3. **a returned quantity is worth the difference of the line's pro-rata values at the
+       cumulative quantity before and after it** — `round_half_up(line_total x q / sold)`, 2dp
+       half-up — so instalments telescope and a line returned in pieces refunds exactly its
+       `line_total` in total, with no cent lost or invented between documents;
+    4. restocked lines call `inventory.services.restore_stock` at the line's captured `unit_cost`
+       and unticked ones move no stock at all, while both are refunded (PRD §10.5);
+    5. the refunds default to the suggested split — the returned value spread over the original
+       tenders pro-rata, each share rounded half-up and **the residual cent given to the largest
+       line**, so the split always sums to the figure it splits — and any amount the caller
+       re-allocated is honoured (PRD §10.4, decision S3);
+    6. an on-account refund releases credit only up to the customer's outstanding balance; the
+       excess is refused by nothing and quietly becomes a **cash** refund line carrying the
+       PRD's explanation, so the total is unchanged and the balance never goes negative
+       (customers PRD §2.4, decision C3);
+    7. the total refunds must equal the returned value exactly — there is no change due and no
+       over-refund (`422 refund_mismatch`) — and only then is the `RET-` document written: its
+       number, the reversal, its lines and its refunds, with the acting manager recorded as the
+       approver (PRD §10.2).
+
+    The original sale is never written to: its "returned" state is a reading of these documents
+    (`return_state`). The `sales.return` idempotency scope makes a double submit return the first
+    document.
+    """
+    require_role(actor, *MANAGER_ROLES)
+    text = validation.clean_reason(reason)
+    selection = validation.clean_return_lines(lines)
+    refund_inputs = validation.clean_refunds(refunds)
+    pk = _sale_pk(sale)
+
+    if idempotency_key is None:
+        return _return(actor, pk, selection, refund_inputs, text)
+
+    proof = fingerprint(
+        actor=actor,
+        payload={
+            "sale": pk,
+            "lines": [
+                {"line_id": entry.line_id, "qty": str(entry.qty), "restock": entry.restock}
+                for entry in selection
+            ],
+            "refunds": (
+                None
+                if refund_inputs is None
+                else [{"method": r.method, "amount": str(r.amount)} for r in refund_inputs]
+            ),
+            "reason": text,
+        },
+    )
+    with idempotency_guard(RETURN_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return _reversal_dto(cast(Reversal, claim.result(Reversal)))
+        dto = _return(actor, pk, selection, refund_inputs, text)
+        claim.complete(Reversal.objects.get(pk=dto.id))
+    return dto
+
+
+def _return(
+    actor: Any,
+    sale_pk: int,
+    selection: list[validation.ReturnLineInput],
+    refund_inputs: list[validation.RefundInput] | None,
+    reason: str,
+) -> ReversalDTO:
+    """The return's transaction: §5's seven steps in §5's order (see `return_sale`)."""
+    with transaction.atomic():
+        sale = Sale.objects.select_for_update().get(pk=sale_pk)
+        if sale.state == SaleState.VOIDED:
+            raise errors.already_voided(sale)
+
+        session = _lock_open_session_for_return()
+        # A plain read is safe here and needs no lock: POSTED is final, so the only thing that can
+        # go wrong is reading OPEN for a session that has just been posted, which refuses a
+        # legitimate return rather than writing a wrong one.
+        if _session_state(sale.session_id) != SessionState.POSTED:
+            raise errors.use_void(sale)
+
+        sale_lines = {line.pk: line for line in SaleLine.objects.filter(sale=sale)}
+        returned = _lock_returned_quantities(sale.pk)
+        plan = _plan_return(selection, sale_lines, returned)
+        if not plan:
+            raise _invalid("lines", "Select at least one line to return.")
+
+        returned_value = quantize_money(sum((entry.value for entry in plan), ZERO))
+        refunds = (
+            _suggested_refunds(sale, returned_value) if refund_inputs is None else refund_inputs
+        )
+        _assert_refund_total(refunds, returned_value)
+        _assert_refundable_credit(sale, refunds)
+
+        before = return_state(sale)
+        reversal = Reversal.objects.create(
+            kind=ReversalKind.RETURN,
+            number=next_number("return"),
+            original_sale=sale,
+            session=session,
+            reason=reason,
+            actor=actor,
+            approver=actor,
+            refund_total=returned_value,
+        )
+
+        for entry in plan:
+            ReversalLine.objects.create(
+                reversal=reversal,
+                sale_line=entry.line,
+                qty=entry.qty,
+                unit_cost=entry.line.unit_cost,
+                restock=entry.restock,
+            )
+            if entry.restock and entry.stocked:
+                restore_stock(
+                    entry.line.product_id,
+                    entry.qty,
+                    entry.line.unit_cost,
+                    (RETURN_SOURCE, reversal.pk),
+                    actor,
+                )
+
+        for refund in refunds:
+            _write_reversal_refund(reversal, sale, refund.method, refund.amount)
+
+        SaleAuditEntry.record(
+            actor,
+            "returned",
+            sale,
+            {
+                "return_state": (before, return_state(sale)),
+                "refund_total": (None, returned_value),
+            },
+            reason=reason,
+        )
+
+    return _reversal_dto(reversal)
+
+
+def return_state(sale: Any) -> str:
+    """What this sale shows now that its returns are counted — computed, never stored (§5, D3).
+
+    `VOIDED` overrides everything (a void is not a return and the money is already back), then
+    `RETURNED` when no line has any quantity left, `PARTIALLY RETURNED` when some has come back,
+    and `COMPLETED` when none has. The posted sale row itself is untouched by a return, which is
+    why the answer is a reading of the reversal documents (PRD §10.5, §17).
+
+    The state is read from the stored row rather than trusted from the instance handed in: this
+    is the answer a list or a receipt renders, and a sale that was voided in another tab must not
+    read as `COMPLETED` because the caller's copy is old.
+    """
+    pk = _sale_pk(sale)
+    state = Sale.objects.filter(pk=pk).values_list("state", flat=True).first()
+    if state is None:
+        raise Sale.DoesNotExist(f"Sale {pk} no longer exists")
+    if state == SaleState.VOIDED:
+        return str(ReturnState.VOIDED)
+
+    returned = _returned_quantities(pk)
+    if not returned:
+        return str(ReturnState.COMPLETED)
+
+    lines = list(SaleLine.objects.filter(sale_id=pk).only("id", "qty"))
+    remaining = [line.qty - returned.get(line.pk, ZERO) for line in lines]
+    if all(quantity == 0 for quantity in remaining):
+        return str(ReturnState.RETURNED)
+    return str(ReturnState.PARTIALLY_RETURNED)
+
+
+def _sale_pk(sale: Any) -> int:
+    """The primary key of a sale given as an instance or as its id — both are the caller's call."""
+    if isinstance(sale, bool):
+        raise TypeError(f"expected a Sale or its id, got {type(sale).__name__}")
+    if isinstance(sale, int):
+        return sale
+    pk = getattr(sale, "pk", None)
+    if pk is None:
+        raise TypeError(f"expected a Sale or its id, got {type(sale).__name__}")
+    return int(pk)
+
+
+def _load_sale(sale: Any) -> Sale:
+    """A read-only sale: the instance handed in, or the stored one for an id."""
+    return sale if isinstance(sale, Sale) else Sale.objects.get(pk=_sale_pk(sale))
+
+
+def _session_state(session_id: int) -> str | None:
+    """A session's state by id, without loading the row (the reversal's eligibility reads)."""
+    return TradingSession.objects.filter(pk=session_id).values_list("state", flat=True).first()
+
+
+def _lock_open_session_for_return() -> TradingSession:
+    """Lock the session a return posts into, or refuse it in the PRD's return wording (§5.1).
+
+    A blocking read sees the latest committed row, so a session posted while this transaction was
+    waiting is caught here instead of being written into (PRD §10.2, §13).
+    """
+    session = TradingSession.objects.select_for_update().filter(state=SessionState.OPEN).first()
+    if session is None:
+        raise errors.no_open_session_for_return()
+    return session
+
+
+def _returned_quantities(sale_id: int) -> dict[int, Decimal]:
+    """How much of each sale line has already come back, from the return documents (§5, D3)."""
+    rows = (
+        ReversalLine.objects.filter(
+            reversal__original_sale_id=sale_id,
+            reversal__kind=ReversalKind.RETURN,
+        )
+        .values("sale_line_id")
+        .annotate(returned=Sum("qty"))
+    )
+    return {row["sale_line_id"]: row["returned"] for row in rows}
+
+
+def _lock_returned_quantities(sale_id: int) -> dict[int, Decimal]:
+    """`_returned_quantities` under a lock: the figure two concurrent returns cannot both use.
+
+    A locking read sees the latest committed rows however old this transaction's snapshot is, so
+    the second return of the same units reads the first one's quantities — not the empty snapshot
+    it took when it started — and refuses the excess (PRD §10.5). The sale's row and the current
+    session are locked before this, which is what makes the two calls serialise at all; this read
+    is the one that decides the quantity.
+    """
+    returned: dict[int, Decimal] = {}
+    rows = ReversalLine.objects.select_for_update().filter(
+        reversal__original_sale_id=sale_id,
+        reversal__kind=ReversalKind.RETURN,
+    )
+    for row in rows.only("sale_line_id", "qty"):
+        returned[row.sale_line_id] = returned.get(row.sale_line_id, ZERO) + row.qty
+    return {line_id: quantize_quantity(qty) for line_id, qty in returned.items()}
+
+
+def _plan_return(
+    selection: list[validation.ReturnLineInput],
+    sale_lines: dict[int, SaleLine],
+    returned: dict[int, Decimal],
+) -> list[_PlannedReturnLine]:
+    """Check the selection against the locked quantities and price each line (§5 steps 2-3).
+
+    The value of a returned quantity is the **difference of the line's pro-rata values at the
+    cumulative quantity before and after it**, each rounded half-up at 2dp::
+
+        value = round_half_up(line_total x after / sold) - round_half_up(line_total x before / sold)
+
+    Two instalments of a 10.00 line sold in three pieces therefore refund 3.33, 3.33 and 3.34 —
+    the line totals exactly 10.00 across the documents, instead of losing a cent per instalment
+    to rounding each part from zero. A line returned once is simply its pro-rata share.
+    """
+    plan: list[_PlannedReturnLine] = []
+    for entry in selection:
+        line = sale_lines.get(entry.line_id)
+        if line is None:
+            raise _invalid("lines", f"Line {entry.line_id} is not on this sale.")
+        already = returned.get(line.pk, ZERO)
+        remaining = quantize_quantity(line.qty - already)
+        if entry.qty > remaining:
+            raise errors.over_return(_line_label(line), line.pk, remaining, entry.qty)
+        if entry.qty == 0:
+            continue
+        plan.append(
+            _PlannedReturnLine(
+                line=line,
+                qty=entry.qty,
+                restock=entry.restock,
+                stocked=_stocked(line.product_id),
+                value=quantize_money(
+                    _line_value(line, already + entry.qty) - _line_value(line, already)
+                ),
+            )
+        )
+    return plan
+
+
+def _line_value(line: SaleLine, qty: Decimal) -> Decimal:
+    """`qty` of a sale line at the price and discount the sale captured, 2dp half-up (§5)."""
+    if line.qty == 0:
+        return ZERO
+    return quantize_money(line.line_total * qty / line.qty)
+
+
+def _suggested_refunds(sale: Sale, value: Decimal) -> list[validation.RefundInput]:
+    """The default refund split: `value` over the sale's tenders, pro-rata (§5 step 5).
+
+    Each share is `round_half_up(value x tender / total)`, and the residual cent — the difference
+    between the sum of the rounded shares and `value` — is given to the **largest** share, so the
+    split always sums to the figure it splits. Tenders are net of the change they produced: the
+    change was handed back at the counter and is not money the shop holds (decision S3, PRD
+    §10.4).
+    """
+    tenders = list(TenderLine.objects.filter(sale=sale).order_by("pk"))
+    weights = [_net_amount(tender) for tender in tenders]
+    parts = _pro_rata(value, weights)
+    return [
+        validation.RefundInput(method=tender.method, amount=part)
+        for tender, part in zip(tenders, parts, strict=True)
+        if part > 0
+    ]
+
+
+def _pro_rata(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """Split `value` over `weights` in proportion, half-up, residual cent to the largest.
+
+    `weights` must sum to what `value` is a share of — the sale's tenders sum to its total by
+    construction (§3 step 2). A weight of zero gets nothing and can never take the residual; the
+    first index wins a tie, which keeps the split deterministic for the same sale.
+    """
+    total = sum(weights, ZERO)
+    if not weights or total == 0:
+        return [ZERO for _ in weights]
+
+    parts = [quantize_money(value * weight / total) for weight in weights]
+    residual = quantize_money(value - sum(parts, ZERO))
+    if residual != 0:
+        largest = max(range(len(weights)), key=lambda index: weights[index])
+        parts[largest] = quantize_money(parts[largest] + residual)
+    return parts
+
+
+def _assert_refund_total(refunds: list[validation.RefundInput], returned_value: Decimal) -> None:
+    """The refunds must pay back exactly the returned value — no change due, no over-refund.
+
+    422 rather than 409: the operator's arithmetic is wrong, not the shop's state, and the same
+    quantities with a corrected panel post fine (decision S4, PRD §10.4).
+    """
+    total = quantize_money(sum((refund.amount for refund in refunds), ZERO))
+    if total != returned_value:
+        raise errors.refund_mismatch(total, returned_value)
+
+
+def _assert_refundable_credit(sale: Sale, refunds: list[validation.RefundInput]) -> None:
+    """An on-account refund needs a customer whose credit can be released (customers PRD §9.4)."""
+    if sale.customer_id is not None:
+        return
+    if any(refund.method == TenderMethod.ON_ACCOUNT for refund in refunds):
+        raise _invalid("refunds", "This sale has no customer whose credit could be released.")
+
+
+def _write_reversal_refund(
+    reversal: Reversal,
+    sale: Sale,
+    method: str,
+    amount: Decimal,
+) -> None:
+    """Write one refund line, splitting an on-account one at the customer's balance (§5 step 6).
+
+    `customers.services.release_credit` is the only function Sales calls to reverse credit
+    (customers spec §2, decision C3): it credits up to the outstanding balance under the
+    customer's row lock and returns `(credited, remainder)`. The remainder is money the customer
+    is owed in cash, so it becomes a cash refund line carrying the PRD's explanation — one line,
+    separate from any cash the operator asked for, so the requested split and the substitution
+    are both still legible on the document (PRD §10.4).
+    """
+    if amount <= 0:
+        return
+    if method != TenderMethod.ON_ACCOUNT:
+        RefundLine.objects.create(reversal=reversal, method=method, amount=amount)
+        return
+
+    credited, remainder = release_credit(sale.customer_id, amount, reversal)
+    if credited > 0:
+        RefundLine.objects.create(
+            reversal=reversal, method=TenderMethod.ON_ACCOUNT, amount=credited
+        )
+    if remainder > 0:
+        RefundLine.objects.create(
+            reversal=reversal,
+            method=TenderMethod.CASH,
+            amount=remainder,
+            note=NO_BALANCE_NOTE,
+        )
+
+
+def _net_amount(tender: TenderLine) -> Decimal:
+    """What a tender actually left in the shop: the amount less the change it produced (§4)."""
+    return quantize_money(tender.amount - (tender.change_due or ZERO))
+
+
+def _stocked(product_id: int) -> bool:
+    """Whether a line's product has FIFO layers to restore; a non-stock line moves money only."""
+    return get_product(product_id).kind == STOCKED_KIND
+
+
+def _line_label(line: SaleLine) -> str:
+    """A sale line as the operator knows it: the SKU and name the receipt showed."""
+    return f"{line.sku_snapshot} {line.name_snapshot}"
+
+
+def _reversal_dto(reversal: Reversal) -> ReversalDTO:
+    """Read a written reversal back as its DTO — the same shape after a write and after a replay."""
+    return ReversalDTO(
+        id=reversal.pk,
+        kind=reversal.kind,
+        number=reversal.number,
+        reference=None if reversal.number is None else return_reference(reversal.number),
+        original_sale_id=reversal.original_sale_id,
+        original_sale_reference=sale_reference(reversal.original_sale.number),
+        session_id=reversal.session_id,
+        session_reference=errors.session_reference(reversal.session),
+        reason=reversal.reason,
+        actor_id=reversal.actor_id,
+        approver_id=reversal.approver_id,
+        refund_total=reversal.refund_total,
+        at=reversal.at,
+        lines=tuple(
+            ReversalLineDTO(
+                id=row.pk,
+                sale_line_id=row.sale_line_id,
+                product_id=row.sale_line.product_id,
+                sku=row.sale_line.sku_snapshot,
+                name=row.sale_line.name_snapshot,
+                qty=row.qty,
+                unit_cost=row.unit_cost,
+                restock=row.restock,
+            )
+            for row in ReversalLine.objects.filter(reversal=reversal)
+            .select_related("sale_line")
+            .order_by("pk")
+        ),
+        refunds=tuple(
+            RefundDTO(id=row.pk, method=row.method, amount=row.amount, note=row.note)
+            for row in RefundLine.objects.filter(reversal=reversal).order_by("pk")
         ),
     )
