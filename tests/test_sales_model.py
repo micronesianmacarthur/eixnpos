@@ -17,6 +17,7 @@ checks at the bottom keep it that way (README §2.1 rule 1).
 
 import ast
 import itertools
+import json
 import subprocess
 import sys
 from decimal import Decimal
@@ -700,8 +701,13 @@ def test_the_models_module_declares_other_apps_by_reference_only():
     assert offenders == [], f"{MODELS_PATH} imports {offenders} — use a string reference"
 
 
-def test_importing_the_service_in_a_clean_interpreter_imports_no_other_app():
-    """§8 Coupling: `import sales.services` drags in no other app's module."""
+def test_importing_the_service_in_a_clean_interpreter_imports_only_its_partners():
+    """§8 Coupling: `import sales.services` drags in the four declared partners and no more.
+
+    Importing a service module is the *call* side of the coupling budget, so the check is the
+    exact set: no other app's models are pulled in (they are already loaded by `django.setup()`
+    and would not show as a leak), and no fifth app's module appears from importing this one.
+    """
     script = "\n".join(
         [
             "import sys",
@@ -731,4 +737,16 @@ def test_importing_the_service_in_a_clean_interpreter_imports_no_other_app():
         text=True,
         check=True,
     )
-    assert proc.stdout.strip() == "[]", f"sales.services imported other apps: {proc.stdout}"
+    imported = set(json.loads(proc.stdout.strip()))
+    partners = {"app_settings", "customers", "inventory", "users"}
+    reached = {name.split(".")[2] for name in imported if name.startswith("eixnpos.apps.")}
+    assert reached <= partners, (
+        f"sales.services reached an app the coupling budget does not name: "
+        f"{sorted(reached - partners)}"
+    )
+    new_edges = {
+        "eixnpos.apps.customers.services",
+        "eixnpos.apps.inventory.services",
+        "eixnpos.apps.users.services",
+    }
+    assert new_edges <= imported, f"a declared partner did not load: {sorted(new_edges - imported)}"

@@ -28,15 +28,47 @@
 
 ## 3. Completion
 
-`complete_sale(actor, cart, tenders)` — one transaction, in this order:
+`complete_sale(actor, cart, tenders, approvals=None, idempotency_key=None)` — one transaction, in
+this order:
 
-1. `SELECT … FOR UPDATE` the `OPEN` session; none open → `409 no_open_session`; just posted → `409 session_posted`.
-2. Validate the cart: non-empty, qty > 0, zero-total blocked, tender sum = total, on-account requires a credit-enabled customer.
-3. For each line: `inventory.services.consume_fifo(product, qty, source=('SALE', draft_ref))` — raises `insufficient_stock` before any write.
-4. Evaluate overrides: price override, line discount and credit override each need either role permission or a recorded `Approval` (approver ≠ actor).
-5. Insert `Sale`, `SaleLine`s (with `tax_rate_applied = app_settings.services.tax_rate_for(category, today)`), `TenderLine`s, assign `number`.
+1. `SELECT … FOR UPDATE` the `OPEN` session; none open → `409 no_open_session`; just posted → `409
+   session_posted`. A store with recorded sessions and none open answers `session_posted` (the
+   batch was closed under the cart); a store that never opened one answers `no_open_session`.
+2. Validate the cart: non-empty, qty > 0, zero-total blocked, one tender per method with
+   `sum(amount) − change_due = total`, change on cash only, `CHEQUE` manager/admin only,
+   on-account requires a credit-enabled customer. The customer's ceiling is `charge_account`'s,
+   checked under its row lock in step 6.
+3. `inventory.services.assert_stockable` for every stocked line — the batch is aggregated per
+   product, so two lines of one product are one claim — so an oversell anywhere refuses before a
+   row is written. `consume_fifo` re-locks the product and its layers and stays the arbiter.
+4. Evaluate overrides: price override, line discount and credit override each need either role
+   permission or a recorded `Approval` (approver ≠ actor, verified through
+   `users.services.verify_approver`, which refuses a sale with nothing written when the PIN fails).
+5. Insert `Sale` with `next_number('sale')`, consume each stocked line with
+   `consume_fifo(product, qty, source=('SALE', sale))` — the header's id is what the ledger names,
+   which is why it exists first — then write the `SaleLine`s, `TenderLine`s and `Approval`s. A
+   refusal in any of it takes the header and the number with it: one transaction.
 6. Charge credit: `customers.services.charge_account()` per on-account tender.
-7. Write audit, return the sale + receipt payload.
+7. Write audit (`completed`, one `override` per approval), return the sale DTO.
+
+**Tax on a tax-inclusive price.** The catalogue price includes tax, so the money is settled first
+and the tax is extracted from the result — per line, half-up, at the 2dp boundary:
+
+```
+line_total = round_half_up(qty × unit_price) − discount
+tax        = round_half_up(line_total × rate / (100 + rate))
+```
+
+`tax_total` is the sum of the per-line figures and `subtotal = total − tax_total`: the net is
+derived once from the gross and is never recomputed from anything else, because two roundings of
+one figure can disagree by a cent. `tax_rate_applied` snapshots the rate that produced it, at
+`app_settings.services.tax_rate_for(category, shop-local today)`.
+
+**Cost captured on a line spanning several FIFO layers.** The quantity is taken oldest-first, and
+the line's `unit_cost` is the weighted average of the layers actually consumed —
+`round_half_up(Σ(qty_taken × layer_cost) / Σ(qty_taken))`, 2dp half-up. A void or return restores
+stock at exactly that figure (PRD §9.4), so a line cannot remember a layer it may no longer be able
+to point at. A non-stock line moves money only and captures its catalogue cost, or zero.
 
 Idempotency: `sales.complete` scope; a replay returns the same sale, a different body returns `409`.
 
@@ -111,3 +143,6 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | S2 | `Approval` rows reference the sale, not a line | the modal authorises an action on the sale; per-line detail lives in the audit values |
 | S3 | Return refunds default to pro-rata, overrides explicit | mirrors the PRD's default without hiding the operator's change |
 | S4 | `409` for state conflicts, `422` for business rules | a retry with the same body can succeed for neither, but the UI differs |
+| S5 | `SaleLine.unit_cost` is the **weighted average of the layers consumed**, half-up 2dp | the column holds one cost per line and a void or return restores at it; recording a single layer's cost would restore the wrong money on a line that took two, and the layers it took may be consumed downstream before the reversal lands |
+| S6 | A cashier's On Account tender **is** the "credit override" of users PRD §4.1 | extending credit is a manager capability (glossary "Manager") and the modal is not used where the role already permits the action — and the customer's limit stays the hard ceiling (customers PRD §2.4), so the approval authorises taking credit, never raising it |
+| S7 | A store with recorded sessions and none `OPEN` answers `session_posted`, not `no_open_session` | the batch was closed under the cart; a store that never opened a session has nothing to sell into (PRD §1.5, §7) |

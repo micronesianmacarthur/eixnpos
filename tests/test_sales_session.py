@@ -243,8 +243,13 @@ def test_two_concurrent_opens_leave_exactly_one_open_session():
     assert TradingSession.objects.filter(state=SessionState.OPEN).count() == 1
 
 
-def test_the_service_reads_its_own_models_only():
-    """README §2.1 rule 1: the service imports no other app's module."""
+def test_the_service_calls_only_the_declared_service_partners():
+    """README §2.1 rule 1: no other app's **models** — only the coupling table's services.
+
+    Completion makes four cross-app calls, so the edge list is what has to hold: `inventory`,
+    `customers`, `app_settings` and `users`, each through its `services` module, plus the shared
+    kernel. A model import, or a fifth edge, fails here before it reaches a review.
+    """
     import ast
 
     tree = ast.parse(SERVICES_PATH.read_text(encoding="utf-8"))
@@ -255,9 +260,17 @@ def test_the_service_reads_its_own_models_only():
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             names.append(node.module)
 
-    offenders = [
+    others = [
         name
         for name in names
         if name.startswith("eixnpos.apps.") and not name.startswith("eixnpos.apps.sales")
     ]
-    assert offenders == [], f"{SERVICES_PATH} imports {offenders}"
+    assert [name for name in others if name.endswith(".models")] == [], (
+        f"{SERVICES_PATH} imports another app's models: {others}"
+    )
+    assert set(others) == {
+        "eixnpos.apps.app_settings.services",
+        "eixnpos.apps.customers.services",
+        "eixnpos.apps.inventory.services",
+        "eixnpos.apps.users.services",
+    }, f"{SERVICES_PATH} reaches an app the coupling budget does not name: {sorted(others)}"
