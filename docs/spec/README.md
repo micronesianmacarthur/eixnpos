@@ -34,7 +34,7 @@ Rules that follow from `base.md`: an app never imports another app's **models**;
 | suppliers | `Supplier` |
 | customers | `Customer`, `CustomerPayment`, `CustomerAccountActivity`, `CustomerAuditEntry` |
 | sales | `TradingSession`, `Sale`, `SaleLine`, `TenderLine`, `Reversal`, `ReversalLine`, `RefundLine`, `Approval`, `SaleAuditEntry`, `TradingSessionAuditEntry` |
-| close | `Denomination`, `CloseAttempt`, `CloseRecord`, `CloseRecordLine`, `BackupRun` |
+| close | `Denomination`, `CloseAttempt`, `CloseRecord`, `CloseRecordLine`, `BackupRun`, `CloseAuditEntry` |
 | dashboard | — |
 | core (shared kernel) | `NumberSequence`, audit base (abstract), event signals — not a feature app |
 
@@ -54,6 +54,8 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | sales → users | `verify_approver` | service call, inside the sale transaction |
 | close → sales | session lock and post, `session_totals`, `cash_flow_in_session` | service call + event emission |
 | close → customers | `cash_payments_in_session` | read (aggregate function) |
+| close → app_settings | business name, logo, currency, shop timezone — the report header | read |
+| close → users | `verify_approver` — the backup download's approval | service call |
 | close → core | next sequence, emit `session_posted` | call |
 | inventory → app_settings | tax categories, default margin, shop timezone | read |
 | dashboard → sales, inventory, close, app_settings | reporting aggregates, low-stock count, backup state | read only |

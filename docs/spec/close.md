@@ -7,25 +7,50 @@
 
 | Model | Key columns |
 | --- | --- |
-| `Denomination` | `value` DECIMAL(12,2), `label`, `kind` (`COIN`/`BILL`), `display_order`, `is_active`, unique `(value, kind)` |
+| `Denomination` | `value` DECIMAL(12,2), `label`, `kind` (`COIN`/`BILL`), `display_order`, `is_active`, `version`, unique `(value, kind)` |
 | `CloseAttempt` | `session` (unique), `started_by`, `step`, `keep_float`, `recounts`, `payload` JSON (counted/removed per denomination), `updated_at` |
 | `CloseRecord` | `session` (unique), `opened_at`, `opened_by`, `closed_by`, `closed_at`, `opening_float`, `counted_total`, `kept_float`, `cash_tendered`, `cash_refunded`, `payments_received`, `expected_cash`, `difference`, `direction` (`OVER`/`SHORT`/`BALANCED`), `reason`, `recounts`, `denomination_set_version` |
 | `CloseRecordLine` | `record`, `kind`, `label`, `value`, `counted_qty`, `removed_qty`, `kept_qty` |
-| `BackupRun` | `started_at`, `finished_at`, `status`, `size_bytes`, `filename`, `triggered_by`, `trigger_source`, `error` |
+| `BackupRun` | `started_at`, `finished_at`, `status`, `size_bytes`, `filename`, `triggered_by`, `trigger_source`, `error`, generated `running_marker` (§6) |
+| `CloseAuditEntry` | extends `AuditBase`; subject is `sales.TradingSession` (`PROTECT`) — close started, committed and discarded |
 
 `CloseRecord` and its lines are immutable (no update path; admin read-only). `CloseAttempt` is disposable.
 
+Two columns this table did not list are added by the card that built the tables, because the PRD
+already required them: `Denomination.version`, without which `CloseRecord.denomination_set_version`
+would name nothing, and `CloseAuditEntry`, because "Data and audit requirements" makes close
+started, committed and discarded audited and the register needs a trail of its own (Sales' table
+audits opening and posting, not attempts).
+
 ## 2. Expected cash
 
-`expected_cash(session_id)` — composed from two owner functions, never from tables:
+`expected_cash(session, now)` — composed from two owner functions, never from tables:
 
 ```python
-flow = sales.services.reporting.cash_flow_in_session(session_id)  # {"tendered": D, "refunded": D}
-payments = customers.services.cash_payments_in_session(session_id)  # Decimal
+flow = sales.services.reporting.cash_flow_in_session(session)          # {"tendered": D, "refunded": D}
+payments = customers.services.cash_payments_in_session(session.opened_at, now).total
 expected = session.opening_float + flow["tendered"] - flow["refunded"] + payments
 ```
 
-`tendered` counts cash tenders on non-voided sales; `refunded` counts cash refunds from voids and returns **posted into this session**; `payments` counts cash received on account (which the customer's own ledger records, so it is the customers app's number to give). Computed **inside** the commit transaction, so a sale completing mid-count is either included or waits.
+`cash_payments_in_session` takes the session's **`[opened_at, commit instant)` window** — the
+built customers function is `cash_payments_in_session(start, end)` and answers a
+`CashPaymentsInSession(count, total)`; `now` is the instant the commit transaction recomputes the
+figure, so the window is half-open and two adjacent sessions cannot both claim the closing
+instant (README §4).
+
+`tendered` counts **every** cash tender written in the session, each net of the change handed
+back; a sale voided later was in the drawer until the void paid it out. `refunded` counts cash
+refunds from voids and returns **posted into this session**; `payments` counts cash received on
+account (which the customer's own ledger records, so it is the customers app's number to give).
+A void therefore nets to zero — its tender in, its refund out — rather than reading short by its
+own value, which is PRD §4.1's cash walk to the letter ("+ Cash tenders — sales in the session",
+"− Cash refunded — voids and returns in the session"). Computed **inside** the commit
+transaction, so a sale completing mid-count is either included or waits.
+
+The **takings by method** the summary also shows are a different view, for the same session:
+`session_totals` excludes a voided sale entirely (its tender *and* its refund) and subtracts a
+return's refunds by method, so the methods sum to `gross − void total − return total`. Both views
+live in `sales.services.reporting`; neither caller composes them from tables.
 
 ## 3. The three steps
 

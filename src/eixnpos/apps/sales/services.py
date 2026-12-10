@@ -61,7 +61,12 @@ from eixnpos.core.money import quantize_money, quantize_quantity, round_half_up
 from eixnpos.core.pagination import DEFAULT_PAGE_SIZE
 from eixnpos.core.sequences import next_number
 
-from . import errors, ledger, validation
+from . import (
+    errors,
+    ledger,
+    reporting,  # noqa: F401 - `sales.services.reporting` is the documented path (§2.1)
+    validation,
+)
 from .models import (
     Approval,
     ApprovalAction,
@@ -244,6 +249,76 @@ def _current_open_session() -> TradingSession:
     if session is None:
         raise RuntimeError("the one-open unique index fired but no open session is visible")
     return session
+
+
+# ---------------------------------------------------------------------------------- posting
+
+
+def lock_session_for_post(session: Any) -> TradingSession:
+    """Lock the session the close register is about to post, refusing anything not `OPEN`.
+
+    The close register never issues `SELECT … FOR UPDATE` against a sales table (README §2.1
+    rule 2, close spec §4 step 1): it calls this, inside its commit transaction, and receives the
+    locked row. A session another transaction posted while this one waited is caught here with
+    the PRD's `session_posted` refusal (409), which is the same code `complete_sale()` answers
+    after the post — one state conflict, one code.
+
+    A row that no longer exists is not a state conflict, so it raises `DoesNotExist` rather than
+    pretending the session was posted.
+    """
+    locked = TradingSession.objects.select_for_update().get(pk=_session_pk(session))
+    if locked.state != SessionState.OPEN:
+        raise errors.session_posted(locked)
+    return locked
+
+
+def mark_session_posted(session: Any, actor: Any, at: Any = None) -> TradingSession:
+    """Move the session `OPEN → POSTED`, stamping who and when, and write its audit row (§4.6).
+
+    Called by the close register **inside** its commit transaction, after the close record and
+    its lines are written, so a session cannot be posted without its record (PRD "Data and
+    audit requirements"). The row is re-read under a lock, so a second close that got past its
+    own read is refused with `session_posted` rather than posting twice.
+
+    The `session_posted` **event is deliberately not emitted here** (close spec §4 step 7): the
+    register emits it after this call, still inside the same transaction, because the event's
+    contract is "the close has committed its record" and this function only knows about the
+    session. Emitting here would let a future caller fire the freeze without a close record.
+
+    The audit row is Sales' own trail (`TradingSessionAuditEntry`): `state` is the field that
+    changed, one row, `posted_at` the instant stored on it.
+    """
+    moment = at or timezone.now()
+    with transaction.atomic():
+        entity = TradingSession.objects.select_for_update().get(pk=_session_pk(session))
+        if entity.state != SessionState.OPEN:
+            raise errors.session_posted(entity)
+        entity.state = SessionState.POSTED
+        entity.posted_by = actor
+        entity.posted_at = moment
+        entity.save()
+        TradingSessionAuditEntry.record(
+            actor,
+            "posted",
+            entity,
+            {
+                "state": (SessionState.OPEN, SessionState.POSTED),
+                "posted_at": (None, moment),
+            },
+        )
+    return entity
+
+
+def _session_pk(session: Any) -> int:
+    """The pk of a session given as an instance or as its id — both are the caller's call."""
+    if isinstance(session, bool):
+        raise TypeError(f"expected a TradingSession or its id, got {type(session).__name__}")
+    if isinstance(session, int):
+        return session
+    pk = getattr(session, "pk", None)
+    if pk is None:
+        raise TypeError(f"expected a TradingSession or its id, got {type(session).__name__}")
+    return int(pk)
 
 
 # ------------------------------------------------------------------------------ completion (§3)

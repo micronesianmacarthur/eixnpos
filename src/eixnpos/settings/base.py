@@ -37,6 +37,9 @@ INSTALLED_APPS = [
     "eixnpos.apps.customers",
     # Sixth: the sale points at a customer and its lines at inventory products (§1).
     "eixnpos.apps.sales",
+    # Seventh: the close register's record points at a trading session, and it is the only path
+    # from OPEN to POSTED (ADR 0007, §9).
+    "eixnpos.apps.close",
 ]
 
 # The custom user model ships in the users app's first migration — a now-or-never decision
