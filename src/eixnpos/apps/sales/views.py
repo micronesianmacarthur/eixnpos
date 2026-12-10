@@ -23,16 +23,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.http import Http404
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from eixnpos.apps.customers.services import get as get_customer
 from eixnpos.apps.inventory.services import search_products
 from eixnpos.core.auth import require_role
+from eixnpos.core.pagination import page_params
 
-from . import serializers, services
-from .models import Sale
+from . import ledger, serializers, services
+from .models import Reversal, Sale
 
 #: Every active account reads the session, the search and a receipt, and may ring, void and open
 #: a session (PRD "Users and permissions", §1.2, §9.2).
@@ -218,3 +221,104 @@ def _payload(request) -> dict[str, Any]:
 def _idempotency_key(request) -> str | None:
     """The state-changing submission's key, if the client sent one (README §6)."""
     return request.headers.get("Idempotency-Key")
+
+
+# ---------------------------------------------------------------- sales manager: the reads (§4-§5)
+
+
+class SalesManagerReadView(APIView):
+    """Base for the read-only Sales Manager surface: every answer is `Cache-Control: no-store`.
+
+    The list shows the open session from outside, so a cached page is worse than a slow one
+    (sales-manager §8). Set here once rather than remembered on every route.
+    """
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class SalesManagerRowsView(SalesManagerReadView):
+    """GET `/api/sales-manager/rows` — the sales and returns list with its footer (§5.1).
+
+    Every filter, the sort and the pagination are the query string's; `sales.services.ledger`
+    reads them, builds the union and answers the page with the totals over the whole filtered
+    set. The view decides nothing, which is what keeps the page and the footer on one predicate
+    builder.
+    """
+
+    def get(self, request):
+        require_role(request.user)
+        return Response(serializers.LedgerRowsSerializer(ledger.rows(request.query_params)).data)
+
+
+class SalesManagerSaleView(SalesManagerReadView):
+    """GET `/api/sales-manager/sales/{number}` — a past sale, read-only (§5.2)."""
+
+    def get(self, request, number):
+        require_role(request.user)
+        try:
+            detail = ledger.sale_detail(number)
+        except Sale.DoesNotExist:
+            raise Http404 from None
+        return Response(serializers.SaleDetailSerializer(detail).data)
+
+
+class SalesManagerReturnView(SalesManagerReadView):
+    """GET `/api/sales-manager/returns/{number}` — a `RET-` document, read-only (§5.3)."""
+
+    def get(self, request, number):
+        require_role(request.user)
+        try:
+            detail = ledger.return_detail(number)
+        except Reversal.DoesNotExist:
+            raise Http404 from None
+        return Response(serializers.ReturnDetailSerializer(detail).data)
+
+
+class SalesManagerReceiptView(SalesManagerReadView):
+    """GET `/api/sales-manager/sales/{number}/receipt` — the till's own receipt payload (§5.4).
+
+    Reuses `services.receipt` and `ReceiptSerializer` unchanged, so a re-displayed `RECEIPT` /
+    `INVOICE` title and the change-due line cannot drift from what completion returned.
+    """
+
+    def get(self, request, number):
+        require_role(request.user)
+        return Response(serializers.ReceiptSerializer(services.receipt(_sale(number).pk)).data)
+
+
+class SalesManagerHandoffView(SalesManagerReadView):
+    """GET `/api/sales-manager/sales/{number}/handoff` — Void or Return, validated (§5.5).
+
+    `?action=VOID|RETURN` is the action the screen is about to take: it is what makes the race of
+    PRD §7 answerable — a sale shown as voidable and posted before the click gets the till's own
+    ``409 use_return`` sentence instead of a navigation the till would refuse. Without it the
+    route answers the action the row should show.
+    """
+
+    def get(self, request, number):
+        require_role(request.user)
+        result = services.handoff(request.user, _sale(number), request.query_params.get("action"))
+        return Response(serializers.HandoffSerializer(result).data)
+
+
+class SalesManagerPurchasesView(SalesManagerReadView):
+    """GET `/api/sales-manager/customers/{id}/purchases` — the customer's history.
+
+    Served on this surface rather than from `customers` so the customer app keeps its one declared
+    edge to sales and no second two-way dependency appears (customers spec §4, README §2.1 rule 6).
+    """
+
+    def get(self, request, customer_id):
+        require_role(request.user)
+        try:
+            get_customer(customer_id)
+        except ObjectDoesNotExist:
+            raise Http404 from None
+        page, page_size = page_params(
+            request.query_params.get("page"), request.query_params.get("page_size")
+        )
+        history = services.purchases_for_customer(customer_id, page=page, page_size=page_size)
+        return Response(serializers.PurchasePageSerializer(history).data)

@@ -60,8 +60,14 @@ Format: `PAY-` + 6-digit zero-padded integer, allocated by `core.sequences.next_
 | `GET` | `/api/customers/{id}/activity` | time-ordered ledger with running balance; newest first by default, `?order=asc` for reconciliation |
 | `GET` | `/api/customers/{id}/audit` | append-only customer master history, one row per changed field; manager/admin only (PRD §6.6, §9) — row added with §4 |
 | `GET` | `/api/customers/{id}/owner` | owner panel: charge balance, unapplied contribution remainder, contributions and settlement history (PRD §3.5) — row added with §4; the flag action is `POST` on the same path |
-| `GET` | `/api/customers/{id}/purchases` | completed sales, paginated (delegates to `sales.services`; ships with the sales card) |
+| `GET` | `/api/sales-manager/customers/{id}/purchases` | completed sales, paginated — served by the `sales` app's read-only surface (`sales.services.purchases_for_customer`); the path moved off `/api/customers` so no customers → sales edge is added beside the declared sales → customers one (§4 note below, spec/README §2.1 rule 6) |
 | `GET` | `/api/customers/search?q=` | the till's F2 modal: name only, ~20 results, credit hint |
+
+**Why the purchases row moved.** The history is a read of `sales`' tables, and `customers` already
+receives a declared edge from `sales` (`charge_account`, `release_credit`, `get`). Serving the same
+read from `customers` would make the pair two-way, which spec/README §2.1 rule 6 allows only where
+it is named — the owner contribution edge is the sole exception. So the route lives on the
+sales manager's surface and `customers.services` stays a callee, never a caller, of `sales`.
 
 `POST /api/contributions/{id}/settle` lives in inventory (inventory.md §7): it locks the
 contribution row, calls `apply_settlement_credit`, and is manager/admin only with

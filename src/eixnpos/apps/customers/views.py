@@ -14,9 +14,11 @@ Role split (PRD "Users and permissions", spec §4, §6):
 * manager and admin do everything, including create, edit, archive, restore, the owner flag and
   the **audit trail**, which a cashier never sees (PRD §6.6, acceptance #18).
 
-`GET /api/customers/{id}/purchases` is deliberately absent: it delegates to `sales.services`,
-which is the next app in the build order, so it ships with that card rather than as a stub here.
-The same path `/api/customers/{id}/owner` carries the panel (GET) and the flag action (POST).
+`GET /api/customers/{id}/purchases` is deliberately absent: a purchase history reads the sales
+tables, so it is served from the sales manager's surface at
+`/api/sales-manager/customers/{id}/purchases` rather than adding a second edge between the two
+apps (customers spec §4; spec/README §2.1 rule 6). The same path `/api/customers/{id}/owner`
+carries the panel (GET) and the flag action (POST).
 """
 
 from __future__ import annotations

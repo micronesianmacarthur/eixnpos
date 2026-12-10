@@ -58,9 +58,10 @@ from eixnpos.core.auth import require_role
 from eixnpos.core.idempotency import fingerprint
 from eixnpos.core.idempotency import guard as idempotency_guard
 from eixnpos.core.money import quantize_money, quantize_quantity, round_half_up
+from eixnpos.core.pagination import DEFAULT_PAGE_SIZE
 from eixnpos.core.sequences import next_number
 
-from . import errors, validation
+from . import errors, ledger, validation
 from .models import (
     Approval,
     ApprovalAction,
@@ -403,8 +404,12 @@ def complete_sale(
 
 
 def sale_reference(number: int) -> str:
-    """Render a sale's public number: zero-padded to six digits, past six unchanged (§2)."""
-    return f"{int(number):06d}"
+    """Render a sale's public number: zero-padded to six digits, past six unchanged (§2).
+
+    The format itself lives in `errors` beside the session's, so the ledger and a refusal cannot
+    spell the same document two ways.
+    """
+    return errors.sale_reference(number)
 
 
 def _complete(
@@ -1191,7 +1196,7 @@ class _PlannedReturnLine:
 
 def return_reference(number: int) -> str:
     """Render a return's public number: `RET-` and six digits, past six unchanged (§2)."""
-    return f"RET-{int(number):06d}"
+    return errors.return_reference(number)
 
 
 def void_sale(
@@ -1532,21 +1537,60 @@ def return_state(sale: Any) -> str:
     read as `COMPLETED` because the caller's copy is old.
     """
     pk = _sale_pk(sale)
-    state = Sale.objects.filter(pk=pk).values_list("state", flat=True).first()
-    if state is None:
+    states = return_states([pk])
+    if pk not in states:
         raise Sale.DoesNotExist(f"Sale {pk} no longer exists")
-    if state == SaleState.VOIDED:
-        return str(ReturnState.VOIDED)
+    return states[pk]
 
-    returned = _returned_quantities(pk)
-    if not returned:
-        return str(ReturnState.COMPLETED)
 
-    lines = list(SaleLine.objects.filter(sale_id=pk).only("id", "qty"))
-    remaining = [line.qty - returned.get(line.pk, ZERO) for line in lines]
-    if all(quantity == 0 for quantity in remaining):
-        return str(ReturnState.RETURNED)
-    return str(ReturnState.PARTIALLY_RETURNED)
+def return_states(sale_ids: Any) -> dict[int, str]:
+    """`return_state` for many sales in three queries — the ledger's page must not be N+1.
+
+    The rule is the same one `return_state` documents: a void wins, then a sale with nothing left
+    to return is `RETURNED`, one with something returned is `PARTIALLY RETURNED`, and the rest are
+    `COMPLETED`. Only ids that still exist appear in the answer; a caller that needs a miss to be
+    an error raises for it (`return_state` does).
+    """
+    ids = [int(pk) for pk in sale_ids]
+    if not ids:
+        return {}
+    stored = dict(Sale.objects.filter(pk__in=ids).values_list("pk", "state"))
+
+    returned: dict[int, Decimal] = {}
+    totals: dict[int, Decimal] = {}
+    rows = (
+        ReversalLine.objects.filter(
+            reversal__original_sale_id__in=ids,
+            reversal__kind=ReversalKind.RETURN,
+        )
+        .values("reversal__original_sale_id", "sale_line_id")
+        .annotate(returned=Sum("qty"))
+    )
+    for row in rows:
+        sale_id = row["reversal__original_sale_id"]
+        returned[row["sale_line_id"]] = row["returned"]
+        totals[sale_id] = totals.get(sale_id, ZERO) + row["returned"]
+
+    remaining: dict[int, bool] = {}
+    for sale_id, line_pk, qty in SaleLine.objects.filter(sale_id__in=ids).values_list(
+        "sale_id", "pk", "qty"
+    ):
+        if qty - returned.get(line_pk, ZERO) > 0:
+            remaining[sale_id] = True
+        else:
+            remaining.setdefault(sale_id, False)
+
+    states: dict[int, str] = {}
+    for pk, state in stored.items():
+        if state == SaleState.VOIDED:
+            states[pk] = str(ReturnState.VOIDED)
+        elif pk not in totals:
+            states[pk] = str(ReturnState.COMPLETED)
+        elif remaining.get(pk, False):
+            states[pk] = str(ReturnState.PARTIALLY_RETURNED)
+        else:
+            states[pk] = str(ReturnState.RETURNED)
+    return states
 
 
 def _sale_pk(sale: Any) -> int:
@@ -1806,3 +1850,101 @@ def _reversal_dto(reversal: Reversal) -> ReversalDTO:
             for row in RefundLine.objects.filter(reversal=reversal).order_by("pk")
         ),
     )
+
+
+# ------------------------------------------------------------------ the ledger's public reads (§5)
+
+#: The two actions the hand-off can offer. Values, not an enum, because they are the payload's own
+#: vocabulary (`sales-manager` §5.5) and the till screen reads them by name.
+HANDOFF_VOID = "VOID"
+HANDOFF_RETURN = "RETURN"
+
+
+@dataclass(frozen=True, slots=True)
+class HandoffDTO:
+    """What the till will be asked to do, where, or why neither action is available (§5.5)."""
+
+    action: str | None
+    url: str | None
+    reason: str | None
+
+
+def handoff(actor: Any, sale: Any, action: Any = None) -> HandoffDTO:
+    """Which till action a sale may be handed to, validated against its session now (§5.5, S5).
+
+    A bare read (`action` absent) answers the action the row should show: `VOID` while the sale's
+    session is open, `RETURN` for a posted sale to a manager or admin, and otherwise no action
+    with the sentence that explains it — a cashier never sees Return, and a posted sale with no
+    session open says so rather than offering an action the till would refuse (PRD §7).
+
+    `action` is the race guard of PRD §7 and `sales-manager` §9 row 12: the screen that showed
+    Void sends the action it is about to take, and if the session was posted in between, the
+    answer is the till's own ``409 use_return`` — "This sale's session was posted — use Return
+    instead." — never a silent navigation into a void the till will refuse. Asking for `RETURN`
+    as a cashier is the 403 decision S5 puts on this route, and asking to return a sale that is
+    still open is the mirror refusal, ``409 use_void``.
+
+    Nothing is written: this is a validated navigation, not a state change (decision D4).
+    """
+    require_role(actor)
+    entity = Sale.objects.select_related("session").get(pk=_sale_pk(sale))
+    reference = sale_reference(entity.number)
+    requested = "" if action is None else str(action).strip().upper()
+
+    if not requested:
+        return _handoff_probe(actor, entity, reference)
+
+    if requested == HANDOFF_VOID:
+        if entity.state == SaleState.VOIDED:
+            raise errors.already_voided(entity)
+        if entity.session.state != SessionState.OPEN:
+            raise errors.use_return(entity)
+        return HandoffDTO(action=HANDOFF_VOID, url=f"/sale?mode=void&sale={reference}", reason=None)
+
+    if requested == HANDOFF_RETURN:
+        require_role(actor, *MANAGER_ROLES)
+        if entity.state == SaleState.VOIDED:
+            raise errors.already_voided(entity)
+        if entity.session.state != SessionState.POSTED:
+            raise errors.use_void(entity)
+        if not TradingSession.objects.filter(state=SessionState.OPEN).exists():
+            raise errors.no_open_session_for_return()
+        return HandoffDTO(
+            action=HANDOFF_RETURN, url=f"/sale?mode=return&sale={reference}", reason=None
+        )
+
+    raise _invalid("action", "Choose VOID or RETURN.")
+
+
+def _handoff_probe(actor: Any, sale: Sale, reference: str) -> HandoffDTO:
+    """The action a row shows when the screen has not chosen one yet (PRD §7).
+
+    The one absence that is not a refusal: a cashier on a posted sale gets no action rather than a
+    disabled Return, because the button is handed to them by the same payload (spec §6).
+    """
+    if sale.state == SaleState.VOIDED:
+        return HandoffDTO(action=None, url=None, reason=f"Sale {reference} is already voided.")
+    if sale.session.state == SessionState.OPEN:
+        return HandoffDTO(action=HANDOFF_VOID, url=f"/sale?mode=void&sale={reference}", reason=None)
+    if getattr(actor, "role", None) not in MANAGER_ROLES:
+        return HandoffDTO(
+            action=None, url=None, reason="Returns are recorded by a manager or an admin."
+        )
+    if not TradingSession.objects.filter(state=SessionState.OPEN).exists():
+        return HandoffDTO(
+            action=None, url=None, reason="Open a trading session to record a return."
+        )
+    return HandoffDTO(action=HANDOFF_RETURN, url=f"/sale?mode=return&sale={reference}", reason=None)
+
+
+def purchases_for_customer(
+    customer_id: int, *, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
+) -> ledger.PurchasePage:
+    """A customer's completed sales, newest first — the customers detail's history.
+
+    The query lives in `sales.services.ledger` like every read on this surface, and the history is
+    served here rather than from `customers` so the one dependency between the two apps stays the
+    declared sales → customers direction; a read exposed from the app that owns the sales tables
+    adds no second edge (README §2.1 rule 6, customers spec §4).
+    """
+    return ledger.purchases_for_customer(customer_id, page=page, page_size=page_size)

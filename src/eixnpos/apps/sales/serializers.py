@@ -314,3 +314,174 @@ class ReturnPreviewSerializer(serializers.Serializer):
     lines = ReturnLinePreviewSerializer(many=True)
     returnable_value = MoneyField()
     suggested_refunds = RefundSuggestionSerializer(many=True)
+
+
+# ------------------------------------------------------------------- sales manager (§4-§5)
+
+
+class LedgerSessionSerializer(serializers.Serializer):
+    """A session as a ledger row and a detail name it: `S-000012` and its `OPEN`/`POSTED` badge."""
+
+    ref = serializers.CharField()
+    state = serializers.CharField()
+
+
+class LedgerTotalsSerializer(serializers.Serializer):
+    """The footer's four figures over the whole filtered set (sales-manager §4.3)."""
+
+    sales = serializers.IntegerField()
+    gross = MoneyField()
+    returns = serializers.IntegerField()
+    return_total = MoneyField()
+
+
+class LedgerRowSerializer(serializers.Serializer):
+    """One line of the Sales Manager list: a sale or a return document (sales-manager §5.1).
+
+    `returned_value` is the money the returns against a sale gave back and is absent on a return
+    row; `original_sale` is the sale a return document reverses and is absent on a sale row.
+    """
+
+    kind = serializers.CharField()
+    number = serializers.CharField()
+    occurred_at = ShopDateTimeField()
+    session = LedgerSessionSerializer()
+    customer = serializers.CharField(allow_null=True)
+    cashier = serializers.CharField()
+    payments = serializers.ListField(child=serializers.CharField())
+    total = MoneyField()
+    state = serializers.CharField()
+    returned_value = MoneyField(allow_null=True)
+    original_sale = serializers.CharField(allow_null=True)
+
+
+class LedgerRowsSerializer(serializers.Serializer):
+    """One page of the list with its footer, in the shared §6 pagination shape (spec §5.1)."""
+
+    count = serializers.IntegerField()
+    page = serializers.IntegerField()
+    page_size = serializers.IntegerField()
+    pages = serializers.IntegerField()
+    totals = LedgerTotalsSerializer()
+    results = LedgerRowSerializer(many=True)
+
+
+class SaleDetailLineSerializer(serializers.Serializer):
+    """One line of a past sale, with the quantity the returns have already taken back (§5.2)."""
+
+    id = serializers.IntegerField()
+    product_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    qty = QuantityField()
+    unit_price = MoneyField()
+    discount = MoneyField()
+    line_total = MoneyField()
+    returned_qty = QuantityField()
+
+
+class SaleDetailTenderSerializer(serializers.Serializer):
+    """One tender of a past sale: how much, how, when, by whom and the change it produced."""
+
+    id = serializers.IntegerField()
+    method = serializers.CharField()
+    amount = MoneyField()
+    at = ShopDateTimeField()
+    cashier = serializers.CharField()
+    change_due = MoneyField(allow_null=True)
+
+
+class SaleDetailReversalSerializer(serializers.Serializer):
+    """One return against the sale, as the detail's linked reversals list shows it (§5.2)."""
+
+    number = serializers.CharField()
+    posted_at = ShopDateTimeField()
+    amount = MoneyField()
+    actor = serializers.CharField()
+
+
+class SaleVoidSerializer(serializers.Serializer):
+    """The void record a voided sale carries: when, by whom and why (§5.2)."""
+
+    at = ShopDateTimeField()
+    by = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class SaleDetailSerializer(serializers.Serializer):
+    """A sale as the drawer renders it: header, lines, tenders, reversals and void marker (§5.2)."""
+
+    number = serializers.CharField()
+    state = serializers.CharField()
+    occurred_at = ShopDateTimeField()
+    session = LedgerSessionSerializer()
+    cashier = serializers.CharField()
+    customer = serializers.CharField(allow_null=True)
+    lines = SaleDetailLineSerializer(many=True)
+    tenders = SaleDetailTenderSerializer(many=True)
+    reversals = SaleDetailReversalSerializer(many=True)
+    void = SaleVoidSerializer(allow_null=True)
+
+
+class ReturnDetailLineSerializer(serializers.Serializer):
+    """One returned quantity with its restock tick, at the cost the sale captured (§5.3)."""
+
+    id = serializers.IntegerField()
+    product_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    qty = QuantityField()
+    unit_cost = MoneyField()
+    restock = serializers.BooleanField()
+
+
+class ReturnRefundSerializer(serializers.Serializer):
+    """One refund line: the method, the money and the note a forced cash refund carries."""
+
+    id = serializers.IntegerField()
+    method = serializers.CharField()
+    amount = MoneyField()
+    note = serializers.CharField(allow_null=True)
+
+
+class ReturnDetailSerializer(serializers.Serializer):
+    """A return document as the drawer renders it (spec §5.3)."""
+
+    number = serializers.CharField()
+    posted_at = ShopDateTimeField()
+    session = LedgerSessionSerializer()
+    original_sale = serializers.CharField()
+    lines = ReturnDetailLineSerializer(many=True)
+    refunds = ReturnRefundSerializer(many=True)
+    reason = serializers.CharField()
+    actor = serializers.CharField()
+    approver = serializers.CharField(allow_null=True)
+
+
+class PurchaseRowSerializer(serializers.Serializer):
+    """One sale on a customer's history — enough to open the sale or its receipt."""
+
+    number = serializers.CharField()
+    occurred_at = ShopDateTimeField()
+    session = LedgerSessionSerializer()
+    total = MoneyField()
+    state = serializers.CharField()
+    returned_value = MoneyField()
+
+
+class PurchasePageSerializer(serializers.Serializer):
+    """One page of a customer's purchase history, in the shared §6 shape (customers spec §4)."""
+
+    count = serializers.IntegerField()
+    page = serializers.IntegerField()
+    page_size = serializers.IntegerField()
+    pages = serializers.IntegerField()
+    results = PurchaseRowSerializer(many=True)
+
+
+class HandoffSerializer(serializers.Serializer):
+    """The till action a sale offers and where it goes, or why neither is available (§5.5)."""
+
+    action = serializers.CharField(allow_null=True)
+    url = serializers.CharField(allow_null=True)
+    reason = serializers.CharField(allow_null=True)
