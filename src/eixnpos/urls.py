@@ -39,6 +39,9 @@ urlpatterns = [
     # Inventory's whole `/api` surface, written without a leading slash in its own module exactly
     # as inventory.md §7 spells it (`/api/products`, `/api/receivings`, `/api/repacks`, …).
     path("api/", include("eixnpos.apps.inventory.urls")),
+    # The till's surface, written the same way: `/api/session`, `/api/sales/complete`, … exactly
+    # as sales.md §6 spells them. No session-post route exists there — that is Close's (ADR 0007).
+    path("api/", include("eixnpos.apps.sales.urls")),
     path("api/settings/", include("eixnpos.apps.app_settings.urls")),
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).

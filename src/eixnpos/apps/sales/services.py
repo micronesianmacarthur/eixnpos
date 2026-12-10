@@ -108,6 +108,12 @@ STOCKED_KIND = "STOCKED"
 #: portion and the money went back in cash — PRD §10.4's sentence, written once (§5 step 5).
 NO_BALANCE_NOTE = "Customer has no outstanding balance — this portion is refunded in cash."
 
+#: The two document titles PRD §8.1 fixes: money paid at the counter is a `RECEIPT`, any part
+#: charged to an account is an `INVOICE`. Constants because the till's completion response, the
+#: receipt route and Sales Manager's re-display must spell them the same way.
+RECEIPT_TITLE = "RECEIPT"
+INVOICE_TITLE = "INVOICE"
+
 
 def open_session(actor: Any, opening_float: Any) -> TradingSession:
     """Open the store's trading session, declaring the cash already in the drawer (§6, PRD §1.2).
@@ -147,6 +153,57 @@ def open_session(actor: Any, opening_float: Any) -> TradingSession:
 def session_reference(session: TradingSession) -> str:
     """Render a session's public number: `S-` and six digits, past six digits unchanged (§2)."""
     return errors.session_reference(session)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionDTO:
+    """The session bar's row (PRD §1.2, §1.4; spec §6).
+
+    `age_minutes` is the visible evidence that a session was left open (PRD §1.4): computed from
+    the shop's clock on every read rather than stored, so nothing has to keep it true.
+    """
+
+    id: int
+    number: int
+    reference: str
+    state: str
+    opened_by_id: int
+    opened_by: str
+    opened_at: Any
+    age_minutes: int
+    opening_float: Decimal
+
+
+def current_session(now: Any = None) -> SessionDTO | None:
+    """The store's open session, or `None` when none is open (PRD §1.2, §1.4; spec §6).
+
+    Read-only, and deliberately so: an old session is **shown**, never closed, because no timer,
+    schedule or threshold opens or posts one (PRD §1.4). `now` is injectable so a test can age a
+    session without waiting for one.
+    """
+    session = (
+        TradingSession.objects.filter(state=SessionState.OPEN).select_related("opened_by").first()
+    )
+    if session is None:
+        return None
+    return session_dto(session, now=now)
+
+
+def session_dto(session: TradingSession, now: Any = None) -> SessionDTO:
+    """Shape one session for the session bar — the same row after an open and after a poll."""
+    moment = now or timezone.now()
+    age = moment - session.opened_at
+    return SessionDTO(
+        id=session.pk,
+        number=session.number,
+        reference=session_reference(session),
+        state=session.state,
+        opened_by_id=session.opened_by_id,
+        opened_by=session.opened_by.display_name,
+        opened_at=session.opened_at,
+        age_minutes=max(0, int(age.total_seconds() // 60)),
+        opening_float=quantize_money(session.opening_float),
+    )
 
 
 def _clean_opening_float(value: Any) -> Decimal:
@@ -843,6 +900,182 @@ def _sale_dto(sale: Sale) -> SaleDTO:
             for approval in Approval.objects.filter(sale=sale).order_by("pk")
         ),
     )
+
+
+# ----------------------------------------------------------------------------------- receipt (§6)
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptLineDTO:
+    """One itemised line of a receipt, at the snapshots the sale captured (PRD §8.1)."""
+
+    sku: str
+    name: str
+    qty: Decimal
+    unit_price: Decimal
+    discount: Decimal
+    line_total: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptTenderDTO:
+    """One tender as the receipt prints it: how, how much, and the change it produced."""
+
+    method: str
+    label: str
+    amount: Decimal
+    change_due: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptDocumentDTO:
+    """One document a sale prints: the `RECEIPT` for money taken, the `INVOICE` for credit.
+
+    A mixed sale renders both under one sale number (PRD §8.1): each entry carries the figure
+    that document totals, so neither the till nor Sales Manager has to split a tender mix itself.
+    """
+
+    title: str
+    total: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptVoidDTO:
+    """The marker a voided sale carries: when, by whom and why (PRD §9.4, §8.1)."""
+
+    at: Any
+    by: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReceiptDTO:
+    """The one receipt payload the till and Sales Manager both render (PRD §8.1; spec §6).
+
+    `title` is `INVOICE` when any tender was on account and `RECEIPT` otherwise, and `documents`
+    carries the tender mix as one entry per document a mixed sale prints — the money taken and the
+    amount charged to the account — under the one sale number.
+    """
+
+    number: str
+    at: Any
+    session_reference: str
+    cashier: str
+    customer: str | None
+    title: str
+    lines: tuple[ReceiptLineDTO, ...]
+    subtotal: Decimal
+    tax_included: Decimal
+    discounts: Decimal
+    total: Decimal
+    tenders: tuple[ReceiptTenderDTO, ...]
+    change_due: Decimal
+    documents: tuple[ReceiptDocumentDTO, ...]
+    voided: ReceiptVoidDTO | None
+
+
+def get_sale(reference: Any) -> Sale:
+    """The sale a till route names by its number (spec §2, §6).
+
+    The path carries the number the receipt prints — `123` or its padded `000123` — so the lookup
+    is by `Sale.number` and never by primary key; a sale number is the sale's single public
+    identifier (PRD "Definitions"). An unknown or malformed number raises `Sale.DoesNotExist`,
+    which the view turns into the API's 404 rather than a 500 (README §6).
+
+    The row is returned, not a DTO, because every caller hands it straight back to a service:
+    `receipt`, `void_sale`, `return_preview`, `return_sale`. The rules stay in those functions.
+    """
+    try:
+        number = int(str(reference).strip())
+    except TypeError, ValueError:
+        raise Sale.DoesNotExist(f"no sale is numbered {reference!r}") from None
+    return Sale.objects.select_related("session", "cashier", "customer").get(number=number)
+
+
+def receipt(sale: Any) -> ReceiptDTO:
+    """The shared receipt payload for one sale (PRD §8.1; spec §6).
+
+    Read-only and identifier-driven: the till renders it beside the completion response and
+    re-reads it at `/api/sales/{number}/receipt`, and Sales Manager renders the same shape for a
+    past sale, so the title, the tax line and the change-due line cannot drift between screens.
+    `sale` is a `Sale` or its id.
+
+    The title flips to `INVOICE` when any tender was on account (PRD §8.1, acceptance #9). Each
+    document's figure is the sum of the tenders **net of their change**, because money handed back
+    at the counter was never the shop's (decision S11); the tenders themselves are still printed
+    as they were taken, change included.
+    """
+    entity = Sale.objects.select_related("session", "cashier", "customer").get(pk=_sale_pk(sale))
+    tenders = list(TenderLine.objects.filter(sale=entity).order_by("pk"))
+
+    paid = quantize_money(
+        sum((_net_amount(row) for row in tenders if row.method != TenderMethod.ON_ACCOUNT), ZERO)
+    )
+    credit = quantize_money(
+        sum((_net_amount(row) for row in tenders if row.method == TenderMethod.ON_ACCOUNT), ZERO)
+    )
+    documents: list[ReceiptDocumentDTO] = []
+    if paid > 0:
+        documents.append(ReceiptDocumentDTO(title=RECEIPT_TITLE, total=paid))
+    if credit > 0:
+        documents.append(ReceiptDocumentDTO(title=INVOICE_TITLE, total=credit))
+
+    on_account = any(row.method == TenderMethod.ON_ACCOUNT for row in tenders)
+    return ReceiptDTO(
+        number=sale_reference(entity.number),
+        at=entity.completed_at,
+        session_reference=errors.session_reference(entity.session),
+        cashier=entity.cashier.display_name,
+        customer=None if entity.customer_id is None else entity.customer.name,
+        title=INVOICE_TITLE if on_account else RECEIPT_TITLE,
+        lines=tuple(
+            ReceiptLineDTO(
+                sku=line.sku_snapshot,
+                name=line.name_snapshot,
+                qty=line.qty,
+                unit_price=line.unit_price,
+                discount=line.discount_amount,
+                line_total=line.line_total,
+            )
+            for line in SaleLine.objects.filter(sale=entity).order_by("pk")
+        ),
+        subtotal=entity.subtotal,
+        tax_included=entity.tax_total,
+        discounts=entity.discount_total,
+        total=entity.total,
+        tenders=tuple(
+            ReceiptTenderDTO(
+                method=row.method,
+                label=TenderMethod(row.method).label,
+                amount=row.amount,
+                change_due=row.change_due,
+            )
+            for row in tenders
+        ),
+        change_due=quantize_money(sum((row.change_due or ZERO for row in tenders), ZERO)),
+        documents=tuple(documents),
+        voided=_void_info(entity),
+    )
+
+
+def _void_info(sale: Sale) -> ReceiptVoidDTO | None:
+    """The `voided` marker, or `None` for a sale that was not voided (PRD §9.4).
+
+    The reversal is the document that holds the reason, so the marker reads it rather than
+    storing a copy on the sale: a void is final, and the sale row keeps only its number, its
+    lines and its tenders (PRD §9.4).
+    """
+    if sale.state != SaleState.VOIDED:
+        return None
+    reversal = (
+        Reversal.objects.filter(original_sale=sale, kind=ReversalKind.VOID)
+        .select_related("actor")
+        .order_by("pk")
+        .first()
+    )
+    if reversal is None:
+        return None
+    return ReceiptVoidDTO(at=reversal.at, by=reversal.actor.display_name, reason=reversal.reason)
 
 
 # --------------------------------------------------------------------------------- reversal (§4-§5)

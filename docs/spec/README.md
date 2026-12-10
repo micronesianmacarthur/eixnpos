@@ -47,6 +47,7 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | From → To | Allowed for | Kind |
 | --- | --- | --- |
 | sales → inventory | `consume_fifo`, `restore_stock`, `assert_stockable` | service call, inside the sale transaction |
+| sales → inventory | `search_products` | read (the till's capped product search, sales.md §6) |
 | sales → customers | `charge_account`, `release_credit` | service call, inside the sale transaction |
 | sales → app_settings | `tax_rate_for`, `shop_tz` | read |
 | sales → users | `verify_approver` | service call, inside the sale transaction |
