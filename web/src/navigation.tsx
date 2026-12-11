@@ -1,0 +1,263 @@
+import {
+  IconCashRegister,
+  IconLayoutDashboard,
+  IconLock,
+  IconPackages,
+  IconReceipt2,
+  IconSettings,
+  IconTruck,
+  IconUserShield,
+  IconUsers,
+  type TablerIcon,
+} from "@tabler/icons-react";
+import type { ReactNode } from "react";
+
+import type { Role } from "./auth/session";
+import { Forbidden } from "./screens/Forbidden";
+import { NotFound } from "./screens/NotFound";
+import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
+
+/**
+ * The shell's navigation contract: the route table of frontend.md §2 and the flat menu of
+ * base.md "Navigation", in one place so a screen card adds a row instead of inventing a route.
+ *
+ * Menu order is the declaration order of the entries that carry `menu`, so the two documents
+ * cannot drift apart.
+ */
+
+/** Users and App Settings are Manager/Admin only (base.md "Visibility by role"). */
+export const STAFF_ROLES = ["MANAGER", "ADMIN"] as const satisfies readonly Role[];
+
+export type RouteGuard = "none" | "public" | "auth" | "staff";
+
+export type RouteEntry = {
+  path: string;
+  /** The screen's title in the frame's header. */
+  screen: string;
+  /** The document that owns the screen, quoted on the placeholder until that card lands. */
+  owner: string;
+  guard: RouteGuard;
+  element: ReactNode;
+  menu?: { label: string; icon: TablerIcon };
+};
+
+const stub = (screen: string, owner: string) => (
+  <ScreenPlaceholder screen={screen} owner={owner} />
+);
+
+export const ROUTE_TABLE: readonly RouteEntry[] = [
+  // `public` — outside the app frame: a signed-out visitor's route, which a signed-in caller is
+  // sent past.
+  {
+    path: "/login",
+    screen: "Sign in",
+    owner: "docs/prd/users.md §3.1",
+    guard: "public",
+    element: stub("Sign in", "docs/prd/users.md §3.1"),
+  },
+  // `auth` — inside the frame. The forced-change route is the one route the flag leaves open.
+  {
+    path: "/change-password",
+    screen: "Change password",
+    owner: "docs/prd/users.md §3.6",
+    guard: "auth",
+    element: stub("Change password", "docs/prd/users.md §3.6"),
+  },
+  {
+    path: "/dashboard",
+    screen: "Dashboard",
+    owner: "docs/prd/dashboard.md",
+    guard: "auth",
+    element: stub("Dashboard", "docs/prd/dashboard.md"),
+    menu: { label: "Dashboard", icon: IconLayoutDashboard },
+  },
+  // A trading session is not an authentication fact: the till card adds the "signed in + session"
+  // gate of §2, because it is the card that opens a session.
+  {
+    path: "/sale",
+    screen: "Sale Screen",
+    owner: "docs/prd/sales.md",
+    guard: "auth",
+    element: stub("Sale Screen", "docs/prd/sales.md"),
+    menu: { label: "Sale Screen", icon: IconCashRegister },
+  },
+  {
+    path: "/sales-manager",
+    screen: "Sales Manager",
+    owner: "docs/prd/sales-manager.md",
+    guard: "auth",
+    element: stub("Sales Manager", "docs/prd/sales-manager.md"),
+    menu: { label: "Sales Manager", icon: IconReceipt2 },
+  },
+  {
+    path: "/inventory",
+    screen: "Inventory",
+    owner: "docs/prd/inventory.md",
+    guard: "auth",
+    element: stub("Inventory", "docs/prd/inventory.md"),
+    menu: { label: "Inventory", icon: IconPackages },
+  },
+  {
+    path: "/inventory/products/:id",
+    screen: "Product",
+    owner: "docs/prd/inventory.md",
+    guard: "auth",
+    element: stub("Product", "docs/prd/inventory.md"),
+  },
+  {
+    path: "/inventory/receive",
+    screen: "Receive stock",
+    owner: "docs/prd/inventory.md",
+    guard: "staff",
+    element: stub("Receive stock", "docs/prd/inventory.md"),
+  },
+  // `/repack` and `/opening-stock` are top-level in §2's table, not children of `/inventory`.
+  {
+    path: "/repack",
+    screen: "Repack",
+    owner: "docs/prd/inventory.md",
+    guard: "staff",
+    element: stub("Repack", "docs/prd/inventory.md"),
+  },
+  {
+    path: "/opening-stock",
+    screen: "Opening stock",
+    owner: "docs/prd/inventory.md",
+    guard: "staff",
+    element: stub("Opening stock", "docs/prd/inventory.md"),
+  },
+  // Any signed-in user may count; only a manager posts (inventory-adjustments.md).
+  {
+    path: "/inventory/adjustments",
+    screen: "Stock counts",
+    owner: "docs/prd/inventory-adjustments.md",
+    guard: "auth",
+    element: stub("Stock counts", "docs/prd/inventory-adjustments.md"),
+  },
+  {
+    path: "/inventory/adjustments/report",
+    screen: "Variance report",
+    owner: "docs/prd/inventory-adjustments.md",
+    guard: "auth",
+    element: stub("Variance report", "docs/prd/inventory-adjustments.md"),
+  },
+  {
+    path: "/inventory/adjustments/:id",
+    screen: "Stock count",
+    owner: "docs/prd/inventory-adjustments.md",
+    guard: "auth",
+    element: stub("Stock count", "docs/prd/inventory-adjustments.md"),
+  },
+  {
+    path: "/suppliers",
+    screen: "Suppliers",
+    owner: "docs/prd/suppliers.md",
+    guard: "auth",
+    element: stub("Suppliers", "docs/prd/suppliers.md"),
+    menu: { label: "Suppliers", icon: IconTruck },
+  },
+  {
+    path: "/customers",
+    screen: "Customers",
+    owner: "docs/prd/customers.md",
+    guard: "auth",
+    element: stub("Customers", "docs/prd/customers.md"),
+    menu: { label: "Customers", icon: IconUsers },
+  },
+  {
+    path: "/customers/:id",
+    screen: "Customer",
+    owner: "docs/prd/customers.md",
+    guard: "auth",
+    element: stub("Customer", "docs/prd/customers.md"),
+  },
+  {
+    path: "/users",
+    screen: "Users",
+    owner: "docs/prd/users.md §5",
+    guard: "staff",
+    element: stub("Users", "docs/prd/users.md §5"),
+    menu: { label: "Users", icon: IconUserShield },
+  },
+  {
+    path: "/settings",
+    screen: "App Settings",
+    owner: "docs/prd/app-settings.md",
+    guard: "staff",
+    element: stub("App Settings", "docs/prd/app-settings.md"),
+    menu: { label: "App Settings", icon: IconSettings },
+  },
+  {
+    path: "/close",
+    screen: "Close Register",
+    owner: "docs/prd/close.md",
+    guard: "auth",
+    element: stub("Close Register", "docs/prd/close.md"),
+    menu: { label: "Close Register", icon: IconLock },
+  },
+  {
+    path: "/receipt/:number",
+    screen: "Receipt",
+    owner: "docs/spec/sales.md §11",
+    guard: "auth",
+    element: stub("Receipt", "docs/spec/sales.md §11"),
+  },
+  // The two routes with no guard at all (§2): the 403 page a role gate renders, and the not-found
+  // page for an address that is not a screen.
+  {
+    path: "/403",
+    screen: "Forbidden",
+    owner: "docs/base.md “Navigation”",
+    guard: "none",
+    element: <Forbidden />,
+  },
+  {
+    path: "*",
+    screen: "Not found",
+    owner: "docs/base.md “Navigation”",
+    guard: "none",
+    element: <NotFound />,
+  },
+];
+
+/** The frame's routes: everything guarded by `auth` or `staff`. */
+export const FRAME_ROUTES: readonly RouteEntry[] = ROUTE_TABLE.filter(
+  (route) => route.guard === "auth" || route.guard === "staff",
+);
+
+/** The flat menu, in base.md's order, with the roles each area is visible to. */
+export type MenuEntry = {
+  path: string;
+  label: string;
+  icon: TablerIcon;
+  roles: readonly Role[];
+};
+
+export const MENU_ENTRIES: readonly MenuEntry[] = ROUTE_TABLE.filter((route) => route.menu).map(
+  (route) => ({
+    path: route.path,
+    label: route.menu!.label,
+    icon: route.menu!.icon,
+    roles: route.guard === "staff" ? STAFF_ROLES : (["CASHIER", "MANAGER", "ADMIN"] as const),
+  }),
+);
+
+/** The title of the screen at `pathname`, longest matching pattern first. */
+export function screenTitleFor(pathname: string): string | null {
+  const matches = ROUTE_TABLE.filter((route) => matchRoute(route.path, pathname));
+  const best = matches.reduce<RouteEntry | null>(
+    (current, route) => (current === null || route.path.length > current.path.length ? route : current),
+    null,
+  );
+  return best?.screen ?? null;
+}
+
+/** A tiny, dependency-free pattern match for `:param` segments — the table is the authority. */
+export function matchRoute(pattern: string, pathname: string): boolean {
+  const patternParts = pattern.split("/").filter(Boolean);
+  const pathParts = pathname.split("/").filter(Boolean);
+  if (patternParts.length !== pathParts.length) {
+    return false;
+  }
+  return patternParts.every((part, index) => part.startsWith(":") || part === pathParts[index]);
+}
