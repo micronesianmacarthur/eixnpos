@@ -56,7 +56,7 @@ The close report PDF is rendered in the app image, so the renderer's native libr
 
 Build-time guards that belong to the build, not to review:
 
-- a check that no built HTML, CSS or JS contains an `http(s)://` reference, so a reintroduced CDN fails the build;
+- a check that no built HTML, CSS or JS contains an `http(s)://` reference, so a reintroduced CDN fails the build. It runs as the last step of `npm run build` (`web/scripts/check-external-urls.mjs`), and it holds three things harmless that are not references to an origin: XML namespace identifiers (`http://www.w3.org/2000/svg` and friends, which React emits and no browser fetches), an origin on the machine itself (`localhost`), and the documentation links a bundled dependency prints inside an error message. Every other URL fails, including the icon services the template used to call;
 - the CSP from [`../base.md`](../base.md) "Theme" served on every HTML response.
 
 ## 6. First start

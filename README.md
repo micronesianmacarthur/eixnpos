@@ -28,7 +28,7 @@ manage.py                 Django entry point (present)
 src/eixnpos/              settings/, urls.py, wsgi.py, asgi.py (present)
 src/eixnpos/apps/         one Django app per feature — empty, the first app is users
 src/eixnpos/core/         shared kernel: money, sequences, events, audit, auth (package exists, helpers pending)
-web/                      React 19 + MUI 9 SPA, built into static/ at image build — not created yet
+web/                      React 19 + MUI 9 SPA (Vite), built into staticfiles at image build
 docs/                     PRDs, specs, ADRs, glossary
 ```
 
@@ -53,7 +53,31 @@ uv run python manage.py migrate
 uv run python manage.py runserver
 ```
 
-Local development needs MySQL 8.4; the connection values and the Django secret live in a gitignored `.env`. The SPA (`web/`) does not exist yet.
+Local development needs MySQL 8.4; the connection values and the Django secret live in a gitignored `.env`.
+
+### The SPA
+
+Requires Node ≥ 22. Django serves the built SPA on the same origin (ADR 0014), so a client route is
+reachable the way the shop reaches it:
+
+```sh
+cd web
+npm ci
+npm run build            # tsc, vite build, then the external-URL guard on dist/
+cd ..
+uv run python manage.py collectstatic --noinput
+uv run python manage.py runserver
+```
+
+For screen work, run Vite's dev server instead — it proxies `/api`, `/admin`, `/media` and
+`/healthz` to Django on port 8000, so cookies, CSRF and the API behave as they do in the image:
+
+```sh
+cd web && npm run dev     # http://127.0.0.1:5173
+```
+
+`npm test` runs the Vitest suite (jsdom), and `npm run check:external` re-runs the build guard on an
+existing `dist/`.
 
 Working agreements for agents and humans — separation of concerns, root hygiene, and how a completed task merges into `main` — are in [`AGENTS.md`](AGENTS.md).
 
