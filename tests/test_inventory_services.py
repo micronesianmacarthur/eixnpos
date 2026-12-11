@@ -11,6 +11,8 @@ from itertools import count
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -418,6 +420,33 @@ def test_low_stock_is_stocked_positive_minimum_and_at_or_below_it():
     assert [row.id for row in rows] == [at.pk, below.pk]
     assert archived.pk not in [row.id for row in rows]
     assert all(isinstance(row, services.ProductDTO) for row in rows)
+
+
+def test_low_stock_count_is_the_low_stock_queryset_size_in_one_count_query():
+    """Dashboard spec §5/§7: the card counts Inventory's definition, and that costs one COUNT(*).
+
+    The fixture is the same mix the list test uses — below, at and above the level, a zero
+    minimum, a non-stock product and an archived one — so the count and the list can only agree
+    if both read `low_stock_queryset()`; a second predicate would drift from the list.
+    """
+    make_product(name="B", min_stock_level=Decimal("5"), on_hand_qty=Decimal("2"))
+    make_product(name="A", min_stock_level=Decimal("5"), on_hand_qty=Decimal("5"))
+    make_product(name="C", min_stock_level=Decimal("5"), on_hand_qty=Decimal("9"))
+    make_product(name="D", min_stock_level=Decimal("0"), on_hand_qty=Decimal("0"))
+    make_product(name="E", kind=Product.Kind.NON_STOCK, min_stock_level=Decimal("5"))
+    make_product(
+        name="F",
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("1"),
+        is_active=False,
+    )
+
+    with CaptureQueriesContext(connection) as captured:
+        count = services.low_stock_count()
+
+    assert count == len(services.low_stock()) == 2
+    assert len(captured.captured_queries) == 1, captured.captured_queries
+    assert "COUNT(" in captured.captured_queries[0]["sql"].upper()
 
 
 def test_active_product_count_for_supplier_counts_only_active_rows():

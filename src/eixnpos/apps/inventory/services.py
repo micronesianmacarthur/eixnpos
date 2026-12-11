@@ -248,6 +248,16 @@ def low_stock() -> list[ProductDTO]:
     return [_product_dto(row) for row in low_stock_queryset()]
 
 
+def low_stock_count() -> int:
+    """The low-stock size the dashboard card renders (dashboard spec §5, PRD dashboard §Defs).
+
+    One `COUNT(*)` over `low_stock_queryset()`: the dashboard uses the PRD's definition, not a
+    second predicate, and it wants a number — walking the list to take its length would fetch
+    and shape every row for an answer one statement already has.
+    """
+    return low_stock_queryset().count()
+
+
 def is_low_stock(product: Product | ProductDTO) -> bool:
     """One row's answer to the question `low_stock_queryset` answers in bulk (PRD §1.7).
 
