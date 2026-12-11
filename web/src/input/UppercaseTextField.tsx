@@ -10,7 +10,7 @@
  */
 
 import TextField, { type TextFieldProps } from "@mui/material/TextField";
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { useUppercaseInput } from "./uppercase";
 
@@ -25,11 +25,27 @@ export function UppercaseTextField({
   name,
   value,
   onValueChange,
+  inputRef: externalInputRef,
   ...textFieldProps
 }: UppercaseTextFieldProps) {
   const { transform, autoCapitalize } = useUppercaseInput(name);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const pendingCaret = useRef<number | null>(null);
+
+  // The caret restore needs the real element; a screen that wants the field's focus keeps its own
+  // ref (F1), so the two are fed from the one callback rather than fighting over `inputRef`.
+  const assignInputRef = useCallback(
+    (node: HTMLInputElement | HTMLTextAreaElement | null) => {
+      inputRef.current = node;
+      if (typeof externalInputRef === "function") {
+        externalInputRef(node);
+      } else if (externalInputRef) {
+        (externalInputRef as { current: HTMLInputElement | HTMLTextAreaElement | null }).current =
+          node;
+      }
+    },
+    [externalInputRef],
+  );
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -44,7 +60,7 @@ export function UppercaseTextField({
       {...textFieldProps}
       name={name}
       value={value}
-      inputRef={inputRef}
+      inputRef={assignInputRef}
       slotProps={{ htmlInput: { autoCapitalize } }}
       onChange={(event) => {
         // Keep the caret where it was: uppercasing does not move characters around.

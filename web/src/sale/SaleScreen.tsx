@@ -1,0 +1,489 @@
+/**
+ * `/sale` — the till (PRD §2-§7, §11; frontend.md §2, §6).
+ *
+ * The screen's job is the cart: the session bar proves a session is open, the right column adds
+ * products, the left column edits them, and completion turns the whole thing into a sale the
+ * server writes. Everything here is a seam onto something already built — `apiFetch` for
+ * transport, TanStack Query for server state, `parseMoney`/`formatMoney` for money, the query
+ * layer's `Resource` policy for freshness.
+ *
+ * Two things this screen deliberately does not do:
+ *
+ * 1. **It does not compute a sale.** The footer's figures are hints; the authoritative subtotal,
+ *    tax, discount and total arrive in the completion response and are what `/receipt/:number`
+ *    renders (frontend.md §5).
+ * 2. **It does not implement a session guard as a redirect.** With no open session the bar says so
+ *    and the till is blocked; a redirect from here back to here is the loop frontend.md §2 forbids.
+ */
+
+import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
+import Card from "@mui/material/Card";
+import CardContent from "@mui/material/CardContent";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import Big from "big.js";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+
+import { ErrorPanel } from "../api/ErrorPanel";
+import { presentApiError } from "../api/errors";
+import { useIntentKey } from "../api/idempotency";
+import { invalidateResources, useResourceQuery } from "../api/query";
+import { isMoneyString } from "../money/money";
+import { toQuantitySubmission } from "../quantity/quantity";
+import {
+  completeSale,
+  fetchCurrentSession,
+  type CompletionRequest,
+  type Productish,
+  type SearchHit,
+} from "./api";
+import {
+  cartReducer,
+  cartTotals,
+  cashSettlement,
+  EMPTY_CART,
+  type CartLine,
+  type Discount,
+} from "./cart";
+import { CartPanel } from "./CartPanel";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { CustomerDialog } from "./CustomerDialog";
+import { ProductSearchPanel } from "./ProductSearchPanel";
+import { QuantityPromptDialog } from "./QuantityPromptDialog";
+import { SessionBar } from "./SessionBar";
+import { ShortcutsDialog } from "./ShortcutsDialog";
+
+const RECENTS_LIMIT = 20;
+
+/** The completion body, exactly as validation.py accepts it — no `unit_price`, nothing overridden. */
+function completionRequest(
+  cart: { customer: { id: number } | null; lines: readonly CartLine[] },
+  settlement: { amount: string; changeDue: string | null },
+): CompletionRequest {
+  return {
+    cart: {
+      customer: cart.customer?.id ?? null,
+      lines: cart.lines.map((line) => ({
+        product_id: line.productId,
+        qty: toQuantitySubmission(line.qty),
+        ...(line.discount?.kind === "pct" ? { discount_pct: line.discount.value } : {}),
+        ...(line.discount?.kind === "amount" ? { discount_amount: line.discount.value } : {}),
+      })),
+    },
+    tenders: [
+      {
+        method: "CASH",
+        amount: settlement.amount,
+        ...(settlement.changeDue === null ? {} : { change_due: settlement.changeDue }),
+      },
+    ],
+  };
+}
+
+export function SaleScreen() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const sessionQuery = useResourceQuery("tradingSession", fetchCurrentSession);
+  const session = sessionQuery.data?.session ?? null;
+
+  const [cart, dispatch] = useReducer(cartReducer, EMPTY_CART);
+  const [recents, setRecents] = useState<Productish[]>([]);
+  const [cashReceived, setCashReceived] = useState("");
+  const [cashError, setCashError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [promptProduct, setPromptProduct] = useState<SearchHit | null>(null);
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<CartLine | null>(null);
+  const [focusedLineKey, setFocusedLineKey] = useState<string | null>(null);
+  const [leaveTo, setLeaveTo] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const qtyInputs = useRef(new Map<string, HTMLInputElement | null>());
+  // A failure keeps the operator's intent open: the next attempt replays the same key (README §6),
+  // and only a change to the cart starts a new intent with a new key.
+  const failedIntent = useRef(false);
+
+  const intent = useIntentKey("sales.complete");
+  const totals = cartTotals(cart.lines);
+
+  const completion = useMutation({
+    mutationFn: (input: { body: CompletionRequest; key: string }) =>
+      completeSale(input.body, input.key),
+    onSuccess: (result) => {
+      intent.end();
+      failedIntent.current = false;
+      dispatch({ type: "clear" });
+      // A completed sale moved stock and the dashboard's takings; the receipt is its own read.
+      void invalidateResources(queryClient, "stock", "dashboard");
+      void navigate(`/receipt/${result.receipt.number}`);
+    },
+    onError: () => {
+      failedIntent.current = true;
+    },
+  });
+
+  useEffect(() => {
+    if (failedIntent.current) {
+      // The cart the operator is now holding is not the cart that failed, so it is a new intent —
+      // and the refusal it produced no longer describes anything on screen.
+      intent.end();
+      failedIntent.current = false;
+      completion.reset();
+    }
+  }, [cart, intent]);
+
+  // PRD §1.5: when the register is closed under a cart, the cart is lost. Dropping it here is what
+  // makes a later session start empty rather than resurrecting a sale nobody finished.
+  const hadSession = useRef(false);
+  useEffect(() => {
+    if (session) {
+      hadSession.current = true;
+    } else if (hadSession.current) {
+      hadSession.current = false;
+      dispatch({ type: "clear" });
+    }
+  }, [session]);
+
+  // A refresh loses the cart (ADR 0006), so the browser asks before it does.
+  useEffect(() => {
+    if (cart.lines.length === 0) {
+      return;
+    }
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [cart.lines.length]);
+
+  // Leaving the till with a cart asks first, in the app as well as at the browser (frontend.md
+  // §3, §9). The frame's links are plain anchors, so a capture-phase click is where the app can
+  // catch them; the router has no data-router blocker in v1.
+  useEffect(() => {
+    if (cart.lines.length === 0) {
+      return;
+    }
+    const intercept = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const anchor = (event.target as HTMLElement | null)?.closest?.("a");
+      const href = anchor?.getAttribute("href");
+      if (!href || !href.startsWith("/") || href.startsWith("//")) {
+        return;
+      }
+      if (href === "/sale" || href.startsWith("/sale?")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setLeaveTo(href);
+    };
+    document.addEventListener("click", intercept, true);
+    return () => document.removeEventListener("click", intercept, true);
+  }, [cart.lines.length]);
+
+  function remember(product: Productish) {
+    setRecents((previous) =>
+      [product, ...previous.filter((entry) => entry.id !== product.id)].slice(0, RECENTS_LIMIT),
+    );
+  }
+
+  function addProduct(product: Productish, qty = "1") {
+    if (!session) {
+      return;
+    }
+    if (product.retail_price === null) {
+      setNotice(`${product.sku} ${product.name} has no retail price — set one before selling it.`);
+      return;
+    }
+    dispatch({ type: "add", product, qty });
+    remember(product);
+    setNotice(null);
+    setPromptProduct(null);
+    // The operator's next keystroke belongs in the search box, not on the button just tapped.
+    searchInputRef.current?.focus();
+  }
+
+  function requestAdd(product: Productish) {
+    if (product.retail_price === null) {
+      setNotice(`${product.sku} ${product.name} has no retail price — set one before selling it.`);
+      return;
+    }
+    if (product.kind === "STOCKED") {
+      addProduct(product);
+      return;
+    }
+    setPromptProduct(product);
+  }
+
+  function complete() {
+    if (completion.isPending || !session) {
+      return;
+    }
+    if (cart.lines.length === 0) {
+      setNotice("The cart is empty — add a product to sell.");
+      return;
+    }
+    const received = cashReceived.trim() === "" ? totals.total : cashReceived.trim();
+    if (!isMoneyString(received)) {
+      setCashError("Enter an amount like 20.00.");
+      return;
+    }
+    if (new Big(received).lt(totals.total)) {
+      setCashError("Cash received is less than the total.");
+      return;
+    }
+    setCashError(null);
+    setNotice(null);
+    const settlement = cashSettlement(totals.total, received);
+    completion.mutate({ body: completionRequest(cart, settlement), key: intent.key() });
+  }
+
+  function focusFirstLine() {
+    const first = cart.lines[0];
+    if (!first) {
+      return;
+    }
+    setFocusedLineKey(first.key);
+    qtyInputs.current.get(first.key)?.focus();
+  }
+
+  function requestRemoveLine(line: CartLine | undefined) {
+    if (line) {
+      setPendingRemove(line);
+    }
+  }
+
+  // One window listener, re-attached each render so it always sees the current cart; the guard
+  // skips the keys that belong to a text field (Delete must delete a character, not a line).
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      if (event.key === "F1") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (!session) {
+        return;
+      }
+      if (event.key === "F2") {
+        event.preventDefault();
+        setCustomerOpen(true);
+        return;
+      }
+      if (event.key === "F3") {
+        event.preventDefault();
+        focusFirstLine();
+        return;
+      }
+      if (event.key === "Enter" && event.ctrlKey) {
+        event.preventDefault();
+        complete();
+        return;
+      }
+      if (event.key === "Delete" && !typing) {
+        event.preventDefault();
+        const focused = cart.lines.find((line) => line.key === focusedLineKey) ?? cart.lines[0];
+        requestRemoveLine(focused);
+        return;
+      }
+      if (event.key === "?" && !typing && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        setShortcutsOpen(true);
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  function registerQtyInput(key: string, node: HTMLInputElement | null) {
+    if (node) {
+      qtyInputs.current.set(key, node);
+    } else {
+      qtyInputs.current.delete(key);
+    }
+  }
+
+  const presented = completion.error ? presentApiError(completion.error) : null;
+  // A 422's `fields` are either messages keyed by input (`tenders`, `cart.lines[1].qty`) or
+  // figures about the refusal: `tender_mismatch` carries the amounts and words the sentence in
+  // `message`, so the cash input binds that sentence rather than the bare figure.
+  const cashFieldMessage =
+    presented?.surface === "fields"
+      ? (presented.fields.tenders ??
+        presented.fields["tenders[1].amount"] ??
+        presented.fields.amount ??
+        (presented.code === "tender_mismatch" ? presented.message : undefined))
+      : undefined;
+
+  return (
+    <Stack spacing={2}>
+      <Typography variant="h4" component="h1">
+        Sale Screen
+      </Typography>
+
+      <SessionBar
+        session={session}
+        loading={sessionQuery.isPending}
+        error={sessionQuery.error}
+        onRetry={() => void sessionQuery.refetch()}
+      />
+
+      {sessionQuery.isPending || sessionQuery.error ? null : session === null ? (
+        <Card>
+          <CardContent>
+            <Stack spacing={1}>
+              <Typography variant="subtitle1">
+                The till is closed until a session is open
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                No trading session is open. Open one to start selling.
+              </Typography>
+            </Stack>
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {notice ? (
+            <Alert severity="warning" onClose={() => setNotice(null)}>
+              {notice}
+            </Alert>
+          ) : null}
+          <ErrorPanel
+            error={completion.error}
+            onRetry={complete}
+            onRefresh={() => void sessionQuery.refetch()}
+          />
+
+          <Box
+            sx={{
+              display: "grid",
+              gap: 2,
+              alignItems: "start",
+              gridTemplateColumns: {
+                xs: "minmax(0, 1fr)",
+                lg: "minmax(0, 1.7fr) minmax(320px, 1fr)",
+              },
+            }}
+          >
+            <CartPanel
+              lines={cart.lines}
+              customer={cart.customer}
+              totals={totals}
+              cashReceived={cashReceived}
+              onCashReceivedChange={(value) => {
+                setCashReceived(value);
+                setCashError(null);
+                // The previous tender refusal was about the figure just replaced.
+                if (completion.isError) {
+                  completion.reset();
+                }
+              }}
+              cashError={cashError ?? cashFieldMessage ?? null}
+              qtyError={(_, index) =>
+                presented?.surface === "fields"
+                  ? presented.fields[`cart.lines[${index + 1}].qty`]
+                  : undefined
+              }
+              onQtyCommit={(key, qty) => dispatch({ type: "setQty", key, qty })}
+              onDiscountCommit={(key, discount: Discount) =>
+                dispatch({ type: "setDiscount", key, discount })
+              }
+              onRemove={requestRemoveLine}
+              onOpenCustomer={() => setCustomerOpen(true)}
+              onComplete={complete}
+              completing={completion.isPending}
+              registerQtyInput={registerQtyInput}
+              onFocusLine={setFocusedLineKey}
+            />
+
+            <ProductSearchPanel
+              onAdd={requestAdd}
+              searchInputRef={searchInputRef}
+              recent={recents}
+            />
+          </Box>
+        </>
+      )}
+
+      <QuantityPromptDialog
+        product={promptProduct}
+        onConfirm={(qty) => {
+          if (promptProduct) {
+            addProduct(promptProduct, qty);
+          }
+        }}
+        onClose={() => {
+          setPromptProduct(null);
+          searchInputRef.current?.focus();
+        }}
+      />
+
+      <CustomerDialog
+        open={customerOpen}
+        onClose={() => {
+          setCustomerOpen(false);
+          searchInputRef.current?.focus();
+        }}
+        onAttach={(customer) => {
+          dispatch({ type: "attachCustomer", customer });
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="Remove this line?"
+        message={
+          pendingRemove === null
+            ? ""
+            : `${pendingRemove.sku} ${pendingRemove.name} will be removed from the cart.`
+        }
+        confirmLabel="Remove line"
+        onClose={() => setPendingRemove(null)}
+        onConfirm={() => {
+          if (pendingRemove) {
+            dispatch({ type: "remove", key: pendingRemove.key });
+          }
+          setPendingRemove(null);
+          searchInputRef.current?.focus();
+        }}
+      />
+
+      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ConfirmDialog
+        open={leaveTo !== null}
+        title="Leave the sale?"
+        message="The cart is not kept — leaving this screen abandons it."
+        confirmLabel="Leave"
+        onClose={() => setLeaveTo(null)}
+        onConfirm={() => {
+          const href = leaveTo;
+          setLeaveTo(null);
+          dispatch({ type: "clear" });
+          if (href) {
+            void navigate(href);
+          }
+        }}
+      />
+    </Stack>
+  );
+}

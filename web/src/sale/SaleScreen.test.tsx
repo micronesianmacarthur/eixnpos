@@ -1,0 +1,358 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { apiRefusal, apiUrl, server } from "../test/msw";
+import { renderApp } from "../test/render";
+import { customer, OPEN_SESSION, page, product, RECEIPT, SALE } from "../test/sales";
+
+/**
+ * `/sale` (sales PRD §1-§8, §11; frontend.md §2-§7).
+ *
+ * The screen is exercised through the real client, the real query layer and the §4 error mapping,
+ * with MSW at the network boundary — the seam where a wrong status, a lost idempotency key or a
+ * money string turned into a number would show up.
+ */
+
+/** The handlers every till render needs: the open session and the category panel's read. */
+function serveTill(searchHits: unknown[] = []) {
+  server.use(
+    http.get(apiUrl("/session/current"), () => HttpResponse.json({ session: OPEN_SESSION })),
+    http.get(apiUrl("/categories"), () => HttpResponse.json(page([]))),
+    http.get(apiUrl("/sales/search"), () => HttpResponse.json(searchHits)),
+  );
+}
+
+async function addCoffee(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByLabelText("Search products"), "coff");
+  // The search is debounced (PRD §3.1): wait for the hit before confirming it with Enter.
+  await screen.findByTestId("search-hit-BEV-0001");
+  await user.keyboard("{Enter}");
+  await screen.findByTestId("cart-line-BEV-0001");
+}
+
+describe("the till's session bar", () => {
+  it("shows the open session in the shop's own terms", async () => {
+    serveTill();
+    renderApp({ route: "/sale" });
+
+    expect(await screen.findByTestId("session-ref")).toHaveTextContent("S-000012");
+    expect(screen.getByTestId("session-opened-by")).toHaveTextContent("Open 06:12 by Mary Manager");
+    expect(screen.getByTestId("session-age")).toHaveTextContent("open for 312 min");
+    // The currency arrives with the shop's settings, so the amount settles a tick later.
+    await waitFor(() =>
+      expect(screen.getByTestId("session-float")).toHaveTextContent("float $200.00"),
+    );
+  });
+
+  it("with no session, says so, offers Open session and posts the prefilled float", async () => {
+    const user = userEvent.setup();
+    let posted: unknown = null;
+    server.use(
+      http.get(apiUrl("/session/current"), () => HttpResponse.json({ session: null })),
+      http.get(apiUrl("/close/suggested-float"), () =>
+        HttpResponse.json({ suggested_float: "150.00" }),
+      ),
+      http.post(apiUrl("/session"), async ({ request }) => {
+        posted = await request.json();
+        return HttpResponse.json({ session: OPEN_SESSION }, { status: 201 });
+      }),
+      http.get(apiUrl("/categories"), () => HttpResponse.json(page([]))),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+
+    expect(await screen.findByText("No session open")).toBeInTheDocument();
+    expect(
+      screen.getByText("The till is closed until a session is open"),
+    ).toBeInTheDocument();
+    // The session guard is a prompt, never a redirect loop (frontend.md §2).
+    expect(screen.getByTestId("location")).toHaveTextContent("/sale");
+
+    await user.click(screen.getByRole("button", { name: "Open session" }));
+    const dialog = await screen.findByRole("dialog", { name: "Open trading session" });
+    const floatInput = within(dialog).getByLabelText("Opening float");
+    await waitFor(() => expect(floatInput).toHaveValue("150.00"));
+
+    await user.click(within(dialog).getByRole("button", { name: "Open session" }));
+
+    await waitFor(() => expect(posted).toEqual({ opening_float: "150.00" }));
+    expect(await screen.findByTestId("session-ref")).toHaveTextContent("S-000012");
+    expect(screen.queryByText("No session open")).not.toBeInTheDocument();
+  });
+});
+
+describe("the till's search", () => {
+  it("shows nothing for an empty term and never asks the server", async () => {
+    let asked = false;
+    server.use(
+      http.get(apiUrl("/session/current"), () => HttpResponse.json({ session: OPEN_SESSION })),
+      http.get(apiUrl("/categories"), () => HttpResponse.json(page([]))),
+      http.get(apiUrl("/sales/search"), () => {
+        asked = true;
+        return HttpResponse.json([]);
+      }),
+    );
+
+    renderApp({ route: "/sale" });
+    await screen.findByTestId("session-ref");
+
+    expect(screen.queryByLabelText("Product results")).not.toBeInTheDocument();
+    expect(screen.queryByText("No products match.")).not.toBeInTheDocument();
+    expect(asked).toBe(false);
+  });
+
+  it("adds the focused hit on Enter, and removal asks first", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale" });
+
+    await addCoffee(user);
+
+    const row = screen.getByTestId("cart-line-BEV-0001");
+    expect(within(row).getByText("COFFEE")).toBeInTheDocument();
+    expect(within(row).getByLabelText("Quantity for COFFEE")).toHaveValue("1.000");
+    expect(within(row).getByTestId("line-total-BEV-0001")).toHaveTextContent("$5.00");
+    expect(screen.getByTestId("cart-total")).toHaveTextContent("$5.00");
+    // The product joins the recents quick-pick (PRD §3.2).
+    expect(screen.getByTestId("recent-BEV-0001")).toHaveTextContent("BEV-0001 COFFEE");
+    // The input keeps the operator's focus after an add (PRD §3.1).
+    expect(screen.getByLabelText("Search products")).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Remove COFFEE" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove this line?" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Remove this line?" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove COFFEE" }));
+    const again = await screen.findByRole("dialog", { name: "Remove this line?" });
+    await user.click(within(again).getByRole("button", { name: "Remove line" }));
+
+    expect(screen.queryByTestId("cart-line-BEV-0001")).not.toBeInTheDocument();
+    expect(screen.getByText(/The cart is empty/)).toBeInTheDocument();
+  });
+
+  it("browses a category and adds from it", async () => {
+    const user = userEvent.setup();
+    serveTill();
+    server.use(
+      http.get(apiUrl("/categories"), () =>
+        HttpResponse.json(page([{ id: 9, name: "BEVERAGES", is_archived: false }])),
+      ),
+      http.get(apiUrl("/products"), () => HttpResponse.json(page([product()]))),
+    );
+    renderApp({ route: "/sale" });
+
+    await user.click(await screen.findByRole("button", { name: "BEVERAGES" }));
+    await user.click(await screen.findByTestId("category-hit-BEV-0001"));
+
+    expect(await screen.findByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+  });
+
+  it("asks a non-stock product for its quantity before opening a line", async () => {
+    const user = userEvent.setup();
+    serveTill([product({ kind: "NON_STOCK", on_hand_qty: "0.000" })]);
+    renderApp({ route: "/sale" });
+
+    await user.type(await screen.findByLabelText("Search products"), "coff");
+    await screen.findByTestId("search-hit-BEV-0001");
+    await user.keyboard("{Enter}");
+
+    const dialog = await screen.findByRole("dialog", { name: "COFFEE" });
+    const qty = within(dialog).getByLabelText("Quantity");
+    await user.clear(qty);
+    await user.type(qty, "0.750");
+    await user.click(within(dialog).getByRole("button", { name: "Add to cart" }));
+
+    const row = await screen.findByTestId("cart-line-BEV-0001");
+    expect(within(row).getByLabelText("Quantity for COFFEE")).toHaveValue("0.750");
+  });
+});
+
+describe("the till's customer", () => {
+  it("attaches from the F2 modal and shows the credit hint", async () => {
+    const user = userEvent.setup();
+    serveTill();
+    server.use(
+      http.get(apiUrl("/customers/search"), () => HttpResponse.json([customer()])),
+    );
+    renderApp({ route: "/sale" });
+    await screen.findByTestId("session-ref");
+
+    expect(screen.getByTestId("customer-summary")).toHaveTextContent("Walk-in");
+
+    await user.keyboard("{F2}");
+    const dialog = await screen.findByRole("dialog", { name: "Attach a customer" });
+    await user.type(within(dialog).getByLabelText("Search customers"), "ana");
+
+    await user.click(await screen.findByTestId("customer-hit-4"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("customer-summary")).toHaveTextContent("Customer: ANA KEPA"),
+    );
+    expect(screen.getByTestId("customer-summary")).toHaveTextContent(
+      "credit balance $20.00, $80.00 available",
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Attach a customer" })).not.toBeInTheDocument(),
+    );
+  });
+});
+
+describe("the till's completion", () => {
+  it("reuses the intent's idempotency key across a retry, then navigates to the receipt", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    const keys: string[] = [];
+    const bodies: unknown[] = [];
+    let attempts = 0;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        keys.push(request.headers.get("Idempotency-Key") ?? "");
+        bodies.push(await request.json());
+        attempts += 1;
+        if (attempts === 1) {
+          return apiRefusal(500, "server_error", "The server fell over.");
+        }
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+    await user.type(screen.getByLabelText("Cash received"), "20.00");
+
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+    // The cart survives the failure, and the second attempt is the same intent. The server's own
+    // message wins over the §4 table's fallback (frontend.md §4).
+    await screen.findByText("The server fell over.");
+    expect(screen.getByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+
+    // Ctrl+Enter is the keyboard's complete (PRD §11), and it replays the same key.
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "RECEIPT" }),
+    ).toBeInTheDocument();
+    // The cart is cleared: the till's table is gone alongside the screen.
+    expect(screen.queryByRole("table", { name: "Sale cart" })).not.toBeInTheDocument();
+
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[0]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+    expect(bodies[1]).toEqual({
+      cart: { customer: null, lines: [{ product_id: 1, qty: "1.000" }] },
+      tenders: [{ method: "CASH", amount: "20.00", change_due: "15.00" }],
+    });
+  });
+
+  it("binds a 422 to the cash input and leaves the cart standing", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    server.use(
+      http.post(apiUrl("/sales/complete"), () =>
+        apiRefusal(
+          422,
+          "tender_mismatch",
+          "Tenders add up to 5.00, but the sale total is 6.00.",
+          { tendered: "5.00", total: "6.00" },
+        ),
+      ),
+    );
+
+    renderApp({ route: "/sale" });
+    await addCoffee(user);
+    await user.type(screen.getByLabelText("Cash received"), "10.00");
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+
+    // The summary sentence is shown once as the screen's alert, and the same sentence is bound to
+    // the cash input it belongs to (frontend.md §4, row 422).
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Tenders add up to 5.00, but the sale total is 6.00.",
+    );
+    const cash = screen.getByLabelText("Cash received");
+    expect(cash).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() =>
+      expect(cash).toHaveAccessibleDescription(
+        "Tenders add up to 5.00, but the sale total is 6.00.",
+      ),
+    );
+    // Nothing in the cart was rebuilt to show the refusal (frontend.md §4, row 422).
+    expect(screen.getByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+    expect(screen.getByTestId("cart-total")).toHaveTextContent("$5.00");
+  });
+});
+
+describe("leaving the till with a cart", () => {
+  it("asks before navigating away and keeps the cart until the leave is confirmed", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+
+    await user.click(screen.getByRole("link", { name: "Dashboard" }));
+    const dialog = await screen.findByRole("dialog", { name: "Leave the sale?" });
+    expect(screen.getByTestId("location")).toHaveTextContent("/sale");
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Leave the sale?" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent("/sale");
+    expect(screen.getByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Dashboard" }));
+    const again = await screen.findByRole("dialog", { name: "Leave the sale?" });
+    await user.click(within(again).getByRole("button", { name: "Leave" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/dashboard"),
+    );
+  });
+});
+
+describe("the till's keyboard map", () => {
+  it("F1 returns to the search, and ? lists the shortcuts", async () => {
+    serveTill();
+    renderApp({ route: "/sale" });
+    await screen.findByTestId("session-ref");
+    const search = screen.getByLabelText("Search products");
+
+    search.blur();
+    expect(search).not.toHaveFocus();
+    fireEvent.keyDown(window, { key: "F1" });
+    expect(search).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "?" });
+    const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(within(dialog).getByText("Complete the sale")).toBeInTheDocument();
+    expect(within(dialog).getByText("F2")).toBeInTheDocument();
+  });
+
+  it("F3 focuses the first line and Delete asks before removing it", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale" });
+    await addCoffee(user);
+
+    fireEvent.keyDown(window, { key: "F3" });
+    const qty = screen.getByLabelText("Quantity for COFFEE");
+    expect(qty).toHaveFocus();
+
+    // Delete inside a text field deletes a character, so the shortcut applies once the field is
+    // left (PRD §11's Delete is "remove the focused line", not "remove while editing").
+    qty.blur();
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(await screen.findByRole("dialog", { name: "Remove this line?" })).toBeInTheDocument();
+  });
+});

@@ -16,8 +16,10 @@ import type { Role } from "./auth/session";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
+import { ReceiptScreen } from "./screens/Receipt";
 import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
 import { SignIn } from "./screens/SignIn";
+import { SaleScreen } from "./sale/SaleScreen";
 
 /**
  * The shell's navigation contract: the route table of frontend.md §2 and the flat menu of
@@ -73,14 +75,14 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     element: stub("Dashboard", "docs/prd/dashboard.md"),
     menu: { label: "Dashboard", icon: IconLayoutDashboard },
   },
-  // A trading session is not an authentication fact: the till card adds the "signed in + session"
-  // gate of §2, because it is the card that opens a session.
+  // A trading session is not an authentication fact: the till carries the "signed in + session"
+  // gate of §2 itself, as the session bar's prompt, because it is the screen that opens a session.
   {
     path: "/sale",
     screen: "Sale Screen",
     owner: "docs/prd/sales.md",
     guard: "auth",
-    element: stub("Sale Screen", "docs/prd/sales.md"),
+    element: <SaleScreen />,
     menu: { label: "Sale Screen", icon: IconCashRegister },
   },
   {
@@ -202,7 +204,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Receipt",
     owner: "docs/spec/sales.md §11",
     guard: "auth",
-    element: stub("Receipt", "docs/spec/sales.md §11"),
+    element: <ReceiptScreen />,
   },
   // The two routes with no guard at all (§2): the 403 page a role gate renders, and the not-found
   // page for an address that is not a screen.
