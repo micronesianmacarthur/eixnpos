@@ -4,7 +4,8 @@
 the three steps and what each may reveal, and §4 fixes the commit transaction. This module is
 where all three live; a view checks the caller is signed in and shapes a response, and never
 decides what is blind, how a removal totals, or in which order a close is written. §5's PDF
-lives beside it in `report.py`, and reads the close record alone.
+lives beside it in `report.py`, and reads the close record alone; §6's backup runs, the verified
+export and the download live in `backups.py`.
 
 Three rules from the conventions shape the code:
 
@@ -59,7 +60,7 @@ from ..models import (
     Denomination,
     Direction,
 )
-from . import report
+from . import backups, report
 
 #: The submission scope of a commit, `<app>.<operation>` (README §6).
 COMMIT_SCOPE = "close.commit"
@@ -1020,6 +1021,7 @@ __all__ = [
     "MethodTakingsRow",
     "RemovalProposalLine",
     "SummaryView",
+    "backups",
     "commit",
     "discard",
     "expected_cash",

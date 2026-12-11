@@ -35,6 +35,8 @@ No second web server, no reverse proxy, no CDN. Phones and tablets are read clie
 
 `.env` carries `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=0`, `DJANGO_ALLOWED_HOSTS=<host-ip>,localhost`. The app refuses to start without the secret key or the database password; the image carries no default for either.
 
+The backup path reads two more deployment facts from the same environment: `BACKUP_EXPORT_DIR` (default `/export`, the container-side path of the export directory above) and `MYSQLDUMP_BIN` (default `mysqldump`, the client the `app` image carries — [ADR 0026](../adr/0026-mysql-is-its-own-container.md) §4). Both have the runbook's value as their default, so a standard install sets neither; a deployment that mounts the volume elsewhere overrides the first. A missing binary or a missing directory is a `FAILED` run with the reason recorded ([`../spec/close.md`](../spec/close.md) §6), never a silent success.
+
 ## 4. Network
 
 - The app publishes **host port 8080**; staff open `http://<host>:8080`.

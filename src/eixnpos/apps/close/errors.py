@@ -33,6 +33,14 @@ KEEP_EXCEEDS_COUNT = "keep_exceeds_count"
 REASON_REQUIRED = "reason_required"
 SESSION_POSTED = "session_posted"
 PDF_RENDER_FAILED = "pdf_render_failed"
+BACKUP_ALREADY_RUNNING = "backup_already_running"
+BACKUP_NOT_FOUND = "backup_not_found"
+BACKUP_NOT_RUNNING = "backup_not_running"
+BACKUP_NOT_READY = "backup_not_ready"
+EXPORT_UNVERIFIED = "export_unverified"
+#: The sales app's code for "a supervisor must approve this" (sales/errors.py), reused because
+#: it is the same rule: one refusal, one code, whichever app the caller asked.
+APPROVAL_REQUIRED = "approval_required"
 
 #: The reason column's width (close spec §1); a longer reason cannot be stored (`DECIMAL` no —
 #: `VARCHAR(500)`), so it is refused rather than silently cut.
@@ -182,3 +190,97 @@ def pdf_render_failed() -> BusinessRule:
         "The close report could not be generated. Try again or contact an administrator.",
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
+
+
+# ------------------------------------------------------------------------------- backup runs
+
+
+def backup_already_running() -> BusinessRule:
+    """409: the database already holds a `RUNNING` run, so this one may not start (spec §6 K4).
+
+    The refusal comes from the unique index over `running_marker`, not from a flag this module
+    could forget to clear: two requests a millisecond apart cannot both win the insert.
+    """
+    return BusinessRule(
+        BACKUP_ALREADY_RUNNING,
+        "A backup is already running — wait for it to finish.",
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def backup_not_found(run: Any) -> BusinessRule:
+    """404: no such run, so there is nothing to export or download."""
+    return BusinessRule(
+        BACKUP_NOT_FOUND,
+        "That backup run does not exist.",
+        fields={"backup": _run_id(run)},
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def backup_not_running(run: Any) -> BusinessRule:
+    """409: the command was handed a run that is already finished, so it may not adopt it.
+
+    Only the API's `POST /api/backups` path could produce this: it names an id, and a finished
+    row named that way would be re-dumped in place.
+    """
+    return BusinessRule(
+        BACKUP_NOT_RUNNING,
+        "That backup run has already finished.",
+        fields={"backup": _run_id(run)},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def backup_not_ready(run: Any) -> BusinessRule:
+    """409: the run has no verified file to hand out — it failed, is still running, or is gone.
+
+    A finished run whose file is missing is the same refusal: the row is the record of a dump
+    that no longer exists on the volume, and pretending otherwise would be the silent success
+    decision K5 exists to prevent.
+    """
+    return BusinessRule(
+        BACKUP_NOT_READY,
+        "That backup has no file in the export directory.",
+        fields={"backup": _run_id(run), "status": getattr(run, "status", None)},
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def export_unverified(reason: str, run: Any = None) -> BusinessRule:
+    """422: the copy does not carry the bytes that were read, or could not be written at all.
+
+    One code for every way an export fails to prove itself (spec §6, decision K5): a hash that
+    differs, an export directory that is missing or unwritable, a file that cannot be re-read.
+    The message names which, because "the export failed" is not something an operator can act on.
+    """
+    return BusinessRule(
+        EXPORT_UNVERIFIED,
+        f"The export could not be verified: {reason}",
+        fields=None if run is None else {"backup": _run_id(run)},
+    )
+
+
+def download_approval_required() -> BusinessRule:
+    """403: a cashier may not take a copy of the database without a supervisor's PIN (spec §6).
+
+    403 rather than 422 because the request is refused for who is asking, not for what it
+    contains: with a manager's approval the same call answers the file (users PRD §4.1). The
+    code is the sales app's `approval_required` for the same reason `session_posted` is shared —
+    one rule, one code, whichever app the caller asked.
+    """
+    return BusinessRule(
+        APPROVAL_REQUIRED,
+        "A backup download needs a manager's or an admin's approval.",
+        fields={"action": "BACKUP_DOWNLOAD"},
+        status_code=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def _run_id(run: Any) -> Any:
+    """The run's id from a model instance or a bare id, for the `fields` mapping."""
+    for attribute in ("pk", "id"):
+        value = getattr(run, attribute, None)
+        if value is not None:
+            return value
+    return run if isinstance(run, int) else None

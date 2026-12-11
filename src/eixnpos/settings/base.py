@@ -116,6 +116,14 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Backups (close spec §6). The dump runs inside this container, which carries the MySQL client
+# (ADR 0026 §4), and is written to the export volume the deployment maps to the host
+# (`/export` in the container, `<deployment-dir>/export` on the host — docs/ops/deployment.md
+# §3, ADR 0030). Both are environment facts of a deployment, not code, so both are overridable
+# from the environment and the defaults are the runbook's.
+MYSQLDUMP_BIN = os.environ.get("MYSQLDUMP_BIN", "mysqldump")
+BACKUP_EXPORT_DIR = os.environ.get("BACKUP_EXPORT_DIR", "/export")
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 SESSION_COOKIE_HTTPONLY = True
