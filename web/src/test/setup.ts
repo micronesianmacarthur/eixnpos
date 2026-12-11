@@ -1,8 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 
-import { server } from "./msw";
+import { DEFAULT_SHOP, apiUrl, server } from "./msw";
 
 // Testing Library only cleans up automatically when the test framework's globals exist; this
 // project imports them explicitly, so the hook is explicit too.
@@ -21,6 +22,10 @@ afterEach(() => {
 
 beforeEach(() => {
   window.localStorage.clear();
+  // The sign-in card reads the shop's identity before there is a session, so any test that renders
+  // a signed-out screen would otherwise need its own handler for a read it does not care about. A
+  // test about the identity replaces this with `server.use(...)` and wins on handler order.
+  server.use(http.get(apiUrl("/shop"), () => HttpResponse.json(DEFAULT_SHOP)));
 });
 
 // The network is MSW's for every test (frontend.md §9). A request with no handler fails the test:

@@ -13,9 +13,11 @@ import {
 import type { ReactNode } from "react";
 
 import type { Role } from "./auth/session";
+import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
 import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
+import { SignIn } from "./screens/SignIn";
 
 /**
  * The shell's navigation contract: the route table of frontend.md §2 and the flat menu of
@@ -53,7 +55,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Sign in",
     owner: "docs/prd/users.md §3.1",
     guard: "public",
-    element: stub("Sign in", "docs/prd/users.md §3.1"),
+    element: <SignIn />,
   },
   // `auth` — inside the frame. The forced-change route is the one route the flag leaves open.
   {
@@ -61,7 +63,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Change password",
     owner: "docs/prd/users.md §3.6",
     guard: "auth",
-    element: stub("Change password", "docs/prd/users.md §3.6"),
+    element: <ChangePassword />,
   },
   {
     path: "/dashboard",

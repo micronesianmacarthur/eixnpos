@@ -42,4 +42,17 @@ export function apiRefusal(
   return HttpResponse.json(errorEnvelope(code, message, fields), { status });
 }
 
+/**
+ * `GET /api/shop` as ADR 0032 shapes it: the public identity read (anonymous and every role) that
+ * the sign-in card uses for the business name and logo. `setup.ts` serves this as the default so a
+ * test that renders a signed-out screen has one harmless constant under it, and a test about the
+ * identity itself overrides it with `server.use(...)`.
+ */
+export const DEFAULT_SHOP = {
+  business_name: "The Shop",
+  logo_url: null,
+  currency: "USD",
+  timezone: "Pacific/Pohnpei",
+};
+
 export const server = setupServer();

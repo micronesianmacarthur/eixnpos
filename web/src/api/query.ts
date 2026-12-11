@@ -31,7 +31,7 @@ import {
 import { ApiError } from "./client";
 
 /** Every server resource the app reads. A new screen adds its resource here, not a private key. */
-export type Resource = "session" | "shopSettings" | "dashboard" | "stock";
+export type Resource = "session" | "shopIdentity" | "shopSettings" | "dashboard" | "stock";
 
 type ResourcePolicy = {
   staleTime?: number;
@@ -47,11 +47,14 @@ type ResourcePolicy = {
  * - `shopSettings` is fetched once per page load and held; the currency and the shop timezone do
  *   not change mid-shift, and every money cell would otherwise refetch them (§6: "settings are
  *   fetched per page load and cached by Query").
+ * - `shopIdentity` is the sign-in card's business name and logo. It is read before there is a
+ *   session, so it is held for the page load like the other settings.
  * - `dashboard` refetches on window focus: it is the screen a manager returns to after a sale.
  * - A `401` is an answer, not a transient failure, so the session query never retries it.
  */
 export const RESOURCE_POLICY = {
   session: { staleTime: 0, refetchOnWindowFocus: false, retry: false },
+  shopIdentity: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
   shopSettings: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
   dashboard: { staleTime: 0, refetchOnWindowFocus: true },
   stock: { staleTime: 0, refetchOnWindowFocus: false },
