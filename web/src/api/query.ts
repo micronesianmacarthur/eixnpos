@@ -1,0 +1,172 @@
+/**
+ * TanStack Query v5, wired once (frontend.md §6).
+ *
+ * Three things live here and nowhere else:
+ *
+ * 1. **The cache policy per resource.** §6 fixes `staleTime: 0` for anything a session or a stock
+ *    change moves, settings fetched per page load, and refetch-on-focus for the dashboard. Screens
+ *    ask for a resource; they never pass `staleTime`, so a new screen cannot invent a different
+ *    freshness rule than the one beside it.
+ * 2. **One query key per resource.** A key is `[resource]`, plus the parameters object when a read
+ *    is filtered — so two filtered stock reads never share an entry, and an invalidation of
+ *    `["stock"]` reaches both.
+ * 3. **What one failure means for the app.** A `401` from any query or mutation ends the session
+ *    once (§4, §3): the cache is dropped and the session is re-read, which is what turns the shell
+ *    anonymous and sends the caller to `/login?returnTo=`. Every other status belongs to the
+ *    screen, through `presentApiError` in `errors.ts`.
+ *
+ * No global store: server state is Query's, the cart is the Sale screen's context, form state is
+ * local (§6, F3).
+ */
+
+import {
+  MutationCache,
+  QueryCache,
+  QueryClient,
+  useQuery,
+  type QueryKey,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+
+import { ApiError } from "./client";
+
+/** Every server resource the app reads. A new screen adds its resource here, not a private key. */
+export type Resource = "session" | "shopSettings" | "dashboard" | "stock";
+
+type ResourcePolicy = {
+  staleTime?: number;
+  refetchOnWindowFocus?: boolean;
+  retry?: boolean;
+};
+
+/**
+ * frontend.md §6, resource by resource.
+ *
+ * - `session` and `stock` are `staleTime: 0`: another till or a manager's adjustment changes them
+ *   under this screen, and a stale figure at the counter is a wrong figure.
+ * - `shopSettings` is fetched once per page load and held; the currency and the shop timezone do
+ *   not change mid-shift, and every money cell would otherwise refetch them (§6: "settings are
+ *   fetched per page load and cached by Query").
+ * - `dashboard` refetches on window focus: it is the screen a manager returns to after a sale.
+ * - A `401` is an answer, not a transient failure, so the session query never retries it.
+ */
+export const RESOURCE_POLICY = {
+  session: { staleTime: 0, refetchOnWindowFocus: false, retry: false },
+  shopSettings: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
+  dashboard: { staleTime: 0, refetchOnWindowFocus: true },
+  stock: { staleTime: 0, refetchOnWindowFocus: false },
+} satisfies Record<Resource, ResourcePolicy>;
+
+/** The key for a resource, with the read's parameters folded in when it has any. */
+export function resourceKey(
+  resource: Resource,
+  params?: Readonly<Record<string, unknown>>,
+): QueryKey {
+  return params ? [resource, params] : [resource];
+}
+
+/** A query with the resource's policy applied. The only way a screen reads server state. */
+export function useResourceQuery<T>(
+  resource: Resource,
+  queryFn: () => Promise<T>,
+  params?: Readonly<Record<string, unknown>>,
+  options: { enabled?: boolean } = {},
+): UseQueryResult<T, unknown> {
+  return useQuery({
+    queryKey: resourceKey(resource, params),
+    queryFn,
+    enabled: options.enabled,
+    ...RESOURCE_POLICY[resource],
+  });
+}
+
+/**
+ * Invalidate what a mutation touched (§6: "mutations invalidate the keys they touch").
+ *
+ * Pass the resources whose figures the mutation changed — a completed sale invalidates the
+ * dashboard and stock, not the session — and every cached read of those resources, filtered or
+ * not, is refetched on its next observer.
+ */
+export function invalidateResources(queryClient: QueryClient, ...resources: Resource[]): Promise<void> {
+  return Promise.all(
+    resources.map((resource) => queryClient.invalidateQueries({ queryKey: resourceKey(resource) })),
+  ).then(() => undefined);
+}
+
+/**
+ * True only for a request that provably never reached the server (`status: 0`). That is the one
+ * failure safe to replay without asking; a `5xx` may have committed the write, so it gets the
+ * offline banner's Retry instead of a silent second attempt (frontend.md §4, §8).
+ */
+function neverReachedServer(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 0;
+}
+
+/**
+ * A session ended at the server: drop everything fetched under it and re-read the session.
+ *
+ * Re-reading is what makes the shell answer `anonymous` with `expired: true` (§3, F7), so the
+ * guard redirects with `returnTo` and the sign-in screen can say the session ended. The cached
+ * business data goes with it: stale figures from the previous session must not flash after the
+ * next sign-in.
+ */
+export function expireSession(queryClient: QueryClient): void {
+  queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "session" });
+  void queryClient.resetQueries({ queryKey: resourceKey("session") });
+}
+
+export type SessionExpiredListener = (error: ApiError) => void;
+
+let sessionExpiredListener: SessionExpiredListener | null = null;
+
+/**
+ * Registers what happens when any query or mutation is refused with `401`. The shell's
+ * `AuthProvider` registers `expireSession`; a test may register its own. Returns the undo.
+ */
+export function onSessionExpired(listener: SessionExpiredListener | null): () => void {
+  sessionExpiredListener = listener;
+  return () => {
+    if (sessionExpiredListener === listener) {
+      sessionExpiredListener = null;
+    }
+  };
+}
+
+function reportFailure(error: unknown): void {
+  if (!(error instanceof ApiError) || error.status !== 401) {
+    return;
+  }
+  // `/auth/*` answers 401 as a normal result: nobody is signed in (`/auth/me`) or the credentials
+  // were wrong (`/auth/login`). Neither is a session that just ended, so neither fires the expiry
+  // path — the shell's own state machine already reads the first, and the sign-in form reads the
+  // second through `presentApiError`.
+  if (error.path.startsWith("/auth/")) {
+    return;
+  }
+  sessionExpiredListener?.(error);
+}
+
+/**
+ * The app's one QueryClient. `main.tsx` creates it; `createQueryClient` is exported so a test can
+ * assert the policy it installs rather than trusting `main.tsx`.
+ */
+export function createQueryClient(): QueryClient {
+  return new QueryClient({
+    queryCache: new QueryCache({ onError: reportFailure }),
+    mutationCache: new MutationCache({ onError: reportFailure }),
+    defaultOptions: {
+      queries: {
+        // Unset here means "the resource's policy decides" — §6's freshness rules are per
+        // resource, and a screen that forgets one must not silently get an hour-old total.
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        retry: (failureCount, error) => failureCount < 1 && neverReachedServer(error),
+      },
+      mutations: {
+        // The UI offers Retry (the offline banner). One automatic retry is safe only because the
+        // request provably never reached the server, and the intent's key is replayed with it.
+        retry: (failureCount, error) => failureCount < 1 && neverReachedServer(error),
+      },
+    },
+  });
+}
