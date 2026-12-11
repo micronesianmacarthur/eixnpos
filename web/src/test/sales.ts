@@ -7,11 +7,13 @@
 
 import type {
   CustomerHit,
+  Handoff,
   Page,
   Productish,
   Receipt,
   Sale,
   TradingSession,
+  VoidReversal,
 } from "../sale/api";
 
 export const OPEN_SESSION: TradingSession = {
@@ -132,3 +134,64 @@ export const SALE: Sale = {
   ],
   approvals: [],
 };
+
+/** The receipt payload, with whatever a test needs changed (a mixed sale, a void marker). */
+export function receipt(overrides: Partial<Receipt> = {}): Receipt {
+  return { ...RECEIPT, ...overrides };
+}
+
+/**
+ * A sale taken partly on account: the till's void preview has a credit portion to release and two
+ * tenders to reverse (sales PRD §9.3).
+ */
+export const CREDIT_RECEIPT: Receipt = receipt({
+  customer: "ANA KEPA",
+  title: "INVOICE",
+  total: "15.00",
+  tenders: [
+    { method: "CASH", label: "Cash", amount: "10.00", change_due: null },
+    { method: "ON_ACCOUNT", label: "On account", amount: "5.00", change_due: null },
+  ],
+  change_due: "0.00",
+  documents: [
+    { title: "RECEIPT", total: "10.00" },
+    { title: "INVOICE", total: "5.00" },
+  ],
+});
+
+/** The hand-off Sales manager answers for a voidable sale (sales-manager spec §5.5). */
+export const HANDOFF_VOID: Handoff = {
+  action: "VOID",
+  url: "/sale?mode=void&sale=000123",
+  reason: null,
+};
+
+/** The reversal document `POST /api/sales/{number}/void` answers with. */
+export const VOID_REVERSAL: VoidReversal = {
+  id: 5,
+  kind: "VOID",
+  number: null,
+  reference: null,
+  original_sale_reference: "000123",
+  session_reference: "S-000012",
+  reason: "RANG TWICE",
+  refund_total: "15.00",
+  at: "2026-12-11T09:55:00+11:00",
+  lines: [
+    {
+      id: 1,
+      sale_line_id: 1,
+      sku: "BEV-0001",
+      name: "COFFEE",
+      qty: "2.000",
+      unit_cost: "2.50",
+      restock: true,
+    },
+  ],
+  refunds: [{ id: 1, method: "CASH", amount: "10.00", note: null }],
+};
+
+/** The same sale after its void: the receipt carries the marker (sales PRD §9.4). */
+export const VOIDED_RECEIPT: Receipt = receipt({
+  voided: { at: "2026-12-11T09:55:00+11:00", by: "Mary Manager", reason: "RANG TWICE" },
+});

@@ -88,7 +88,9 @@ export function ReceiptScreen() {
                 </Typography>
               ) : null}
               <Typography variant="h4" component="h1" data-testid="receipt-title">
-                {receipt.title}
+                {receipt.documents.length > 1
+                  ? receipt.documents.map((document) => document.title).join(" + ")
+                  : receipt.title}
               </Typography>
               <Typography variant="h6" component="p" data-testid="receipt-number">
                 {receipt.number}
@@ -188,6 +190,30 @@ export function ReceiptScreen() {
               {receipt.change_due !== "0.00" ? (
                 <Field label="Change due" value={<Money amount={receipt.change_due} />} />
               ) : null}
+            </Stack>
+
+            <Divider />
+
+            {/* A fully paid sale is one RECEIPT; a mixed sale prints the money taken and the
+                amount charged to the account as two documents under the same number (PRD §8.1). */}
+            <Stack spacing={1} data-testid="receipt-documents">
+              <Typography variant="subtitle2" component="h2">
+                Documents
+              </Typography>
+              {receipt.documents.map((document) => (
+                <Stack
+                  key={`${document.title}-${document.total}`}
+                  direction="row"
+                  spacing={2}
+                  sx={{ justifyContent: "space-between" }}
+                  data-testid={`receipt-document-${document.title}`}
+                >
+                  <Typography variant="body2">{document.title}</Typography>
+                  <Typography variant="body2">
+                    <Money amount={document.total} />
+                  </Typography>
+                </Stack>
+              ))}
             </Stack>
           </Stack>
         ) : null}

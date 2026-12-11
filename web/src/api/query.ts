@@ -43,7 +43,8 @@ export type Resource =
   | "categories"
   | "products"
   | "customers"
-  | "receipt";
+  | "receipt"
+  | "handoff";
 
 type ResourcePolicy = {
   staleTime?: number;
@@ -82,6 +83,9 @@ export const RESOURCE_POLICY = {
   products: { staleTime: 0, refetchOnWindowFocus: false },
   customers: { staleTime: 0, refetchOnWindowFocus: false },
   receipt: { staleTime: 0, refetchOnWindowFocus: false },
+  // The hand-off's eligibility is a session fact that another device's close can change, so it is
+  // re-read when a mode is entered rather than remembered.
+  handoff: { staleTime: 0, refetchOnWindowFocus: false },
 } satisfies Record<Resource, ResourcePolicy>;
 
 /** The key for a resource, with the read's parameters folded in when it has any. */

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { apiRefusal, apiUrl, server } from "../test/msw";
 import { renderApp } from "../test/render";
-import { RECEIPT } from "../test/sales";
+import { RECEIPT, receipt } from "../test/sales";
 
 /**
  * `/receipt/:number` (sales PRD §8.1; frontend.md §2, §5).
@@ -42,6 +42,32 @@ describe("the receipt screen", () => {
     const tenders = screen.getByTestId("receipt-tenders");
     expect(within(tenders).getByText("Cash")).toBeInTheDocument();
     expect(within(tenders).getByText(/\$20\.00/)).toHaveTextContent("change $10.00");
+  });
+
+  it("prints a mixed sale as RECEIPT + INVOICE under the same number", async () => {
+    server.use(
+      http.get(apiUrl("/sales/000123/receipt"), () =>
+        HttpResponse.json(
+          receipt({
+            title: "INVOICE",
+            documents: [
+              { title: "RECEIPT", total: "8.00" },
+              { title: "INVOICE", total: "2.00" },
+            ],
+          }),
+        ),
+      ),
+    );
+
+    renderApp({ route: "/receipt/000123" });
+
+    // Money taken and credit charged print as two documents under one sale number (PRD §8.1).
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "RECEIPT + INVOICE" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("receipt-number")).toHaveTextContent("000123");
+    expect(screen.getByTestId("receipt-document-RECEIPT")).toHaveTextContent("$8.00");
+    expect(screen.getByTestId("receipt-document-INVOICE")).toHaveTextContent("$2.00");
   });
 
   it("shows the screen's empty state for a number no sale carries", async () => {
