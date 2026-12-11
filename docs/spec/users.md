@@ -50,6 +50,7 @@ Uniqueness of PIN among active accounts: a generated column `active_pin = IF(is_
 - The idle value is read once per request from `app_settings.services.get().idle_timeout_minutes`; `POS_DISABLE_IDLE_TIMEOUT=1` with `DEBUG=True` skips only step 3.
 - Lockout: `failed_attempts` incremented with `F()`; at 5 set `locked_until = now + 10 min` and reset the counter; every attempt against a locked account returns `429 locked` without touching the counter. Success clears both fields.
 - Archived users are rejected by `ModelBackend.user_can_authenticate` and their sessions die on the next request.
+- The public API reads are /api/auth/login and /api/shop (ADR 0032); every other /api/ path requires a session.
 
 ## 4. API
 

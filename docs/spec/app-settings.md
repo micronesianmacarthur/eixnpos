@@ -56,6 +56,7 @@
 | Method | Path | Tab |
 | --- | --- | --- |
 | `GET/PATCH` | `/api/settings/business` | Business info (+ `POST /logo`) |
+| `GET` | `/api/shop` | public shell read — `business_name`, `logo_url`, `currency`, `timezone`; no writes (ADR 0032) |
 | `GET/PATCH` | `/api/settings/localisation` | Localisation (409 after freeze) |
 | `GET/PATCH` | `/api/settings/localisation/options` | reference data |
 | `GET/POST` | `/api/settings/tax/categories` | Tax (admin write, manager read) |
@@ -89,6 +90,7 @@
 | Logo | 6 MB rejected, SVG rejected, PNG accepted; replacing deletes the old file |
 | Audit | every changed field has an entry with old and new; reasons required exactly where the PRD lists |
 | Coupling | `import app_settings.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+| Public shell read | anonymous, cashier, manager and admin get the same four keys with the seeded values; a cashier is still 403 on every `/api/settings/*` read; `Cache-Control: no-store`; no business row written |
 
 ## 8. Decisions where the PRD is silent
 
@@ -99,3 +101,4 @@
 | A3 | `localisation_frozen_at` written by the close transaction | one writer, and the freeze cannot happen without an actual post |
 | A4 | Logo rejected by magic bytes, not extension | an `.png` that is HTML is still stored XSS |
 | A5 | Shortcuts stored sparsely (no row = default) | reset-to-default becomes a delete, and new actions ship with a default |
+| A6 | The public shell read is one `/api/shop` route, not a split of the settings routes | The sign-in screen needs identity before a session and the till needs currency as a cashier; one projection of the same singleton unblocks both, keeps every management route manager/admin, and avoids a second source of truth |
