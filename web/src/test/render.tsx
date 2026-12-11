@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router";
 
 import { App } from "../App";
-import { SessionContext, type SessionState } from "../auth/AuthProvider";
+import { createQueryClient } from "../api/query";
+import { AuthProvider, SessionContext, type SessionState } from "../auth/AuthProvider";
 import type { SessionUser } from "../auth/session";
 import { ThemeModeProvider } from "../theme/ThemeModeProvider";
 
@@ -69,4 +70,35 @@ export function renderApp({
       </QueryClientProvider>
     </ThemeModeProvider>,
   );
+}
+
+/**
+ * Renders the real app tree over the real client: `AuthProvider`, the app's own QueryClient and
+ * the router, with MSW answering the network. This is the shape a test takes when the thing under
+ * test is the client seam itself — a 401, an expiry, a refetch (frontend.md §9).
+ */
+export function renderLiveApp({
+  route = "/dashboard",
+  children,
+}: {
+  route?: string;
+  children?: ReactNode;
+} = {}): RenderResult & { queryClient: QueryClient } {
+  const queryClient = createQueryClient();
+
+  const result = render(
+    <ThemeModeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={[route]}>
+            <LocationProbe />
+            <App />
+            {children}
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeModeProvider>,
+  );
+
+  return { ...result, queryClient };
 }

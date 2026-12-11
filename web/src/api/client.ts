@@ -3,9 +3,10 @@
  * `fetch`"). Base path `/api`, same origin, cookies included, and the `csrftoken` cookie echoed as
  * `X-CSRFToken` on every unsafe method (ADR 0014 §2).
  *
- * The §4 error *table* (401 → login, 403 → inline refusal, …) and the idempotency-key lifecycle
- * belong to the screen and query layer; this module's job is transport plus a typed `ApiError` that
- * carries the envelope's `code`, `message` and `fields` (spec/README.md §6).
+ * The §4 error *table* (401 → login, 403 → inline refusal, …) lives in `errors.ts`, one mapping
+ * for every screen; the idempotency-key lifecycle lives in `idempotency.ts`. This module's job is
+ * transport plus a typed `ApiError` that carries the envelope's `code`, `message` and `fields`
+ * (spec/README.md §6) — it invents no wording of its own.
  */
 
 export const API_BASE = "/api";
@@ -15,18 +16,22 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly fields: Readonly<Record<string, string>> | undefined;
+  /** The API path that failed, without the `/api` prefix — `/auth/me`, `/sales`, … */
+  readonly path: string;
 
   constructor(
     status: number,
     code: string,
     message: string,
     fields?: Readonly<Record<string, string>>,
+    path = "",
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.fields = fields;
+    this.path = path;
   }
 }
 
@@ -46,6 +51,13 @@ function isUnsafe(method: string): boolean {
   return method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
 }
 
+/** Structural check: an abort signal's rejection wears `name: "AbortError"` in every realm. */
+function isAbort(cause: unknown): boolean {
+  return (
+    typeof cause === "object" && cause !== null && (cause as { name?: unknown }).name === "AbortError"
+  );
+}
+
 function readCookie(name: string): string | null {
   const prefix = `${name}=`;
   for (const part of document.cookie.split(";")) {
@@ -55,13 +67,6 @@ function readCookie(name: string): string | null {
     }
   }
   return null;
-}
-
-function messageFor(status: number): string {
-  if (status === 401) return "Your session has ended. Sign in again.";
-  if (status === 403) return "You are not allowed to do that.";
-  if (status === 404) return "Not found.";
-  return "The request could not be completed.";
 }
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -90,33 +95,40 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
   } catch (cause) {
-    if (cause instanceof DOMException && cause.name === "AbortError") {
+    // A cancelled request is not a failure: let it through untouched so a screen can tell "the
+    // operator navigated away" from "the server is unreachable". `instanceof DOMException` is not
+    // enough — jsdom, MSW and a real browser each hand back their own realm's object.
+    if (options.signal?.aborted || isAbort(cause)) {
       throw cause;
     }
     // A request that never reached the server: the offline banner asks for a retry, and the
-    // caller may retry with the same idempotency key (frontend.md §8).
-    throw new ApiError(0, "network_error", "The server could not be reached.");
+    // caller may retry with the same idempotency key (frontend.md §8). No wording here — the
+    // offline sentence belongs to the §4 table in `errors.ts`.
+    throw new ApiError(0, "network_error", "", undefined, path);
   }
 
   if (response.status === 204) {
     return undefined as T;
   }
 
-  const payload = await parseJson(response);
+  const payload = await parseJson(response, path);
   if (!response.ok) {
     const envelope = (payload ?? {}) as ErrorEnvelope;
     const error = envelope.error ?? {};
     throw new ApiError(
       response.status,
       error.code ?? `http_${response.status}`,
-      error.message ?? messageFor(response.status),
+      // No invented wording here: the §4 table's text belongs to `errors.ts`, which is the one
+      // place that decides what a screen shows for a status (frontend.md §4).
+      error.message ?? "",
       error.fields,
+      path,
     );
   }
   return payload as T;
 }
 
-async function parseJson(response: Response): Promise<unknown> {
+async function parseJson(response: Response, path: string): Promise<unknown> {
   const text = await response.text();
   if (text === "") {
     return null;
@@ -129,6 +141,8 @@ async function parseJson(response: Response): Promise<unknown> {
       response.status,
       "invalid_response",
       "The server answered with something that is not JSON.",
+      undefined,
+      path,
     );
   }
 }

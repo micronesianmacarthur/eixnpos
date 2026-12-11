@@ -1,17 +1,33 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+
+import { server } from "./msw";
 
 // Testing Library only cleans up automatically when the test framework's globals exist; this
 // project imports them explicitly, so the hook is explicit too.
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  // Cookies are the client's CSRF source (frontend.md §4), so one test's token must not leak into
+  // the next test's request.
+  for (const cookie of document.cookie.split(";")) {
+    const name = cookie.split("=")[0]?.trim();
+    if (name) {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+    }
+  }
 });
 
 beforeEach(() => {
   window.localStorage.clear();
 });
+
+// The network is MSW's for every test (frontend.md §9). A request with no handler fails the test:
+// an unstubbed call would otherwise reach the jsdom origin and answer a meaningless 404.
+beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
 
 // jsdom ships no matchMedia, which MUI's useMediaQuery reads. The shell is desktop-first — the
 // left rail is a sidebar and the overlay drawer is the narrow-client fallback — so `min-width`
