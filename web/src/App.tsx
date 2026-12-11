@@ -1,7 +1,7 @@
 import { Route, Routes } from "react-router";
 import type { ReactNode } from "react";
 
-import { PublicOnly, RequireRole, RequireSession } from "./auth/guards";
+import { RequireRole, RequireSession } from "./auth/guards";
 import { FRAME_ROUTES, ROUTE_TABLE, STAFF_ROLES, type RouteEntry } from "./navigation";
 import { AppShell } from "./shell/AppShell";
 
@@ -23,12 +23,11 @@ function framed(entry: RouteEntry): ReactNode {
 export function App() {
   return (
     <Routes>
+      {/* The signed-out routes sit outside the frame. The sign-in screen sends an already-signed-in
+          visitor on itself: only it knows whether a sign-in just completed, and a fresh sign-in's
+          `returnTo` has to beat the dashboard (frontend.md §3). */}
       {PUBLIC_ROUTES.map((route) => (
-        <Route
-          key={route.path}
-          path={route.path}
-          element={<PublicOnly>{route.element}</PublicOnly>}
-        />
+        <Route key={route.path} path={route.path} element={route.element} />
       ))}
 
       <Route

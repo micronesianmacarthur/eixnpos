@@ -16,6 +16,40 @@ export function loginPathFor(pathname: string, search = ""): string {
   return `${LOGIN_PATH}?returnTo=${returnTo}`;
 }
 
+/**
+ * `/change-password?returnTo=<path>` — where a forced change interrupted the caller, so a
+ * successful change resumes there instead of dropping them on the dashboard (§3, users §3.6).
+ */
+export function changePasswordPathFor(pathname: string, search = ""): string {
+  const returnTo = encodeURIComponent(`${pathname}${search}`);
+  return `${CHANGE_PASSWORD_PATH}?returnTo=${returnTo}`;
+}
+
+/**
+ * The `returnTo` a screen may navigate to: one of this app's paths, never another origin and
+ * never another auth screen (a sign-in that returns to `/login` would loop). Anything else is
+ * discarded and the caller lands on the dashboard.
+ */
+export function safeReturnTo(raw: string | null): string | null {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
+    return null;
+  }
+  const [path] = raw.split("?");
+  if (path === LOGIN_PATH || path === CHANGE_PASSWORD_PATH) {
+    return null;
+  }
+  return raw;
+}
+
+/**
+ * The `returnTo` a route carried, already vetted. Read off `useLocation().search` rather than
+ * `useSearchParams`: the latter drags react-router's URL-search-params compatibility chunk into the
+ * bundle, and that chunk names an external URL the build guard forbids (frontend.md §1, §8).
+ */
+export function returnToFromSearch(search: string): string | null {
+  return safeReturnTo(new URLSearchParams(search).get("returnTo"));
+}
+
 function SignedInOnly({ children }: PropsWithChildren) {
   const location = useLocation();
   const session = useSession();
@@ -34,9 +68,12 @@ function SignedInOnly({ children }: PropsWithChildren) {
   if (session.status === "anonymous") {
     return <Navigate to={loginPathFor(location.pathname, location.search)} replace />;
   }
-  // A forced change outranks every other route (frontend.md §3, users.md §3.6).
+  // A forced change outranks every other route (frontend.md §3, users.md §3.6). The interrupted
+  // address rides along, so completing the change lands the caller back where they were going.
   if (session.user.must_change_password && location.pathname !== CHANGE_PASSWORD_PATH) {
-    return <Navigate to={CHANGE_PASSWORD_PATH} replace />;
+    return (
+      <Navigate to={changePasswordPathFor(location.pathname, location.search)} replace />
+    );
   }
   return <>{children}</>;
 }
@@ -44,19 +81,6 @@ function SignedInOnly({ children }: PropsWithChildren) {
 /** Everything inside the app frame: signed in, and past any forced password change. */
 export function RequireSession({ children }: PropsWithChildren) {
   return <SignedInOnly>{children}</SignedInOnly>;
-}
-
-/**
- * A signed-out visitor on `/login` is sent on to the dashboard, or to the password screen when the
- * account still carries the forced-change flag (frontend.md §3).
- */
-export function PublicOnly({ children }: PropsWithChildren) {
-  const session = useSession();
-
-  if (session.status === "authenticated") {
-    return <Navigate to={session.user.must_change_password ? CHANGE_PASSWORD_PATH : DASHBOARD_PATH} replace />;
-  }
-  return <>{children}</>;
 }
 
 /**
