@@ -110,28 +110,49 @@ export function searchCustomers(term: string): Promise<CustomerHit[]> {
   return apiFetch<CustomerHit[]>(`/customers/search?q=${encodeURIComponent(term)}`);
 }
 
+/** The server's tender vocabulary (sales `TenderMethod`, PRD §6.1). */
+export type TenderMethod = "CASH" | "CARD" | "CHEQUE" | "ON_ACCOUNT";
+
+/** The three supervisor-authorized overrides (users PRD §4.1). */
+export type ApprovalAction = "PRICE_OVERRIDE" | "LINE_DISCOUNT" | "CREDIT_OVERRIDE";
+
 /**
  * The completion body: the cart exactly as validation.py accepts it, and one tender line per
- * method. `unit_price` is deliberately absent — the till has not overridden a price in this
- * flow, and omitting it lets the server charge the catalogue price it holds rather than a
- * snapshot that could be stale by the time the sale lands.
+ * method. `unit_price` is sent only for a line whose price the operator overrode — omitting it
+ * lets the server charge the catalogue price it holds rather than a snapshot that could be stale
+ * by the time the sale lands.
  */
 export type CompletionLine = {
   product_id: number;
   qty: string;
+  unit_price?: string;
   discount_pct?: string;
   discount_amount?: string;
 };
 
+/** One tender line; `change_due` is cash-only (validation.py refuses it on any other method). */
 export type CompletionTender = {
-  method: "CASH";
+  method: TenderMethod;
   amount: string;
   change_due?: string;
+};
+
+/**
+ * One supervisor approval (users PRD §4.4). The server verifies the username and PIN inside the
+ * completion (`users.services.verify_approver`); the till only carries what the approver typed.
+ */
+export type CompletionApproval = {
+  action: ApprovalAction;
+  approver: string;
+  pin: string;
+  reason: string;
 };
 
 export type CompletionRequest = {
   cart: { customer: number | null; lines: CompletionLine[] };
   tenders: CompletionTender[];
+  /** Only the actions this sale actually performs, and only for a cashier (users PRD §4.2). */
+  approvals?: CompletionApproval[];
 };
 
 /** One completed line (`SaleLineSerializer`), as the receipt response also carries it. */
@@ -227,4 +248,74 @@ export function completeSale(
 /** `GET /api/sales/{number}/receipt` — the same payload completion returned (sales spec §6). */
 export function fetchReceipt(number: string): Promise<Receipt> {
   return apiFetch<Receipt>(`/sales/${encodeURIComponent(number)}/receipt`);
+}
+
+/**
+ * `GET /api/sales-manager/sales/{number}/handoff?action=` — the validated hand-off into a reversal
+ * mode (sales-manager spec §5.5). `action` is the action the screen is about to take, so a session
+ * posted between the list loading and the click answers the till's own `409` instead of a
+ * navigation the till would refuse. A `POST` is not used: nothing is written (decision D4).
+ */
+export type Handoff = {
+  action: string | null;
+  url: string | null;
+  reason: string | null;
+};
+
+export function fetchHandoff(number: string, action: "VOID" | "RETURN"): Promise<Handoff> {
+  const query = `?action=${encodeURIComponent(action)}`;
+  return apiFetch<Handoff>(`/sales-manager/sales/${encodeURIComponent(number)}/handoff${query}`);
+}
+
+/** One refund line a void wrote: the method the money left by, and the note a forced cash line carries. */
+export type VoidRefund = {
+  id: number;
+  method: string;
+  amount: string;
+  note: string | null;
+};
+
+/** One reversed quantity: what went back to the shelves, at the cost the sale captured. */
+export type VoidLine = {
+  id: number;
+  sale_line_id: number;
+  sku: string;
+  name: string;
+  qty: string;
+  unit_cost: string;
+  restock: boolean;
+};
+
+/** The reversal document `POST /api/sales/{number}/void` answers with (`ReversalSerializer`). */
+export type VoidReversal = {
+  id: number;
+  kind: string;
+  number: number | null;
+  reference: string | null;
+  original_sale_reference: string;
+  session_reference: string;
+  reason: string;
+  refund_total: string;
+  at: string;
+  lines: VoidLine[];
+  refunds: VoidRefund[];
+};
+
+/**
+ * `POST /api/sales/{number}/void` — reverse a sale still in the open session (PRD §9).
+ *
+ * Any signed-in account may void and a reason is required; both are the server's rules. The
+ * idempotency key makes a double submit return the first reversal rather than the second
+ * `already_voided` (sales spec §4, README §6).
+ */
+export function voidSale(
+  number: string,
+  reason: string,
+  idempotencyKey: string,
+): Promise<VoidReversal> {
+  return apiFetch<VoidReversal>(`/sales/${encodeURIComponent(number)}/void`, {
+    method: "POST",
+    body: { reason },
+    idempotencyKey,
+  });
 }

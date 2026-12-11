@@ -1,10 +1,11 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import Big from "big.js";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { apiRefusal, apiUrl, server } from "../test/msw";
-import { renderApp } from "../test/render";
+import { cashier, renderApp, signedIn } from "../test/render";
 import { customer, OPEN_SESSION, page, product, RECEIPT, SALE } from "../test/sales";
 
 /**
@@ -335,8 +336,9 @@ describe("the till's keyboard map", () => {
 
     fireEvent.keyDown(window, { key: "?" });
     const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
-    expect(within(dialog).getByText("Complete the sale")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Complete the sale/)).toBeInTheDocument();
     expect(within(dialog).getByText("F2")).toBeInTheDocument();
+    expect(within(dialog).getByText("F4")).toBeInTheDocument();
   });
 
   it("F3 focuses the first line and Delete asks before removing it", async () => {
@@ -354,5 +356,312 @@ describe("the till's keyboard map", () => {
     qty.blur();
     fireEvent.keyDown(window, { key: "Delete" });
     expect(await screen.findByRole("dialog", { name: "Remove this line?" })).toBeInTheDocument();
+  });
+});
+
+/** Two coffees: the $10.00 sale every tender test splits. */
+async function addTwoCoffees(user: ReturnType<typeof userEvent.setup>) {
+  await addCoffee(user);
+  const qty = screen.getByLabelText("Quantity for COFFEE");
+  await user.clear(qty);
+  await user.type(qty, "2");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.getByTestId("cart-total")).toHaveTextContent("$10.00"));
+}
+
+function openTenders() {
+  fireEvent.keyDown(window, { key: "F4" });
+  return screen.findByRole("dialog", { name: "Tenders" });
+}
+
+/** The server's own settlement rule, applied to the posted body (validation.py's tender check). */
+function settledBy(body: { tenders: { amount: string; change_due?: string }[] }): string {
+  return body.tenders
+    .reduce((sum, tender) => sum.plus(tender.amount).minus(tender.change_due ?? "0.00"), new Big(0))
+    .toFixed(2);
+}
+
+describe("the till's tender split", () => {
+  it("splits a sale across methods and settles the server's figure to the cent", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body: { tenders: { amount: string; change_due?: string }[] } | null = null;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addTwoCoffees(user);
+
+    const dialog = await openTenders();
+    await user.type(within(dialog).getByLabelText("Card amount"), "4.00");
+    // The amount due updates after every line (PRD §6.2).
+    expect(within(dialog).getByTestId("tender-due")).toHaveTextContent("$6.00");
+    await user.type(within(dialog).getByLabelText("Cash amount"), "6.00");
+    expect(within(dialog).getByTestId("tender-due")).toHaveTextContent("$0.00");
+    expect(within(dialog).getByTestId("tender-change")).toHaveTextContent("$0.00");
+
+    await user.click(within(dialog).getByRole("button", { name: /Complete sale/ }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.tenders).toEqual([
+      { method: "CASH", amount: "6.00" },
+      { method: "CARD", amount: "4.00" },
+    ]);
+    // The split the till posted settles exactly the total the server's receipt states.
+    expect(settledBy(body!)).toBe(RECEIPT.total);
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+  });
+
+  it("records change on the cash line only", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body: { tenders: { method: string; amount: string; change_due?: string }[] } | null = null;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale" });
+    await addTwoCoffees(user);
+
+    const dialog = await openTenders();
+    await user.type(within(dialog).getByLabelText("Card amount"), "4.00");
+    await user.type(within(dialog).getByLabelText("Cash amount"), "20.00");
+    expect(within(dialog).getByTestId("tender-change")).toHaveTextContent("$14.00");
+
+    await user.click(within(dialog).getByRole("button", { name: /Complete sale/ }));
+    await waitFor(() => expect(body).not.toBeNull());
+
+    const card = body!.tenders.find((tender) => tender.method === "CARD");
+    const cash = body!.tenders.find((tender) => tender.method === "CASH");
+    expect(cash).toEqual({ method: "CASH", amount: "20.00", change_due: "14.00" });
+    // No change is ever recorded on a non-cash line (sales PRD §6.1; validation._clean_tender).
+    expect(card).toEqual({ method: "CARD", amount: "4.00" });
+    expect(Object.keys(card!)).not.toContain("change_due");
+    expect(settledBy(body!)).toBe(RECEIPT.total);
+  });
+
+  it("takes a cheque from a manager and refuses the line to a cashier", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body: { tenders: { method: string; amount: string }[] } | null = null;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale" });
+    await addTwoCoffees(user);
+
+    const dialog = await openTenders();
+    const cheque = within(dialog).getByLabelText("Cheque amount");
+    expect(cheque).toBeEnabled();
+    await user.type(cheque, "10.00");
+    await user.click(within(dialog).getByRole("button", { name: /Complete sale/ }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.tenders).toEqual([{ method: "CHEQUE", amount: "10.00" }]);
+  });
+
+  it("shows a cashier a cheque line they cannot take", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
+    await addTwoCoffees(user);
+
+    const dialog = await openTenders();
+    expect(within(dialog).getByLabelText("Cheque amount")).toBeDisabled();
+    expect(
+      within(dialog).getByText("A cheque is a manager's or admin's to take."),
+    ).toBeInTheDocument();
+  });
+
+  it("takes an On Account tender against the attached customer's available credit", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body: { tenders: { method: string; amount: string }[] } | null = null;
+    server.use(
+      http.get(apiUrl("/customers/search"), () => HttpResponse.json([customer()])),
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale" });
+    await addTwoCoffees(user);
+
+    // Attach the credit customer (F2), then split the payment with their account.
+    fireEvent.keyDown(window, { key: "F2" });
+    const picker = await screen.findByRole("dialog", { name: "Attach a customer" });
+    await user.type(within(picker).getByLabelText("Search customers"), "ana");
+    await user.click(await screen.findByTestId("customer-hit-4"));
+
+    const dialog = await openTenders();
+    expect(
+      within(dialog).getByText("ANA KEPA — balance $20.00, $80.00 available"),
+    ).toBeInTheDocument();
+
+    const onAccount = within(dialog).getByLabelText("On account amount");
+    await user.type(onAccount, "100.00");
+    expect(
+      within(dialog).getByText("Only $80.00 of credit is available."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /Complete sale/ })).toBeDisabled();
+
+    await user.clear(onAccount);
+    await user.type(onAccount, "10.00");
+    await user.click(within(dialog).getByRole("button", { name: /Complete sale/ }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.tenders).toEqual([{ method: "ON_ACCOUNT", amount: "10.00" }]);
+  });
+});
+
+describe("the till's approvals", () => {
+  it("carries an approved price override into the completion body", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body:
+      | {
+          cart: { lines: { unit_price?: string }[] };
+          approvals?: { action: string; approver: string; pin: string; reason: string }[];
+        }
+      | null = null;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
+    await addCoffee(user);
+
+    await user.click(screen.getByRole("button", { name: "Override the price for COFFEE" }));
+    const price = await screen.findByRole("dialog", { name: "Override the price — COFFEE" });
+    const priceField = within(price).getByLabelText("New unit price");
+    await user.clear(priceField);
+    await user.type(priceField, "4.50");
+    await user.click(within(price).getByRole("button", { name: "Set price" }));
+
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+
+    // A cashier cannot override alone: the modal asks for the supervisor (users PRD §4.3).
+    const approval = await screen.findByRole("dialog", {
+      name: "Manager approval — Price override",
+    });
+    expect(within(approval).getByTestId("approval-summary")).toHaveTextContent(
+      "BEV-0001 COFFEE: $5.00 → $4.50",
+    );
+    await user.type(within(approval).getByLabelText("Supervisor username"), "mary.manager");
+    await user.type(within(approval).getByLabelText("PIN"), "1234");
+    await user.type(within(approval).getByLabelText("Reason"), "damaged box");
+    await user.click(within(approval).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.cart.lines[0]!.unit_price).toBe("4.50");
+    expect(body!.approvals).toEqual([
+      {
+        action: "PRICE_OVERRIDE",
+        approver: "mary.manager",
+        pin: "1234",
+        reason: "DAMAGED BOX",
+      },
+    ]);
+  });
+
+  it("carries an approved line discount into the completion body", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    let body:
+      | {
+          cart: { lines: { discount_pct?: string }[] };
+          approvals?: { action: string }[];
+        }
+      | null = null;
+    server.use(
+      http.post(apiUrl("/sales/complete"), async ({ request }) => {
+        body = (await request.json()) as typeof body;
+        return HttpResponse.json({ sale: SALE, receipt: RECEIPT }, { status: 201 });
+      }),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
+    );
+
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
+    await addCoffee(user);
+
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Percent" }));
+    const value = screen.getByLabelText("Discount value for COFFEE");
+    await user.type(value, "10");
+    await user.keyboard("{Enter}");
+
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+    const approval = await screen.findByRole("dialog", {
+      name: "Manager approval — Line discount",
+    });
+    await user.type(within(approval).getByLabelText("Supervisor username"), "mary.manager");
+    await user.type(within(approval).getByLabelText("PIN"), "1234");
+    await user.type(within(approval).getByLabelText("Reason"), "loyal customer");
+    await user.click(within(approval).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.cart.lines[0]!.discount_pct).toBe("10.00");
+    expect(body!.approvals).toEqual([expect.objectContaining({ action: "LINE_DISCOUNT" })]);
+  });
+
+  it("keeps the cart when the supervisor's PIN is refused", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    server.use(
+      http.post(apiUrl("/sales/complete"), () =>
+        apiRefusal(403, "approver_ineligible", "Username or PIN is incorrect."),
+      ),
+    );
+
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
+    await addCoffee(user);
+    await user.click(screen.getByRole("button", { name: "Override the price for COFFEE" }));
+    const price = await screen.findByRole("dialog", { name: "Override the price — COFFEE" });
+    const priceField = within(price).getByLabelText("New unit price");
+    await user.clear(priceField);
+    await user.type(priceField, "4.50");
+    await user.click(within(price).getByRole("button", { name: "Set price" }));
+
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+    let approval = await screen.findByRole("dialog", {
+      name: "Manager approval — Price override",
+    });
+    await user.type(within(approval).getByLabelText("Supervisor username"), "mary.manager");
+    await user.type(within(approval).getByLabelText("PIN"), "9999");
+    await user.type(within(approval).getByLabelText("Reason"), "damaged box");
+    await user.click(within(approval).getByRole("button", { name: "Approve" }));
+
+    // The server refuses the credentials, not the sale: the reason is shown and nothing in the
+    // cart is rebuilt (users PRD §4.6, frontend.md §4 row 403).
+    expect(await screen.findByText("Username or PIN is incorrect.")).toBeInTheDocument();
+    expect(screen.getByTestId("cart-line-BEV-0001")).toBeInTheDocument();
+    expect(screen.getByTestId("cart-total")).toHaveTextContent("$4.50");
+
+    // The refused entry is dropped: the next attempt asks again rather than replaying the PIN.
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+    approval = await screen.findByRole("dialog", { name: "Manager approval — Price override" });
+    expect(within(approval).getByLabelText("Supervisor username")).toHaveValue("");
   });
 });

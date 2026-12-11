@@ -35,10 +35,17 @@ export type CartLine = {
   kind: string;
   /** 3dp, as it will be submitted. */
   qty: string;
-  /** 2dp catalogue price the line was added at. */
+  /** The price the line is charged at: the catalogue price unless the operator overrode it. */
   unitPrice: string;
+  /** The catalogue price the line was added at, kept so an override can be told from a match. */
+  cataloguePrice: string;
   discount: Discount;
 };
+
+/** True when the operator replaced the catalogue price on this line (PRD §4.2). */
+export function isPriceOverridden(line: CartLine): boolean {
+  return line.unitPrice !== line.cataloguePrice;
+}
 
 export type CartState = {
   lines: CartLine[];
@@ -51,6 +58,7 @@ export const EMPTY_CART: CartState = { lines: [], customer: null };
 export type CartAction =
   | { type: "add"; product: SearchHit; qty: string }
   | { type: "setQty"; key: string; qty: string }
+  | { type: "setUnitPrice"; key: string; price: string }
   | { type: "remove"; key: string }
   | { type: "setDiscount"; key: string; discount: Discount }
   | { type: "attachCustomer"; customer: CustomerHit | null }
@@ -87,6 +95,7 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
         qty,
         // `retail_price` is non-null whenever the screen lets the line be added at all.
         unitPrice: action.product.retail_price ?? "0.00",
+        cataloguePrice: action.product.retail_price ?? "0.00",
         discount: null,
       };
       return { ...state, lines: [...state.lines, line] };
@@ -99,6 +108,13 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
         ),
       };
     }
+    case "setUnitPrice":
+      return {
+        ...state,
+        lines: state.lines.map((line) =>
+          line.key === action.key ? { ...line, unitPrice: action.price } : line,
+        ),
+      };
     case "remove":
       return { ...state, lines: state.lines.filter((line) => line.key !== action.key) };
     case "setDiscount":
@@ -164,25 +180,3 @@ export function cartTotals(lines: readonly CartLine[]): CartTotals {
   };
 }
 
-/**
- * How one cash payment settles the hinted total: what the operator took, and the change that
- * makes the arithmetic balance. Both are exact 2dp strings; `change_due` is only sent when it is
- * above zero, because a card or exact-cash line carries no change at all (PRD §6.1).
- */
-export function cashSettlement(
-  total: string,
-  received: string,
-): { amount: string; changeDue: string | null } {
-  const tendered = new Big(received).round(2, ROUND_HALF_UP);
-  const change = tendered.minus(new Big(total)).round(2, ROUND_HALF_UP);
-  return {
-    amount: tendered.toFixed(2),
-    changeDue: change.gt(0) ? change.toFixed(2) : null,
-  };
-}
-
-/** What a part-payment still owes: `total − received`, floored at zero. A display hint only. */
-export function amountRemaining(total: string, received: string): string {
-  const remaining = new Big(total).minus(new Big(received)).round(2, ROUND_HALF_UP);
-  return remaining.gt(0) ? remaining.toFixed(2) : "0.00";
-}

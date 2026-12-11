@@ -26,7 +26,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { IconTrash } from "@tabler/icons-react";
+import { IconPencil, IconTrash } from "@tabler/icons-react";
 import Big from "big.js";
 import { useEffect, useState, type KeyboardEvent } from "react";
 
@@ -35,8 +35,7 @@ import { Money, useMoney } from "../money/Money";
 import { isQuantityString, parseQuantity, toQuantitySubmission } from "../quantity/quantity";
 import type { CustomerHit } from "./api";
 import {
-  amountRemaining,
-  cashSettlement,
+  isPriceOverridden,
   lineTotals,
   type CartLine,
   type CartTotals,
@@ -48,14 +47,20 @@ type Props = {
   lines: readonly CartLine[];
   customer: CustomerHit | null;
   totals: CartTotals;
+  /** What the tender split still owes — the cart and the panel share one settlement. */
+  amountDue: string;
+  /** The cash line's change: never anything for a card, cheque or on-account line. */
+  changeDue: string;
   cashReceived: string;
   onCashReceivedChange: (value: string) => void;
   cashError: string | null;
   qtyError: (line: CartLine, index: number) => string | undefined;
   onQtyCommit: (key: string, qty: string) => void;
   onDiscountCommit: (key: string, discount: Discount) => void;
+  onPriceOverride: (line: CartLine) => void;
   onRemove: (line: CartLine) => void;
   onOpenCustomer: () => void;
+  onOpenTenders: () => void;
   onComplete: () => void;
   completing: boolean;
   registerQtyInput: (key: string, node: HTMLInputElement | null) => void;
@@ -66,14 +71,18 @@ export function CartPanel({
   lines,
   customer,
   totals,
+  amountDue,
+  changeDue,
   cashReceived,
   onCashReceivedChange,
   cashError,
   qtyError,
   onQtyCommit,
   onDiscountCommit,
+  onPriceOverride,
   onRemove,
   onOpenCustomer,
+  onOpenTenders,
   onComplete,
   completing,
   registerQtyInput,
@@ -82,12 +91,6 @@ export function CartPanel({
   const { format } = useMoney();
   const cash = cashReceived.trim();
   const cashIsValid = cash === "" || isMoneyString(cash);
-  const changeDue =
-    cash !== "" && cashIsValid
-      ? cashSettlement(totals.total, cash).changeDue
-      : null;
-  const remaining =
-    cash !== "" && cashIsValid ? amountRemaining(totals.total, cash) : "0.00";
 
   return (
     <Paper sx={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
@@ -162,7 +165,25 @@ export function CartPanel({
                     />
                   </TableCell>
                   <TableCell align="right">
-                    <Money amount={line.unitPrice} />
+                    <Stack
+                      direction="row"
+                      spacing={0.5}
+                      sx={{ alignItems: "center", justifyContent: "flex-end" }}
+                    >
+                      <Money amount={line.unitPrice} />
+                      <IconButton
+                        size="small"
+                        aria-label={`Override the price for ${line.name}`}
+                        onClick={() => onPriceOverride(line)}
+                      >
+                        <IconPencil size={16} />
+                      </IconButton>
+                    </Stack>
+                    {isPriceOverridden(line) ? (
+                      <Typography variant="caption" color="warning.main" component="p">
+                        overridden
+                      </Typography>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     <DiscountCell
@@ -225,36 +246,41 @@ export function CartPanel({
           </Stack>
 
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <TextField
-              id="cash-received"
-              label="Cash received"
-              name="cash-received"
-              inputMode="decimal"
-              size="small"
-              value={cashReceived}
-              onChange={(event) => onCashReceivedChange(event.target.value)}
-              error={cashError !== null || !cashIsValid}
-              helperText={
-                cashError ??
-                (cashIsValid
-                  ? "Leave blank to tender the exact total."
-                  : "Enter an amount like 20.00.")
-              }
-              slotProps={{ htmlInput: { inputMode: "decimal" } }}
-              sx={{ flexGrow: 1 }}
-            />
+            <Stack spacing={1} sx={{ flexGrow: 1 }}>
+              <TextField
+                id="cash-received"
+                label="Cash received"
+                name="cash-received"
+                inputMode="decimal"
+                size="small"
+                value={cashReceived}
+                onChange={(event) => onCashReceivedChange(event.target.value)}
+                error={cashError !== null || !cashIsValid}
+                helperText={
+                  cashError ??
+                  (cashIsValid
+                    ? "The cash line of the split. Leave blank to tender what is left."
+                    : "Enter an amount like 20.00.")
+                }
+                slotProps={{ htmlInput: { inputMode: "decimal" } }}
+                fullWidth
+              />
+              <Button size="small" variant="outlined" onClick={onOpenTenders}>
+                Split the payment (F4)
+              </Button>
+            </Stack>
             <Stack sx={{ minWidth: 180 }}>
               <Typography variant="body2" color="text.secondary">
                 Amount still due
               </Typography>
               <Typography variant="body1" data-testid="amount-due">
-                <Money amount={remaining} />
+                <Money amount={amountDue} />
               </Typography>
               <Typography variant="body2" color="text.secondary">
                 Change due
               </Typography>
               <Typography variant="body1" data-testid="change-due">
-                <Money amount={changeDue ?? "0.00"} />
+                <Money amount={changeDue} />
               </Typography>
             </Stack>
           </Stack>

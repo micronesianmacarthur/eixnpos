@@ -16,10 +16,11 @@ const SHORTCUTS: readonly { keys: string; action: string }[] = [
   { keys: "F1", action: "Focus product search" },
   { keys: "F2", action: "Open the customer search" },
   { keys: "F3", action: "Focus the cart's first line" },
+  { keys: "F4", action: "Open the tender panel" },
   { keys: "Enter", action: "Add the focused result, or confirm a quantity edit" },
   { keys: "Delete", action: "Remove the focused line (with confirmation)" },
-  { keys: "Ctrl+Enter", action: "Complete the sale" },
-  { keys: "Esc", action: "Close the dialog or cancel the edit" },
+  { keys: "Ctrl+Enter", action: "Complete the sale, or post the reversal in void mode" },
+  { keys: "Esc", action: "Close the dialog, cancel the edit, or leave void mode (with confirmation)" },
   { keys: "?", action: "Show this help" },
 ];
 
