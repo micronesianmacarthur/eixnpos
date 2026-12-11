@@ -3,7 +3,8 @@
 `docs/spec/close.md` §2 fixes expected cash as a composition of two owner functions, §3 fixes
 the three steps and what each may reveal, and §4 fixes the commit transaction. This module is
 where all three live; a view checks the caller is signed in and shapes a response, and never
-decides what is blind, how a removal totals, or in which order a close is written.
+decides what is blind, how a removal totals, or in which order a close is written. §5's PDF
+lives beside it in `report.py`, and reads the close record alone.
 
 Three rules from the conventions shape the code:
 
@@ -48,8 +49,8 @@ from eixnpos.core.events import session_posted
 from eixnpos.core.idempotency import guard as idempotency_guard
 from eixnpos.core.money import quantize_money
 
-from . import errors
-from .models import (
+from .. import errors
+from ..models import (
     CloseAttempt,
     CloseAuditEntry,
     CloseRecord,
@@ -58,6 +59,7 @@ from .models import (
     Denomination,
     Direction,
 )
+from . import report
 
 #: The submission scope of a commit, `<app>.<operation>` (README §6).
 COMMIT_SCOPE = "close.commit"
@@ -481,7 +483,8 @@ def commit(
     and its denomination lines (labels, values and the set's maximum version snapshotted); move
     the session to `POSTED`; emit `core.events.session_posted` with the posted row so
     `app_settings` freezes localisation in this same transaction; delete the attempt; audit the
-    commit and return the record.
+    commit and return the record. The takings-by-method table is snapshotted with the rest —
+    the report prints it from the record and never re-runs the aggregate (PRD §5, decision K3).
 
     Anything raising after the record insert rolls the whole thing back — the session stays
     `OPEN`, no record exists and the attempt is intact — because every write shares one
@@ -536,6 +539,7 @@ def _commit(session: Any, actor: Any, reason: str | None) -> CloseRecord:
         kept_float = quantize_money(counted_total - removed_total)
 
         parts = expected_cash(session, now)
+        totals = sales_services.reporting.session_totals(_session_id(session))
         difference = quantize_money(counted_total - parts.expected)
         direction = _direction(difference)
         if difference != 0:
@@ -564,6 +568,7 @@ def _commit(session: Any, actor: Any, reason: str | None) -> CloseRecord:
             direction=direction,
             reason=reason,
             recounts=attempt.recounts,
+            takings=_takings_snapshot(totals),
             denomination_set_version=version,
         )
         record.save()
@@ -933,6 +938,25 @@ def _normalise_reason(reason: Any) -> str | None:
     return text or None
 
 
+def _takings_snapshot(totals: Any) -> list[dict[str, Any]]:
+    """The takings-by-method table frozen onto the record at posting (PRD §5, decision K3).
+
+    `session_totals` is the sales app's revenue view and is read here, inside the commit
+    transaction, for the last time: the report later prints these rows and never queries a
+    sale. Money is stored as its 2dp string so JSON cannot turn an exact amount into a float.
+    """
+    return [
+        {
+            "method": method,
+            "tendered": str(row.tendered),
+            "refunded": str(row.refunded),
+            "net": str(row.net),
+            "count": row.count,
+        }
+        for method, row in totals.takings.items()
+    ]
+
+
 def _direction(difference: Decimal) -> str:
     """`counted - expected` restated as the word the screen and the report print (PRD §4.1)."""
     if difference > 0:
@@ -1001,6 +1025,7 @@ __all__ = [
     "expected_cash",
     "proposal_for",
     "recount",
+    "report",
     "save_count",
     "save_removal",
     "start_or_resume",

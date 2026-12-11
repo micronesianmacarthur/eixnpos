@@ -32,6 +32,7 @@ REMOVAL_MISMATCH = "removal_mismatch"
 KEEP_EXCEEDS_COUNT = "keep_exceeds_count"
 REASON_REQUIRED = "reason_required"
 SESSION_POSTED = "session_posted"
+PDF_RENDER_FAILED = "pdf_render_failed"
 
 #: The reason column's width (close spec §1); a longer reason cannot be stored (`DECIMAL` no —
 #: `VARCHAR(500)`), so it is refused rather than silently cut.
@@ -166,4 +167,18 @@ def reason_too_long() -> BusinessRule:
     return BusinessRule(
         REASON_REQUIRED,
         f"A reason must be {REASON_MAX_LENGTH} characters or fewer.",
+    )
+
+
+def pdf_render_failed() -> BusinessRule:
+    """500: the report renderer raised, so there is no PDF to serve (close spec §5).
+
+    A 500 rather than a 4xx because nothing the operator did caused it and nothing they retype
+    fixes it; the exception is logged by `close.services.report.render`, never put in the body —
+    a template path or a system-library traceback is not the operator's error message.
+    """
+    return BusinessRule(
+        PDF_RENDER_FAILED,
+        "The close report could not be generated. Try again or contact an administrator.",
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
