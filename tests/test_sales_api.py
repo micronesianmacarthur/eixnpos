@@ -39,10 +39,11 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.db.models import F
-from django.urls import Resolver404, resolve
+from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from eixnpos import spa
 from eixnpos.apps.app_settings.models import TaxCategory, TaxRate
 from eixnpos.apps.customers.models import Customer
 from eixnpos.apps.inventory.models import FifoLayer, Product, Source
@@ -260,17 +261,18 @@ def test_the_eight_spec_routes_resolve_to_the_till_surface():
 def test_there_is_no_session_post_route_on_this_surface():
     """PRD §1.3, ADR 0007: posting is Close's act and the only path to it is the close register."""
     for path in ("/api/session/post", "/api/session/1/post"):
-        with pytest.raises(Resolver404):
-            resolve(path)
+        # ADR 0014 §5 gives the URLconf an API-wide 404, so an unrouted `/api/…` path resolves to
+        # that view and to nothing else: no feature view answers it.
+        assert resolve(path).func is spa.api_not_found
 
     actor = make_user("CASHIER")
     session = open_session(actor)
 
     response = call(signed_in(actor), "post", "/api/session/post", {"session": session.pk})
 
-    # No route means no view ran: the un-routed 404 is Django's (this slice adds no API path for
-    # posting), and the session is untouched.
+    # No feature view ran: the API's own 404 answers, and the session is untouched.
     assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
     assert TradingSession.objects.get(pk=session.pk).state == SessionState.OPEN
 
 

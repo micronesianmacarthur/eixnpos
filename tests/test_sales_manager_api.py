@@ -38,10 +38,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from django.urls import Resolver404, resolve
+from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from eixnpos import spa
 from eixnpos.apps.app_settings.models import StoreSettings, TaxCategory
 from eixnpos.apps.app_settings.services import shop_tz
 from eixnpos.apps.customers.models import Customer
@@ -1206,8 +1207,8 @@ def test_a_customers_purchases_404_for_an_unknown_customer():
 def test_the_purchases_route_is_not_served_from_the_customers_app():
     """Customers §4's row used to point here; the route moved so no second edge appears."""
     for path in ("/api/customers/1/purchases",):
-        with pytest.raises(Resolver404):
-            resolve(path)
+        # The URLconf's API-wide 404 (ADR 0014 §5) is what resolves here — no customers view does.
+        assert resolve(path).func is spa.api_not_found
 
 
 def test_the_purchases_read_is_the_one_the_service_exposes():
