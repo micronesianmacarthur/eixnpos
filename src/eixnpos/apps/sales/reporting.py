@@ -1,9 +1,15 @@
-"""The sales figures other apps read: session totals and the drawer's cash flow (§2.1).
+"""The sales figures other apps read: session totals, the drawer's cash flow, and calendar (§2.1).
 
 `close` and `dashboard` never query a sales table; they call one of the functions here and
 receive a DTO (README §2.1 rule 2, "Aggregates are owned by the data owner"). The grouping lives
 in this module because "what is revenue" and "what is a cash refund" are Sales' questions; the
 caller owns only what to do with the answer.
+
+The dashboard adds two calendar reads beside the session ones: `top_products` (§3) and
+`daily_revenue` (§4). Both are net of voids and returns, and both filter on the UTC bounds the
+caller computed in the shop timezone — never on `DATE()` of a UTC column, which buckets in UTC
+and files a 23:40 local sale under tomorrow (README §4). Neither read decides where a day starts;
+the caller does that with `app_settings.services.shop_tz`.
 
 Two different questions, deliberately answered differently:
 
@@ -25,12 +31,14 @@ the drawer look short by the value of every void in the batch.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from django.db.models import Count, DecimalField, F, Sum, Value
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Max, Sum, Value
 from django.db.models.functions import Coalesce
 
+from eixnpos.apps.app_settings.services import shop_tz
 from eixnpos.core.money import quantize_money
 
 from .errors import session_reference
@@ -38,7 +46,9 @@ from .models import (
     RefundLine,
     Reversal,
     ReversalKind,
+    ReversalLine,
     Sale,
+    SaleLine,
     SaleState,
     TenderLine,
     TenderMethod,
@@ -48,8 +58,14 @@ from .models import (
 #: Zero at the money boundary, so a sum over no rows is still a 2dp `Decimal`.
 ZERO = Decimal("0.00")
 
+#: Zero at the quantity boundary, so a sum over no rows is still a 3dp `Decimal`.
+NO_QUANTITY = Decimal("0.000")
+
 #: The output field every money `SUM` is coerced to.
 MONEY = DecimalField(max_digits=12, decimal_places=2)
+
+#: The output field every quantity `SUM` is coerced to (README §3).
+QUANTITY = DecimalField(max_digits=10, decimal_places=3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +120,31 @@ class SessionTotals:
         """One method's net takings; a method the session never used is zero, not a KeyError."""
         row = self.takings.get(method)
         return row.net if row is not None else ZERO
+
+
+@dataclass(frozen=True, slots=True)
+class TopProduct:
+    """One row of the dashboard's top-5: the till's own label, net quantity and net revenue.
+
+    `sku` and `name` are the sale line's snapshots (§1), not a join to the catalogue: the
+    receipt must not be renamed by a later edit, and this module may not read another app's
+    models. `qty` is 3dp and net of every reversal inside the period; `revenue` is the line money
+    those net units left behind, 2dp.
+    """
+
+    sku: str
+    name: str
+    qty: Decimal
+    revenue: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class DailyRevenue:
+    """One bucket of the dashboard's series: its shop-local day, revenue and sale count (§4)."""
+
+    day: date
+    revenue: Decimal
+    sales: int
 
 
 def session_totals(session: Any) -> SessionTotals:
@@ -166,6 +207,157 @@ def cash_flow_in_session(session: Any) -> dict[str, Decimal]:
     tendered = _tender_totals(pk, completed_only=False).get(TenderMethod.CASH, (ZERO, 0))[0]
     refunded = _refund_totals(pk, kind=None).get(TenderMethod.CASH, ZERO)
     return {"tendered": tendered, "refunded": refunded}
+
+
+def top_products(from_utc: datetime, to_utc: datetime, limit: int = 5) -> tuple[TopProduct, ...]:
+    """The dashboard's top products over `[from_utc, to_utc)`, net of voids and returns (§3).
+
+    Two grouped reads — the sale lines sold, then the reversal lines that came back — merged
+    here rather than a correlated subquery (dashboard D3). Both read only this app's tables and
+    both filter on the caller's bounds (`Sale.completed_at`, `Reversal.at`); neither buckets by
+    date, so a local day built by the caller is respected at 23:40 as well as at noon.
+
+    A reversal is subtracted in the period it was **posted** in, the same column the ledger
+    filters a return by: that is when the money moved. A void therefore cancels its sale's line
+    within the period it was rung in, and a return of an older sale reduces the period it came
+    back in. A product with no net quantity — or a negative one, when a return outnumbers the
+    period's sales — sold nothing net and is dropped (PRD §3).
+
+    Ranking is the PRD's: quantity descending, ties by revenue descending, then name.
+    """
+    if limit < 1:
+        return ()
+
+    sold = _sold_by_product(from_utc, to_utc)
+    returned = _returned_by_product(from_utc, to_utc)
+
+    merged: dict[int, list[Any]] = {
+        product_id: [row["sku"], row["name"], row["qty"], row["revenue"]]
+        for product_id, row in sold.items()
+    }
+    for product_id, row in returned.items():
+        entry = merged.get(product_id)
+        if entry is not None:
+            # A product only ever returned in the period has no sale line here to describe it,
+            # and its net quantity cannot be positive, so it is already dropped.
+            entry[2] -= row["qty"]
+            entry[3] -= row["revenue"]
+
+    ranked = [
+        TopProduct(sku=sku, name=name, qty=qty, revenue=quantize_money(revenue))
+        for sku, name, qty, revenue in merged.values()
+        if qty > 0
+    ]
+    ranked.sort(key=lambda row: (-row.qty, -row.revenue, row.name))
+    return tuple(ranked[:limit])
+
+
+def daily_revenue(from_utc: datetime, to_utc: datetime) -> tuple[DailyRevenue, ...]:
+    """The dashboard's series for one bucket, `[from_utc, to_utc)` (§4).
+
+    The caller owns what a day is: it builds each local day with `shop_tz` and `shop_day_bounds`
+    and passes that bucket's half-open UTC bounds in. This read only filters by them, so a 23:40
+    local sale lands in the bucket that contains its instant — never in the bucket the UTC date
+    would name. No date arithmetic happens here.
+
+    `revenue` applies the session definition's arithmetic to the window: every sale rung up in
+    it, less every reversal posted in it, void or return — the same `gross - void - return` the
+    close summary uses, so a void does not both vanish and refund. `sales` counts the sale rows
+    in the bucket, as `SessionTotals.sales_count` does: a later void does not erase the fact that
+    the sale was rung up.
+
+    A day with neither a sale nor a reversal returns nothing at all — the caller's zero-fill is
+    the one place a quiet day gets its zero, so this read never invents a point.
+    """
+    sales = Sale.objects.filter(completed_at__gte=from_utc, completed_at__lt=to_utc).aggregate(
+        count=Count("id"),
+        total=Coalesce(Sum("total"), Value(ZERO), output_field=MONEY),
+    )
+    refunded = _money(
+        Reversal.objects.filter(at__gte=from_utc, at__lt=to_utc).aggregate(
+            total=Coalesce(Sum("refund_total"), Value(ZERO), output_field=MONEY)
+        )["total"]
+    )
+    revenue = quantize_money(_money(sales["total"]) - refunded)
+    if sales["count"] == 0 and revenue == ZERO:
+        return ()
+    return (
+        DailyRevenue(
+            day=_bucket_day(from_utc),
+            revenue=revenue,
+            sales=sales["count"],
+        ),
+    )
+
+
+def _sold_by_product(from_utc: datetime, to_utc: datetime) -> dict[int, dict[str, Any]]:
+    """Sale-line quantity and money per product for sales completed in the bucket.
+
+    The label is the line's own snapshot (§1). `Max` is the deterministic one-per-product choice:
+    a product renamed inside the period must still be one row in the ranking, and the report's
+    label is display-only — the catalogue remains the source of a current name.
+    """
+    rows = (
+        SaleLine.objects.filter(sale__completed_at__gte=from_utc, sale__completed_at__lt=to_utc)
+        .values("product_id")
+        .annotate(
+            sku=Max("sku_snapshot"),
+            name=Max("name_snapshot"),
+            qty=Coalesce(Sum("qty"), Value(NO_QUANTITY), output_field=QUANTITY),
+            revenue=Coalesce(Sum("line_total"), Value(ZERO), output_field=MONEY),
+        )
+        .order_by()
+    )
+    return {
+        int(row["product_id"]): {
+            "sku": row["sku"],
+            "name": row["name"],
+            "qty": row["qty"],
+            "revenue": _money(row["revenue"]),
+        }
+        for row in rows
+    }
+
+
+def _returned_by_product(from_utc: datetime, to_utc: datetime) -> dict[int, dict[str, Any]]:
+    """Reversed quantity and money per product for reversals posted in the bucket.
+
+    A reversal line carries no money of its own (§1): it carries the quantity and the sale line
+    it takes back, so its value is that quantity's share of the line's `line_total`. A void
+    repeats the full quantity and therefore resolves to exactly the line's money; a partial
+    return resolves pro rata, which is what a returned unit is worth before the document's own
+    telescoping rounding (sales §5).
+    """
+    value = ExpressionWrapper(
+        F("qty") * F("sale_line__line_total") / F("sale_line__qty"),
+        output_field=DecimalField(max_digits=24, decimal_places=9),
+    )
+    rows = (
+        ReversalLine.objects.filter(reversal__at__gte=from_utc, reversal__at__lt=to_utc)
+        .values("sale_line__product_id")
+        .annotate(
+            net_qty=Coalesce(Sum("qty"), Value(NO_QUANTITY), output_field=QUANTITY),
+            revenue=Coalesce(Sum(value), Value(ZERO), output_field=MONEY),
+        )
+        .order_by()
+    )
+    return {
+        int(row["sale_line__product_id"]): {
+            "qty": row["net_qty"],
+            "revenue": _money(row["revenue"]),
+        }
+        for row in rows
+    }
+
+
+def _bucket_day(bucket_start: datetime) -> date:
+    """The shop-local date a caller's bucket starts on: a label, not a boundary (§4).
+
+    The caller built the bucket from `shop_day_bounds`, so its start is local midnight; reading
+    that instant back through the same configured timezone names the day without this module
+    deciding where any day begins or ends.
+    """
+    return bucket_start.astimezone(shop_tz()).date()
 
 
 def _session_row(session: Any) -> TradingSession:
