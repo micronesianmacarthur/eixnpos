@@ -8,7 +8,8 @@ change. Everything else is read-only:
   cannot add, change or delete them — the model refuses it too;
 - `BackupRun` rows are written by the backup command and finished in place; an admin form would
   be a way to fake "the backup worked";
-- `CloseAuditEntry` uses the shared read-only `AuditAdmin`, like every other audit trail.
+- `CloseAuditEntry` and `BackupAuditEntry` use the shared read-only `AuditAdmin`, like every other
+  audit trail.
 """
 
 from typing import Any
@@ -17,7 +18,14 @@ from django.contrib import admin
 
 from eixnpos.core.audit import AuditAdmin
 
-from .models import BackupRun, CloseAuditEntry, CloseRecord, CloseRecordLine, Denomination
+from .models import (
+    BackupAuditEntry,
+    BackupRun,
+    CloseAuditEntry,
+    CloseRecord,
+    CloseRecordLine,
+    Denomination,
+)
 
 
 @admin.register(Denomination)
@@ -95,3 +103,4 @@ class BackupRunAdmin(ReadOnlyAdmin):
 
 
 admin.site.register(CloseAuditEntry, AuditAdmin)
+admin.site.register(BackupAuditEntry, AuditAdmin)

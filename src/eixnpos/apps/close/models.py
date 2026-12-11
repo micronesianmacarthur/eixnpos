@@ -20,7 +20,8 @@ Four shapes of ownership, enforced here rather than left to a service to remembe
   time" is `running_marker`, a stored generated column carrying `1` only while the row is
   `RUNNING`, with a unique index over it — MySQL has no partial unique index (README §1,
   decision K4). Repeated `NULL`s do not collide, so any number of finished runs coexist with at
-  most one running one.
+  most one running one. `BackupAuditEntry` is its trail: the run records the dump, that table
+  records the copies taken out of the export directory (§6.3).
 
 Nothing here imports another app's models: `sales.TradingSession` and the signed-in account are
 string references, and a reference is data, not behaviour (README §2.1 rule 1).
@@ -442,6 +443,34 @@ class BackupRun(models.Model):
 
     def __str__(self) -> str:
         return f"{self.filename} ({self.status})"
+
+
+class BackupAuditEntry(AuditBase):
+    """One immutable line of a backup's history — who took a copy and what they took (spec §6).
+
+    The `BackupRun` row is the record of the dump itself (ADR 0009), so this table exists for the
+    one act that row cannot describe: a *copy* leaving the export directory. App Settings §6.3
+    requires an export to be audited with the actor, the approving supervisor (when there is one)
+    and the file's name, size and hash, and §6.4 makes a cashier's copy the same second-person
+    rule as an override. The app that owns `BackupRun` therefore owns its trail, exactly as
+    `CloseAuditEntry` exists beside the session it describes.
+
+    Written as rows keyed by fact — `filename`, `size_bytes`, `sha256`, and `approved_by` when a
+    supervisor signed — rather than one blob, so the history reads as the facts it records
+    (README §7).
+    """
+
+    subject = models.ForeignKey(
+        BackupRun,
+        on_delete=models.PROTECT,
+        related_name="audit_entries",
+        help_text="The run whose file was exported or downloaded; PROTECT keeps the trail.",
+    )
+
+    class Meta:
+        verbose_name = "backup audit entry"
+        verbose_name_plural = "backup audit entries"
+        ordering = ("-at", "-pk")
 
 
 class CloseAuditEntry(AuditBase):
