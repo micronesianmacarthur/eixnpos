@@ -31,7 +31,19 @@ import {
 import { ApiError } from "./client";
 
 /** Every server resource the app reads. A new screen adds its resource here, not a private key. */
-export type Resource = "session" | "shopIdentity" | "shopSettings" | "dashboard" | "stock";
+export type Resource =
+  | "session"
+  | "shopIdentity"
+  | "shopSettings"
+  | "dashboard"
+  | "stock"
+  | "tradingSession"
+  | "suggestedFloat"
+  | "productSearch"
+  | "categories"
+  | "products"
+  | "customers"
+  | "receipt";
 
 type ResourcePolicy = {
   staleTime?: number;
@@ -58,6 +70,18 @@ export const RESOURCE_POLICY = {
   shopSettings: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
   dashboard: { staleTime: 0, refetchOnWindowFocus: true },
   stock: { staleTime: 0, refetchOnWindowFocus: false },
+  // The trading session is shared by every device and the close register can post it under a
+  // cart, so the bar never serves a remembered answer (PRD §1.4, §1.5).
+  tradingSession: { staleTime: 0, refetchOnWindowFocus: false, retry: false },
+  // The open-session dialog's prefill: the last close's kept float, read when the dialog opens.
+  suggestedFloat: { staleTime: 0, refetchOnWindowFocus: false },
+  // A search term's hits move with stock, and the recents/category panels are the same data the
+  // catalogue screens show — none of it is cached long enough to become a stale price.
+  productSearch: { staleTime: 0, refetchOnWindowFocus: false },
+  categories: { staleTime: 0, refetchOnWindowFocus: false },
+  products: { staleTime: 0, refetchOnWindowFocus: false },
+  customers: { staleTime: 0, refetchOnWindowFocus: false },
+  receipt: { staleTime: 0, refetchOnWindowFocus: false },
 } satisfies Record<Resource, ResourcePolicy>;
 
 /** The key for a resource, with the read's parameters folded in when it has any. */
