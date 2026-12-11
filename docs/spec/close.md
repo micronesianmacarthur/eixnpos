@@ -65,6 +65,26 @@ Attempt persistence: one row per session, `payload` written on every step change
 
 `POST …/discard` deletes the attempt (confirmation client-side).
 
+### 3.1 The register's reads
+
+The steps above are the writes. The screen also reads, and these are the routes it reads from —
+all of them for every role, all of them `Cache-Control: no-store` because the drawer, the takings
+and a run's status are live state:
+
+| Endpoint | Answers |
+| --- | --- |
+| `GET /api/close` | the open session (reference, opener, opened at, age, float, sales so far), the active denomination sheet, and one page of closed sessions with their records |
+| `GET /api/close/suggested-float` | the opening-float prefill Sales asks for: the newest close's `kept_float`, `"0.00"` before the shop's first close |
+| `GET /api/close/{session}` | one session: its record and `can_close: false` once posted, or the live row and the draft's furthest step while open (PRD acceptance 2) |
+| `GET /api/close/{session}/attempt` | the resume read: furthest step, quantities, who started it and when |
+| `GET /api/close/history` | one page of close records: open/close times, who closed, counted, expected and difference (PRD "Reporting requirements") |
+
+`{session}` is the trading session's **id**, the key the session bar returns; the public reference
+(`S-000012`) names the PDF, not the URL. Lists use README §6's page shape. The entry read carries
+the denomination sheet because PRD §18 draws the sheet from reference data and the register needs
+it before the first saving step. Steps 1 and 2 answer the attempt's own numbers and nothing else
+(§3, PRD §2): the expected figure, the difference and the direction appear only in the summary.
+
 ## 4. Commit transaction
 
 1. `sales.services.lock_session_for_post(session_id)` — this app never issues `SELECT … FOR UPDATE` against a sales table (README rule 2); the lock is taken inside the owner's function; not `OPEN` → `409`;
@@ -87,6 +107,7 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 - `POST /api/backups` `{source}` → creates a `BackupRun` (`RUNNING`), spawns `mysqldump` to the configured export directory via a management command, updates the row on exit. One run at a time: a unique index over a generated column `running_marker = IF(status = 'RUNNING', 1, NULL)`, since MySQL has no partial index.
 - `POST /api/backups/{id}/export` → copies to the export directory, re-reads it and compares SHA-256 before returning success (`422 export_unverified` otherwise).
 - `GET /api/backups/{id}/download` → streams the file; **admin, or manager/admin approving a cashier** through the standard approval modal; audit with actor, approver, hash.
+- `GET /api/backups` → one page of runs, newest first, in README §6's page shape; **manager and admin only** (the operational panel of app-settings §6.1). Every role may trigger a run (§7's prompt); reading the list is the supervisors' view.
 
 ## 7. Tests
 
