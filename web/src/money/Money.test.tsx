@@ -8,22 +8,21 @@ import { apiUrl, server } from "../test/msw";
 import { Money } from "./Money";
 
 /**
- * The formatter every screen uses reads its currency from App Settings, once per page load
- * (frontend.md §5, §6). Proved through MSW at the network boundary (§9): two amounts, one request.
+ * The formatter every screen uses reads its currency from the public shell read, once per page
+ * load (frontend.md §5, §6). Proved through MSW at the network boundary (§9): two amounts, one
+ * request.
  */
 describe("<Money /> formats with the shop's currency", () => {
-  it("renders an exact 2dp string from the Localisation payload", async () => {
+  it("renders an exact 2dp string from the /api/shop payload", async () => {
     let calls = 0;
     server.use(
-      http.get(apiUrl("/settings/localisation"), () => {
+      http.get(apiUrl("/shop"), () => {
         calls += 1;
         return HttpResponse.json({
+          business_name: "The Shop",
+          logo_url: null,
           currency: "USD",
           timezone: "Pacific/Pohnpei",
-          frozen: false,
-          frozen_at: null,
-          frozen_reference: null,
-          version: 1,
         });
       }),
     );
@@ -45,10 +44,15 @@ describe("<Money /> formats with the shop's currency", () => {
     expect(calls).toBe(1);
   });
 
-  it("changes its symbol when App Settings says a different currency", async () => {
+  it("changes its symbol when the shop's settings say a different currency", async () => {
     server.use(
-      http.get(apiUrl("/settings/localisation"), () =>
-        HttpResponse.json({ currency: "EUR", timezone: "Europe/Berlin", version: 1 }),
+      http.get(apiUrl("/shop"), () =>
+        HttpResponse.json({
+          business_name: "The Shop",
+          logo_url: null,
+          currency: "EUR",
+          timezone: "Europe/Berlin",
+        }),
       ),
     );
 

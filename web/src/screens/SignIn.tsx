@@ -21,7 +21,7 @@ import {
   returnToFromSearch,
 } from "../auth/guards";
 import { SESSION_QUERY_KEY, signIn } from "../auth/session";
-import { useBusinessIdentity } from "../settings/businessIdentity";
+import { useShopSettings } from "../settings/shopSettings";
 
 /** The §4 row for a 401, which is also the sentence the session guard sends the caller here for. */
 const SESSION_ENDED = ruleForStatus(401).message;
@@ -47,7 +47,7 @@ export function SignIn() {
   const location = useLocation();
   const returnTo = returnToFromSearch(location.search);
   const session = useSession();
-  const identity = useBusinessIdentity();
+  const shopSettings = useShopSettings();
   const queryClient = useQueryClient();
 
   const login = useMutation({
@@ -76,8 +76,8 @@ export function SignIn() {
   const credentialFailure = credentialMessage !== null;
 
   const sessionEnded = session.status === "anonymous" && session.expired === true;
-  const name = identity.data?.name;
-  const logoUrl = identity.data?.logoUrl ?? null;
+  const name = shopSettings.data?.business_name;
+  const logoUrl = shopSettings.data?.logo_url ?? null;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
