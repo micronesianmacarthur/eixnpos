@@ -45,6 +45,8 @@ urlpatterns = [
     # The close register's surface: `/api/close/…` and `/api/backups/…`, exactly as close.md
     # §3-§6 spells them. It is the only path that posts a session (ADR 0007).
     path("api/", include("eixnpos.apps.close.urls")),
+    # The dashboard's one read: `/api/dashboard`, every card in one payload (dashboard.md §1).
+    path("api/", include("eixnpos.apps.dashboard.urls")),
     path("api/settings/", include("eixnpos.apps.app_settings.urls")),
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).
