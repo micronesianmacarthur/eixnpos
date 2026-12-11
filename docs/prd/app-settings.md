@@ -61,6 +61,7 @@ Sections are tabs; each tab is independently permitted. A cashier never sees thi
 | Security — sign-in idle timeout | write | write | — |
 | Backups — run list, trigger, export | write | read + trigger | — |
 | Denominations | write | — | — |
+| Shop shell read — GET /api/shop (not a tab) | any, incl. anonymous | any, incl. anonymous | any, incl. anonymous |
 
 Notes:
 
@@ -68,6 +69,7 @@ Notes:
 - ² Managers see the run list and may trigger a run here; **export and download from this tab are admin-only** — that is the "read + trigger" split in the row above.
 - ⁴ Role capabilities are deliberately absent from this table; there is no permission editor ([ADR 0002](../adr/0002-fixed-role-capabilities.md)).
 - ³ Managers see Localisation read-only and cannot edit it at all once it is frozen (§2.3).
+- ⁵ GET /api/shop is the one settings read outside the area: it returns business_name, logo_url, currency and timezone to an anonymous caller and to every signed-in role, writes nothing and is not audited. It exposes no management field and gives no access to /settings or any /api/settings/* route.
 - "Go to Admin backend" is visible to `ADMIN` only and opens the Django admin in a new tab.
 
 ## Definitions

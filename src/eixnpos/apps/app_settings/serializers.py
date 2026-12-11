@@ -82,6 +82,21 @@ class RawValueField(serializers.Field):
         return value
 
 
+# ------------------------------------------------------------------------------------- helpers
+
+
+def public_logo_url(store: StoreSettings) -> str | None:
+    """The logo's public URL, or ``None`` when the shop has not uploaded one (PRD §1).
+
+    One expression, shared by the Business tab and the public shell read (ADR 0032), so the
+    settings screen, the receipts and the sign-in card cannot disagree about the URL.
+    """
+    name = store.logo.name
+    if not name:
+        return None
+    return reverse("business-logo-file", kwargs={"filename": Path(name).name})
+
+
 # --------------------------------------------------------------------------------- responses
 
 
@@ -103,9 +118,24 @@ class BusinessSerializer(serializers.Serializer):
 
     def get_logo_url(self, obj: StoreSettings) -> str | None:
         """The public URL the receipts, close report and sign-in card render (PRD §1)."""
-        if not obj.logo:
-            return None
-        return reverse("business-logo-file", kwargs={"filename": Path(obj.logo.name).name})
+        return public_logo_url(obj)
+
+
+class ShopSerializer(serializers.Serializer):
+    """The four shell values any caller may read (ADR 0032; spec §5).
+
+    The sign-in card needs the shop's identity before a session exists and the till needs the
+    currency, so this is a projection of the same singleton rather than a second source. It
+    carries no version and no management field: the tabs keep their MANAGER/ADMIN gate.
+    """
+
+    business_name = serializers.CharField()
+    logo_url = serializers.SerializerMethodField()
+    currency = serializers.CharField()
+    timezone = serializers.CharField()
+
+    def get_logo_url(self, obj: StoreSettings) -> str | None:
+        return public_logo_url(obj)
 
 
 class LocalisationSerializer(serializers.Serializer):

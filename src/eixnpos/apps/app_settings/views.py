@@ -24,12 +24,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 
 from django.conf import settings
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -56,6 +58,30 @@ LOGO_TYPES = {
     "logo.jpg": "image/jpeg",
     "logo.webp": "image/webp",
 }
+
+
+# ------------------------------------------------------------------------------ the shell read
+
+
+class ShopView(APIView):
+    """GET `/api/shop` — the public shell read (ADR 0032; spec §5).
+
+    The sign-in card renders the business name and logo before a session exists, and a cashier
+    on the till needs the currency; neither can call a management route, which stays
+    MANAGER/ADMIN. This is the one public read — four fields of the same singleton, no version,
+    no audit and no write path. DRF's default `IsAuthenticated` is cleared here so it cannot
+    answer 401 before `AllowAny` runs; the session gate is opened for this path in
+    `users.middleware`.
+    """
+
+    authentication_classes: ClassVar[list] = []
+    permission_classes: ClassVar[list] = [AllowAny]
+
+    def get(self, request):
+        return Response(
+            serializers.ShopSerializer(services.get()).data,
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 # ----------------------------------------------------------------------------------- business

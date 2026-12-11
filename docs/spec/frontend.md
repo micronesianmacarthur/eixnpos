@@ -63,6 +63,7 @@ One module, `web/src/api/client.ts`, used by every screen:
 - Money crosses the API as a **string** (`"1234.50"`) and is parsed with **big.js**; it is never put into a JS `number` ([ADR 0013](../adr/0013-money-storage.md)).
 - **The client never computes a total that matters.** Sale total, pagination totals, expected cash, variance value and stock value all come from the server. A client-side subtotal may exist only as a display hint and is never submitted.
 - Formatting is one helper: currency code from App Settings, 2dp, `Intl.NumberFormat` on a fixed string.
+- The shell's settings read is GET /api/shop (public: business_name, logo_url, currency, timezone), not /api/settings/localisation, which a cashier is refused; the management tabs keep their roles.
 - Quantities are 3dp; trailing zeros are trimmed for display, never for submission.
 - Timestamps arrive as ISO-8601 with the **shop offset**; the client renders them as-is. It never calls `toLocaleString` with the browser's zone, and never re-derives "today" from the device clock ([`../base.md`](../base.md) "Time conventions").
 
