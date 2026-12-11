@@ -844,6 +844,9 @@ def test_every_role_drives_the_whole_register(role):
     assert api.get("/api/close/suggested-float").status_code == 200
     assert api.get(f"/api/close/{session.pk}").status_code == 200
     assert api.get(f"/api/close/{session.pk}/attempt").status_code == 200
+    # Discarding is a route of its own and every role may take it (PRD §8); the draft is
+    # recreated by the count below, so the rest of the flow is unchanged.
+    assert api.post(f"/api/close/{session.pk}/attempt/discard").status_code == 204
     assert (
         api.put(
             f"/api/close/{session.pk}/attempt", {"counted": counting(BALANCED_COUNT)}, format="json"
