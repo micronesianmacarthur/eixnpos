@@ -264,6 +264,10 @@ describe("the 401 row through the app", () => {
       () => expect(screen.getByTestId("location")).toHaveTextContent("/login?returnTo=%2Fdashboard"),
       { timeout: 3000 },
     );
+    // The sign-in card says why the caller is back: the session ended, not a wrong password.
+    expect(
+      await screen.findByText("Your session has ended. Sign in again."),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("session")).toHaveTextContent("expired");
     // The session was re-read (that is how the shell learned it was anonymous) …
     expect(meCalls).toBeGreaterThanOrEqual(2);

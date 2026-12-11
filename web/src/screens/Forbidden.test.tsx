@@ -27,6 +27,19 @@ describe("/403 and the not-found route", () => {
     expect(screen.queryAllByRole("link", { name: "Users" })).toHaveLength(0);
   });
 
+  it("renders the 403 page for a cashier's direct URL into a staff-only stock flow", () => {
+    renderApp({ route: "/inventory/receive", session: signedIn(cashier()), withProbe: true });
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "You are not allowed to do that" }),
+    ).toBeInTheDocument();
+    // The address stays put; the stock screen never renders.
+    expect(screen.getByTestId("location")).toHaveTextContent("/inventory/receive");
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Receive stock" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("lets a manager into the same area", () => {
     renderApp({ route: "/settings", session: signedIn(manager()) });
 
