@@ -3,8 +3,9 @@
 from django.contrib import admin
 from django.db import Error, connection
 from django.http import JsonResponse
-from django.urls import include, path
+from django.urls import include, path, re_path
 
+from eixnpos import spa
 from eixnpos.apps.app_settings.views import logo_file
 from eixnpos.apps.customers.views import CustomerListView
 from eixnpos.apps.suppliers.views import SupplierListView
@@ -49,4 +50,9 @@ urlpatterns = [
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).
     path("media/logos/<str:filename>", logo_file, name="business-logo-file"),
+    # Order matters below (ADR 0014 §5). An unknown `/api/…` path answers the API's own JSON 404,
+    # and only then does everything else fall through to the SPA shell, so a deep client route
+    # survives a refresh while a mistyped endpoint can never be answered with HTML.
+    re_path(r"^api/.*$", spa.api_not_found, name="api-not-found"),
+    re_path(r"^(?!api/|admin/|static/|media/|healthz).*$", spa.spa_index, name="spa-index"),
 ]

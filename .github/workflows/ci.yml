@@ -62,8 +62,9 @@ jobs:
         run: npm ci && npm run build
       - name: no external references in the built SPA
         if: hashFiles('web/package.json') != ''
-        run: |
-          if grep -rIl --exclude='*.map' -E 'https?://' web/dist; then
-            echo "::error::the built SPA references an external URL (base.md Theme: offline is a hard requirement)"
-            exit 1
-          fi
+        working-directory: web
+        run: npm run check:external
+      - name: tests
+        if: hashFiles('web/package.json') != ''
+        working-directory: web
+        run: npm test

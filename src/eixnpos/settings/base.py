@@ -48,6 +48,9 @@ AUTH_USER_MODEL = "users.User"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Serves the collected SPA assets from this same container, hashed and cached for a year; there
+    # is no second web server in v1 (ADR 0014 §4).
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -59,6 +62,8 @@ MIDDLEWARE = [
     "eixnpos.apps.users.middleware.MustChangePasswordMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Last in the list, so it also stamps the HTML that a redirect or 404 handler produced.
+    "eixnpos.middleware.ContentSecurityPolicyMiddleware",
 ]
 
 ROOT_URLCONF = "eixnpos.urls"
@@ -110,6 +115,27 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# The SPA, built by Vite and served from `staticfiles` on this origin (ADR 0014 §4,
+# deployment.md §5):
+#   * `web/dist` is a staticfiles source, so `collectstatic` in the image build collects the shell
+#     and its hashed assets into STATIC_ROOT;
+#   * `SPA_INDEX_FILE` is the collected shell the fallback view returns for every client route.
+# Vite hashes its own filenames, so the plain storage is the right one: a manifest storage would
+# rewrite the hashed paths out from under index.html.
+SPA_DIST = BASE_DIR / "web" / "dist"
+if SPA_DIST.is_dir():
+    STATICFILES_DIRS = [SPA_DIST]
+SPA_INDEX_FILE = Path(os.environ.get("SPA_INDEX_FILE") or STATIC_ROOT / "index.html")
+
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+
+# Vite's asset names carry a content hash, so a year of caching is safe; the shell itself is sent
+# `no-cache` by the fallback view.
+WHITENOISE_MAX_AGE = 0 if DEBUG else 60 * 60 * 24 * 365
 
 # Uploaded files (today: the business logo) live on local disk so they render offline (PRD §1).
 # The directory is gitignored; tests override it with a temporary one.
