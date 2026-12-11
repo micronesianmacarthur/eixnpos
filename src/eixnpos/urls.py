@@ -6,7 +6,7 @@ from django.http import JsonResponse
 from django.urls import include, path, re_path
 
 from eixnpos import spa
-from eixnpos.apps.app_settings.views import logo_file
+from eixnpos.apps.app_settings.views import ShopView, logo_file
 from eixnpos.apps.customers.views import CustomerListView
 from eixnpos.apps.suppliers.views import SupplierListView
 from eixnpos.apps.users.views import StaffListView
@@ -48,6 +48,9 @@ urlpatterns = [
     path("api/", include("eixnpos.apps.close.urls")),
     # The dashboard's one read: `/api/dashboard`, every card in one payload (dashboard.md §1).
     path("api/", include("eixnpos.apps.dashboard.urls")),
+    # The public shell read: the sign-in card and the till before any settings area exists
+    # (ADR 0032). It returns four non-management values and is the one open `/api` read.
+    path("api/shop", ShopView.as_view(), name="shop"),
     path("api/settings/", include("eixnpos.apps.app_settings.urls")),
     # The business logo is public identity: the sign-in card and the receipts render it before
     # there is a session. Only the names the service writes are reachable (app_settings.views).

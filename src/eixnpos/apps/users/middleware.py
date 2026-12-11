@@ -4,7 +4,9 @@
 request is refused (JSON 401 under `/api`, a redirect to the sign-in screen everywhere else); a
 session older than the 12-hour absolute limit is ended and reported as expired; every other
 request slides the idle window. It sits after `AuthenticationMiddleware`, which is what puts
-`request.user` on the request in the first place.
+`request.user` on the request in the first place. Only `/api/auth/login` and the public shell
+read `/api/shop` (ADR 0032: shop name, logo, currency and timezone, no management data) skip
+that gate; every other `/api/` path requires a session.
 
 `MustChangePasswordMiddleware` makes the forced-change flag global: while it is set, every route
 except the change screen itself and sign-out is refused — the Django admin included — because a
@@ -30,7 +32,11 @@ from . import errors, sessions
 #: itself — refusing it would redirect to itself forever — and `/healthz` is the container
 #: healthcheck (docs/ops/deployment.md §8), which must not depend on a session. Django's admin
 #: login is Django's own view and stays reachable (ADR 0003); every other admin path redirects.
-PUBLIC_PATHS = frozenset({"/login", "/sign-in", "/healthz", "/api/auth/login", "/admin/login/"})
+#: `/api/shop` is the public shell read (ADR 0032): it returns the business name, logo, currency
+#: and timezone for the sign-in card and the till, and no management data.
+PUBLIC_PATHS = frozenset(
+    {"/login", "/sign-in", "/healthz", "/api/auth/login", "/api/shop", "/admin/login/"}
+)
 
 #: Static assets are served without a session; an auth redirect here would break the sign-in
 #: screen's own CSS and the SPA bundle. `/media/logos/` is the business logo, which the sign-in
