@@ -25,6 +25,8 @@ from rest_framework import status
 from eixnpos.core.errors import BusinessRule
 
 ATTEMPT_NOT_FOUND = "attempt_not_found"
+SESSION_NOT_FOUND = "session_not_found"
+REPORT_NOT_FOUND = "report_not_found"
 STEP_NOT_REACHED = "step_not_reached"
 RECOUNT_REQUIRED = "recount_required"
 REMOVAL_EXCEEDS_COUNT = "removal_exceeds_count"
@@ -78,6 +80,32 @@ def attempt_not_found() -> BusinessRule:
     return BusinessRule(
         ATTEMPT_NOT_FOUND,
         "No cash count is saved for this session.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def session_not_found() -> BusinessRule:
+    """404: no such trading session — the route names one the store never opened.
+
+    A session that is posted is *not* this refusal; it answers `session_posted` from whichever
+    service owns the rule. This is the id that matches nothing at all.
+    """
+    return BusinessRule(
+        SESSION_NOT_FOUND,
+        "That trading session does not exist.",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
+
+
+def report_not_found() -> BusinessRule:
+    """404: the session has no report, because it has not been closed yet (close spec §5).
+
+    The report is rendered from the immutable close record, so before a close there is nothing to
+    render — and an open session has no report rather than an empty one (PRD §6).
+    """
+    return BusinessRule(
+        REPORT_NOT_FOUND,
+        "This session has no close report until it is closed.",
         status_code=status.HTTP_404_NOT_FOUND,
     )
 
