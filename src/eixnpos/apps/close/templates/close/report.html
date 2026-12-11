@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% if session_reference %}Close report {{ session_reference }}{% else %}Close report{% endif %}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 16mm 18mm 16mm;
+      @bottom-center {
+        content: "Page " counter(page) " of " counter(pages);
+        font-size: 8pt;
+        color: #6b7280;
+      }
+    }
+    body {
+      font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+      font-size: 9pt;
+      color: #111827;
+      line-height: 1.3;
+    }
+    h1, h2 { margin: 0; }
+    .masthead { display: flex; align-items: center; gap: 12mm; border-bottom: 2px solid #111827; padding-bottom: 4mm; }
+    .logo { max-height: 22mm; max-width: 45mm; }
+    .business { font-size: 19pt; font-weight: 700; }
+    .doctype { font-size: 11pt; letter-spacing: 0.08em; text-transform: uppercase; color: #4b5563; margin-top: 2mm; }
+    .reference { margin-left: auto; text-align: right; }
+    .reference .label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; }
+    .reference .value { font-size: 15pt; font-weight: 700; font-variant-numeric: tabular-nums; }
+    section { margin-top: 5mm; }
+    section.sheet { break-inside: avoid; }
+    h2 { font-size: 10pt; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 2mm; border-bottom: 1px solid #d1d5db; padding-bottom: 1mm; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 1.2mm 2mm; text-align: left; }
+    th { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #4b5563; border-bottom: 1px solid #9ca3af; }
+    td { border-bottom: 0.5pt solid #e5e7eb; }
+    .num { text-align: right; }
+    .meta { width: 100%; border-collapse: collapse; }
+    .meta td { border: 0; padding: 0.8mm 0; }
+    .meta .k { width: 42mm; color: #6b7280; }
+    .walk .sign { width: 5mm; color: #6b7280; }
+    .walk .total td { font-weight: 700; border-top: 1pt solid #111827; border-bottom: 0; padding-top: 2mm; }
+    .difference { margin-top: 3mm; border: 1pt solid #111827; padding: 2.5mm 4mm; display: flex; justify-content: space-between; align-items: baseline; }
+    .difference .word { font-size: 13pt; font-weight: 700; letter-spacing: 0.06em; }
+    .difference .amount { font-size: 15pt; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .reason { margin-top: 3mm; padding: 3mm 4mm; background: #f3f4f6; }
+    .reason .label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; }
+    .note { font-size: 8pt; color: #6b7280; margin-top: 1.5mm; }
+    .stamps { margin-top: 6mm; border-top: 1px solid #d1d5db; padding-top: 3mm; display: flex; justify-content: space-between; font-size: 8.5pt; color: #374151; }
+    .stamps .stamp { white-space: pre-line; }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    {% if logo_data_uri %}<img class="logo" src="{{ logo_data_uri }}" alt="">{% endif %}
+    <div>
+      <div class="business">{{ business_name }}</div>
+      <div class="doctype">Close report</div>
+    </div>
+    <div class="reference">
+      <div class="label">Session</div>
+      <div class="value">{{ session_reference }}</div>
+    </div>
+  </header>
+
+  <section>
+    <table class="meta">
+      <tr><td class="k">Opened by</td><td>{{ opened_by }}</td><td class="k">Opened at</td><td>{{ opened_at }}</td></tr>
+      <tr><td class="k">Closed by</td><td>{{ closed_by }}</td><td class="k">Closed at</td><td>{{ closed_at }}</td></tr>
+      <tr><td class="k">Recounts</td><td>{{ recounts }}</td><td class="k">Denomination set</td><td>version {{ set_version }}</td></tr>
+    </table>
+    <div class="note">All times are in the shop timezone, {{ timezone_name }}.</div>
+  </section>
+
+  <section>
+    <h2>Takings by method</h2>
+    <table>
+      <thead>
+        <tr><th>Method</th><th class="num">Tendered</th><th class="num">Refunded</th><th class="num">Net</th></tr>
+      </thead>
+      <tbody>
+        {% for row in takings %}
+        <tr>
+          <td>{{ row.label }}{% if row.informational %} <span class="note">(informational)</span>{% endif %}</td>
+          <td class="num">{{ row.tendered }}</td>
+          <td class="num">{{ row.refunded }}</td>
+          <td class="num">{{ row.net }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="note">Only cash is compared with the drawer; the other methods are informational (PRD §4.1, §Non-goals).</div>
+  </section>
+
+  <section>
+    <h2>Cash walk</h2>
+    <table class="walk">
+      <tbody>
+        {% for row in cash_walk %}
+        <tr{% if row.label == "Counted cash" %} class="total"{% endif %}>
+          <td class="sign">{{ row.sign }}</td>
+          <td>{{ row.label }}</td>
+          <td class="num">{{ row.amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="difference">
+      <span class="word">{{ difference_word }}</span>
+      <span class="amount">{{ difference_amount }}</span>
+    </div>
+    {% if show_reason and reason %}
+    <div class="reason">
+      <div class="label">Reason for the difference</div>
+      <div>{{ reason }}</div>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="sheet">
+    <h2>Denominations</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Denomination</th>
+          <th class="num">Counted qty</th><th class="num">Counted</th>
+          <th class="num">Removed qty</th><th class="num">Removed</th>
+          <th class="num">Kept qty</th><th class="num">Kept</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+        <tr>
+          <td>{{ line.label }} <span class="note">{{ line.kind }}</span></td>
+          <td class="num">{{ line.counted_qty }}</td>
+          <td class="num">{{ line.counted_amount }}</td>
+          <td class="num">{{ line.removed_qty }}</td>
+          <td class="num">{{ line.removed_amount }}</td>
+          <td class="num">{{ line.kept_qty }}</td>
+          <td class="num">{{ line.kept_amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <footer class="stamps">
+    <div class="stamp">Closed by {{ closed_by }} at {{ closed_at }}</div>
+    <div class="stamp">Generated at {{ generated_at }}</div>
+  </footer>
+</body>
+</html>

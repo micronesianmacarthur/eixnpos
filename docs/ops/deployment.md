@@ -50,6 +50,8 @@ One multi-stage build, reproducible from a clean checkout:
 2. Python stage: dependencies from `uv.lock`, then `collectstatic`.
 3. The image is tagged with a version, and **the compose file pins that tag** — that pin is what makes rollback possible ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md)).
 
+The close report PDF is rendered in the app image, so the renderer's native libraries are part of it: WeasyPrint needs the pango/cairo family (`libpango-1.0-0`, `libpangoft2-1.0-0`, `libcairo2`, `libgdk-pixbuf-2.0-0`, `libharfbuzz0b`, `libffi8`, `fonts-dejavu-core`) in the runtime stage ([ADR 0008](../adr/0008-close-report-pdf.md)). WeasyPrint itself is pinned by `uv.lock` (70.0); the system packages are pinned through the image's base tag, and the run stage installs those distributions' versions rather than a floating meta-package. They are not optional: without them `/api/close/{session}/report.pdf` fails with `500 pdf_render_failed`. Pinning both layers is what keeps a report regenerated years later identical to the one the shop filed, so a rebuild must not float the font or layout stack.
+
 Build-time guards that belong to the build, not to review:
 
 - a check that no built HTML, CSS or JS contains an `http(s)://` reference, so a reintroduced CDN fails the build;

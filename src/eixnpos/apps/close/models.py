@@ -237,7 +237,9 @@ class CloseRecord(ImmutableCloseRecord):
     version and the difference all belong to the moment of posting, and regenerating the PDF
     years later must produce the same numbers (decision K3). `direction` is stored with the
     amount because "SHORT 3.45" reads correctly in the negative and a client that only sees the
-    signed number can render the wrong sentence.
+    signed number can render the wrong sentence. `takings` snapshots the revenue view —
+    tendered, refunded and net per method — because PRD §5 lists "takings by method" as part of
+    the record, and the report may not read a sale to rebuild it.
 
     `opened_by`/`opened_at` snapshot the session's opener so the record can describe the session
     without reading a sales table; the FK is `PROTECT` because a session named by a close record
@@ -311,6 +313,14 @@ class CloseRecord(ImmutableCloseRecord):
     )
     recounts = models.PositiveIntegerField(
         help_text="How many times the operator recounted before closing (PRD §5)."
+    )
+    takings = models.JSONField(
+        default=list,
+        help_text=(
+            "Takings by method at close, as an ordered list of "
+            '`{"method", "tendered", "refunded", "net", "count"}` with money as 2dp strings; '
+            "PRD §5's 'takings by method' snapshot, so the report never reads a sale (K3)."
+        ),
     )
     denomination_set_version = models.PositiveIntegerField(
         help_text="The highest `Denomination.version` the sheet was built from (PRD §5).",

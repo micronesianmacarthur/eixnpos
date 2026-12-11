@@ -13,6 +13,7 @@ dependencies = [
     "mysqlclient>=2.3.2",
     "python-dotenv>=1.2.4",
     "tzdata>=2026.6",
+    "weasyprint>=70.0",
 ]
 
 [build-system]
