@@ -27,7 +27,7 @@ audits opening and posting, not attempts).
 `expected_cash(session, now)` — composed from two owner functions, never from tables:
 
 ```python
-flow = sales.services.reporting.cash_flow_in_session(session)          # {"tendered": D, "refunded": D}
+flow = sales.services.reporting.cash_flow_in_session(session)  # {"tendered": D, "refunded": D}
 payments = customers.services.cash_payments_in_session(session.opened_at, now).total
 expected = session.opening_float + flow["tendered"] - flow["refunded"] + payments
 ```
