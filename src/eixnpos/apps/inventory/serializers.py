@@ -129,6 +129,7 @@ class MovementSerializer(serializers.Serializer):
     unit_cost = MoneyField(allow_null=True)
     on_hand_after = QuantityField()
     operator_id = serializers.IntegerField()
+    operator_name = serializers.CharField()
     note = serializers.CharField(allow_null=True)
 
 
