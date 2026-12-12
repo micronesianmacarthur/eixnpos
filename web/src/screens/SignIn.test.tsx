@@ -50,13 +50,13 @@ describe("the sign-in card", () => {
     signedOut();
     loginAnswers(manager());
 
-    renderLiveApp({ route: "/login?returnTo=%2Fclose" });
+    renderLiveApp({ route: "/login?returnTo=%2Finventory" });
     await signInWith("mary.manager", "hunter2!");
 
     await waitFor(() =>
-      expect(screen.getByTestId("location")).toHaveTextContent("/close"),
+      expect(screen.getByTestId("location")).toHaveTextContent("/inventory"),
     );
-    expect(screen.getByRole("heading", { level: 1, name: "Close Register" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Inventory" })).toBeInTheDocument();
   });
 
   it("lands on the dashboard when no returnTo was carried", async () => {

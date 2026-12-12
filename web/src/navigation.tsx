@@ -13,6 +13,7 @@ import {
 import type { ReactNode } from "react";
 
 import type { Role } from "./auth/session";
+import { CloseScreen } from "./close/CloseScreen";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -196,7 +197,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Close Register",
     owner: "docs/prd/close.md",
     guard: "auth",
-    element: stub("Close Register", "docs/prd/close.md"),
+    element: <CloseScreen />,
     menu: { label: "Close Register", icon: IconLock },
   },
   {

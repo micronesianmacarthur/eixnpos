@@ -64,11 +64,11 @@ describe("the forced password change", () => {
     sessionIs(manager({ must_change_password: true }));
     server.use(http.post(apiUrl("/auth/password"), () => HttpResponse.json(manager())));
 
-    renderLiveApp({ route: "/change-password?returnTo=%2Fclose" });
+    renderLiveApp({ route: "/change-password?returnTo=%2Finventory" });
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/close"));
-    expect(screen.getByRole("heading", { level: 1, name: "Close Register" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/inventory"));
+    expect(screen.getByRole("heading", { level: 1, name: "Inventory" })).toBeInTheDocument();
   });
 });
 
