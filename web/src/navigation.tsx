@@ -17,6 +17,7 @@ import { CloseScreen } from "./close/CloseScreen";
 import { DashboardScreen } from "./dashboard/DashboardScreen";
 import { InventoryScreen } from "./inventory/InventoryScreen";
 import { ProductScreen } from "./inventory/ProductScreen";
+import { ReceiveScreen } from "./inventory/ReceiveScreen";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -118,7 +119,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Receive stock",
     owner: "docs/prd/inventory.md",
     guard: "staff",
-    element: stub("Receive stock", "docs/prd/inventory.md"),
+    element: <ReceiveScreen />,
   },
   // `/repack` and `/opening-stock` are top-level in §2's table, not children of `/inventory`.
   {
