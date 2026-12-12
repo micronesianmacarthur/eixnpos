@@ -15,6 +15,8 @@ import type { ReactNode } from "react";
 import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
 import { DashboardScreen } from "./dashboard/DashboardScreen";
+import { InventoryScreen } from "./inventory/InventoryScreen";
+import { ProductScreen } from "./inventory/ProductScreen";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -101,7 +103,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Inventory",
     owner: "docs/prd/inventory.md",
     guard: "auth",
-    element: stub("Inventory", "docs/prd/inventory.md"),
+    element: <InventoryScreen />,
     menu: { label: "Inventory", icon: IconPackages },
   },
   {
@@ -109,7 +111,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Product",
     owner: "docs/prd/inventory.md",
     guard: "auth",
-    element: stub("Product", "docs/prd/inventory.md"),
+    element: <ProductScreen />,
   },
   {
     path: "/inventory/receive",
