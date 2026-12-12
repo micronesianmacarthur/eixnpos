@@ -30,5 +30,11 @@ export default defineConfig(({ command }) => ({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    // Vitest's 5 s default is a browser-test budget for one file in isolation. Every file here
+    // runs a jsdom, MSW and MUI, and the suite now runs more files than this machine has cores,
+    // so a form-heavy test (sign-in's typed credentials) can spend most of 5 s queued behind its
+    // neighbours. 15 s is still a bound: a hung test still fails, it just no longer fails for
+    // being scheduled late.
+    testTimeout: 15_000,
   },
 }));
