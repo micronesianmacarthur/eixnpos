@@ -96,8 +96,14 @@ class Chart:
 
 @dataclass(frozen=True, slots=True)
 class BackupState:
-    """The newest run reduced to what the card shows — when it started and how it ended (§5)."""
+    """The newest run reduced to what the card shows — when it started and how it ended (§5).
 
+    `id` is carried because the card's **Export a copy** addresses that very run
+    (`POST /api/backups/{id}/export`, close spec §6); without it the dashboard would have to
+    re-read the manager-only run list to name the run it is already showing.
+    """
+
+    id: int
     at: datetime
     status: str
 
@@ -285,4 +291,4 @@ def _backup(moment: datetime) -> BackupState | None:
         return None
     run = page["results"][0]
     stale = run.status == RUNNING and moment - run.started_at > STALE_AFTER
-    return BackupState(at=run.started_at, status=STALE if stale else run.status)
+    return BackupState(id=run.id, at=run.started_at, status=STALE if stale else run.status)

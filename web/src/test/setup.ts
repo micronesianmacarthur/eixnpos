@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 
 import { DEFAULT_SHOP, apiUrl, server } from "./msw";
+import { DASHBOARD_EMPTY } from "./dashboard";
 
 // Testing Library only cleans up automatically when the test framework's globals exist; this
 // project imports them explicitly, so the hook is explicit too.
@@ -26,6 +27,9 @@ beforeEach(() => {
   // a signed-out screen would otherwise need its own handler for a read it does not care about. A
   // test about the identity replaces this with `server.use(...)` and wins on handler order.
   server.use(http.get(apiUrl("/shop"), () => HttpResponse.json(DEFAULT_SHOP)));
+  // The dashboard is the landing route, so a guard, shell or redirect test can mount it without
+  // being about it. The card's own tests override this with their own payload.
+  server.use(http.get(apiUrl("/dashboard"), () => HttpResponse.json(DASHBOARD_EMPTY)));
 });
 
 // The network is MSW's for every test (frontend.md §9). A request with no handler fails the test:
@@ -47,3 +51,15 @@ window.matchMedia = (query: string) => ({
   removeEventListener: () => {},
   dispatchEvent: () => false,
 });
+
+// jsdom ships no ResizeObserver either, and the dashboard's chart observes its container (and
+// ApexCharts asks for one too). The stub is inert: a test that needs a resize drives its own
+// observer, and every other test simply gets a quiet no-op.
+if (typeof globalThis.ResizeObserver === "undefined") {
+  class InertResizeObserver implements ResizeObserver {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  globalThis.ResizeObserver = InertResizeObserver;
+}

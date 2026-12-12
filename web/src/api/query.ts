@@ -56,6 +56,8 @@ export type Resource =
 type ResourcePolicy = {
   staleTime?: number;
   refetchOnWindowFocus?: boolean;
+  /** While the tab is visible (Query pauses intervals in a hidden tab), per PRD dashboard §8. */
+  refetchInterval?: number;
   retry?: boolean;
 };
 
@@ -70,13 +72,15 @@ type ResourcePolicy = {
  * - `shopIdentity` is the sign-in card's business name and logo. It is read before there is a
  *   session, so it is held for the page load like the other settings.
  * - `dashboard` refetches on window focus: it is the screen a manager returns to after a sale.
+ *   It also polls every 60 s while the tab is visible, because the open session's figures move
+ *   under it (PRD dashboard §8: auto-refresh, a manual Refresh, and a stale mark on failure).
  * - A `401` is an answer, not a transient failure, so the session query never retries it.
  */
 export const RESOURCE_POLICY = {
   session: { staleTime: 0, refetchOnWindowFocus: false, retry: false },
   shopIdentity: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
   shopSettings: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false },
-  dashboard: { staleTime: 0, refetchOnWindowFocus: true },
+  dashboard: { staleTime: 0, refetchOnWindowFocus: true, refetchInterval: 60_000 },
   stock: { staleTime: 0, refetchOnWindowFocus: false },
   // The trading session is shared by every device and the close register can post it under a
   // cart, so the bar never serves a remembered answer (PRD §1.4, §1.5).

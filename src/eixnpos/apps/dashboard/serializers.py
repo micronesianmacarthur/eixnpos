@@ -124,8 +124,13 @@ class ChartSerializer(serializers.Serializer):
 
 
 class BackupSerializer(serializers.Serializer):
-    """The newest run reduced to when it started and how it ended (§5)."""
+    """The newest run reduced to when it started and how it ended (§5).
 
+    `id` is the run the card's **Export a copy** posts to (`/api/backups/{id}/export`, spec §6);
+    it is the one field the action needs that the card itself does not render.
+    """
+
+    id = serializers.IntegerField()
     at = ShopDateTimeField()
     status = serializers.CharField()
 
