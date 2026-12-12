@@ -11,6 +11,8 @@ import type {
   Page,
   Productish,
   Receipt,
+  ReturnPreview,
+  ReturnReversal,
   Sale,
   TradingSession,
   VoidReversal,
@@ -195,3 +197,122 @@ export const VOID_REVERSAL: VoidReversal = {
 export const VOIDED_RECEIPT: Receipt = receipt({
   voided: { at: "2026-12-11T09:55:00+11:00", by: "Mary Manager", reason: "RANG TWICE" },
 });
+
+/**
+ * A posted sale that can still be partly returned: two tender methods, one line untouched and one
+ * already fully back (sales PRD §10.3). The header the return screen renders read-only.
+ */
+export const RETURN_RECEIPT: Receipt = receipt({
+  customer: "ANA KEPA",
+  title: "INVOICE",
+  lines: [
+    {
+      sku: "BEV-0001",
+      name: "COFFEE",
+      qty: "2.000",
+      unit_price: "5.00",
+      discount: "0.00",
+      line_total: "10.00",
+    },
+    {
+      sku: "BEV-0002",
+      name: "TEA",
+      qty: "1.000",
+      unit_price: "4.00",
+      discount: "0.00",
+      line_total: "4.00",
+    },
+  ],
+  total: "14.00",
+  tenders: [
+    { method: "CASH", label: "Cash", amount: "8.00", change_due: null },
+    { method: "ON_ACCOUNT", label: "On account", amount: "6.00", change_due: null },
+  ],
+  change_due: "0.00",
+  documents: [
+    { title: "RECEIPT", total: "8.00" },
+    { title: "INVOICE", total: "6.00" },
+  ],
+});
+
+/**
+ * `POST /api/sales/{number}/return/preview` — the whole remaining value (10.00 of a 14.00 sale)
+ * split pro-rata over its tenders 8.00/6.00, and a TEA line that is already fully back.
+ */
+export const RETURN_PREVIEW: ReturnPreview = {
+  sale_id: 1,
+  sale_reference: "000123",
+  session_id: 8,
+  session_reference: "S-000013",
+  lines: [
+    {
+      line_id: 1,
+      product_id: 1,
+      sku: "BEV-0001",
+      name: "COFFEE",
+      qty_sold: "2.000",
+      qty_returned: "0.000",
+      qty_remaining: "2.000",
+      unit_price: "5.00",
+      unit_cost: "2.50",
+      remaining_value: "10.00",
+    },
+    {
+      line_id: 2,
+      product_id: 2,
+      sku: "BEV-0002",
+      name: "TEA",
+      qty_sold: "1.000",
+      qty_returned: "1.000",
+      qty_remaining: "0.000",
+      unit_price: "4.00",
+      unit_cost: "1.50",
+      remaining_value: "0.00",
+    },
+  ],
+  returnable_value: "10.00",
+  suggested_refunds: [
+    { method: "CASH", amount: "5.71" },
+    { method: "ON_ACCOUNT", amount: "4.29" },
+  ],
+};
+
+/**
+ * The posted `RET-` document for a one-coffee return: the on-account share the customer's balance
+ * could not absorb came back as a cash line carrying PRD §10.4's own explanation.
+ */
+export const RETURN_REVERSAL: ReturnReversal = {
+  id: 9,
+  kind: "RETURN",
+  number: 45,
+  reference: "RET-000045",
+  original_sale_id: 1,
+  original_sale_reference: "000123",
+  session_id: 8,
+  session_reference: "S-000013",
+  reason: "DAMAGED ON THE WAY HOME",
+  actor_id: 2,
+  approver_id: 2,
+  refund_total: "5.00",
+  at: "2026-12-12T10:05:00+11:00",
+  lines: [
+    {
+      id: 3,
+      sale_line_id: 1,
+      sku: "BEV-0001",
+      name: "COFFEE",
+      qty: "1.000",
+      unit_cost: "2.50",
+      restock: true,
+    },
+  ],
+  refunds: [
+    {
+      id: 1,
+      method: "CASH",
+      amount: "4.00",
+      note: "Customer has no outstanding balance — this portion is refunded in cash.",
+    },
+    { id: 2, method: "ON_ACCOUNT", amount: "1.00", note: null },
+  ],
+};
