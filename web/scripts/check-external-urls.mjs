@@ -37,6 +37,10 @@ const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/
 export const INERT_MESSAGE_URLS = [
   [/^https?:\/\/react\.dev\/errors\//, "React: the error-decoder link inside a thrown error"],
   [/^https?:\/\/reactrouter\.com\//, "React Router: doc links inside its hook errors"],
+  [
+    /^https?:\/\/github\.com\/ungap\/url-search-params/,
+    "React Router: the polyfill link inside useSearchParams' unsupported-browser error",
+  ],
   [/^https?:\/\/mui\.com\/(?:production-error|system|r|material-ui)\//, "MUI: minified-error and sx docs links"],
   [/^https?:\/\/fb\.me\//, "prop-types: the invariant's doc link"],
   [

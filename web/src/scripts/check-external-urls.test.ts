@@ -80,6 +80,7 @@ describe("the external-URL build guard (frontend.md §8, deployment.md §5)", ()
       "assets/app-abc.js": [
         'throw new Error("see https://react.dev/errors/418")',
         'throw new Error("see https://reactrouter.com/en/main/routers/picking-a-router.")',
+        'throw new Error("load a polyfill such as https://github.com/ungap/url-search-params.")',
         'throw new Error("visit https://mui.com/production-error/?code=18")',
         'throw new Error("read http://fb.me/use-check-prop-types")',
         'const origin = "http://localhost";',

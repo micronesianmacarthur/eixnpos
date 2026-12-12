@@ -46,6 +46,13 @@ export type Resource =
   | "receipt"
   | "handoff"
   | "returnPreview"
+  // The Sales manager's read-only ledger: the page with its footer, the two detail documents, and
+  // the two option reads its filter bar offers (the sessions and, for a manager, the staff).
+  | "ledger"
+  | "ledgerSale"
+  | "ledgerReturn"
+  | "sessionOptions"
+  | "staffOptions"
   // The close register's four reads: the entry state, one session's detail, the attempt's two
   // steps and the summary. Each is live money, so none of them is remembered.
   | "closeRegister"
@@ -101,6 +108,16 @@ export const RESOURCE_POLICY = {
   // so it is never remembered: the screen re-reads it when it mounts and when a refusal says the
   // figures changed (PRD §10.2, §10.5).
   returnPreview: { staleTime: 0, refetchOnWindowFocus: false },
+  // The ledger is the open session seen from outside: a sale completed on another till, a void, a
+  // return, a close — all of them move a row's badge, the footer and the hand-off. Nothing here may
+  // serve a remembered answer (sales-manager spec §8: `Cache-Control: no-store`).
+  ledger: { staleTime: 0, refetchOnWindowFocus: false },
+  ledgerSale: { staleTime: 0, refetchOnWindowFocus: false },
+  ledgerReturn: { staleTime: 0, refetchOnWindowFocus: false },
+  // A session's state and a cashier's account change rarely, but "rarely" is not "never": a close
+  // posts a session and an archived account leaves the list, so both are re-read with the screen.
+  sessionOptions: { staleTime: 0, refetchOnWindowFocus: false },
+  staffOptions: { staleTime: 0, refetchOnWindowFocus: false },
   // The register shows the drawer, the session's takings and who holds the draft close: every one
   // of those changes under the screen, and the summary is computed inside the commit's own instant
   // (close spec §3.1, §4), so no close read may serve a remembered figure.
