@@ -19,8 +19,15 @@ const SHORTCUTS: readonly { keys: string; action: string }[] = [
   { keys: "F4", action: "Open the tender panel" },
   { keys: "Enter", action: "Add the focused result, or confirm a quantity edit" },
   { keys: "Delete", action: "Remove the focused line (with confirmation)" },
-  { keys: "Ctrl+Enter", action: "Complete the sale, or post the reversal in void mode" },
-  { keys: "Esc", action: "Close the dialog, cancel the edit, or leave void mode (with confirmation)" },
+  {
+    keys: "Ctrl+Enter",
+    action: "Complete the sale, or post the reversal in void or return mode",
+  },
+  {
+    keys: "Esc",
+    action:
+      "Close the dialog, cancel the edit, or leave void or return mode (with confirmation)",
+  },
   { keys: "?", action: "Show this help" },
 ];
 

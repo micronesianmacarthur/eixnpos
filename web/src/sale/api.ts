@@ -319,3 +319,104 @@ export function voidSale(
     idempotencyKey,
   });
 }
+
+/** One line of a returnable sale (`ReturnLinePreviewSerializer`, PRD §10.3). */
+export type ReturnLinePreview = {
+  line_id: number;
+  product_id: number;
+  sku: string;
+  name: string;
+  qty_sold: string;
+  qty_returned: string;
+  qty_remaining: string;
+  unit_price: string;
+  unit_cost: string;
+  /** What is still unreturned on the line, at the price and discount the sale captured. */
+  remaining_value: string;
+};
+
+/** One line of the server's suggested split (`RefundSuggestionSerializer`, PRD §10.4). */
+export type RefundSuggestion = { method: TenderMethod; amount: string };
+
+/**
+ * `POST /api/sales/{number}/return/preview` — eligibility, remaining quantities and the suggested
+ * refund split (sales spec §5). A POST because it answers a question about a proposed document,
+ * not because it writes one: it carries no idempotency key and locks nothing, and `return_sale`
+ * re-reads every figure under its own locks.
+ */
+export type ReturnPreview = {
+  sale_id: number;
+  /** The padded sale number the screen shows, `000123`. */
+  sale_reference: string;
+  /** The session the return posts **into** — the current open one, not the sale's (§5). */
+  session_id: number;
+  session_reference: string;
+  lines: ReturnLinePreview[];
+  returnable_value: string;
+  suggested_refunds: RefundSuggestion[];
+};
+
+export function fetchReturnPreview(number: string): Promise<ReturnPreview> {
+  return apiFetch<ReturnPreview>(`/sales/${encodeURIComponent(number)}/return/preview`, {
+    method: "POST",
+  });
+}
+
+/**
+ * One line of the return body: `qty` is what comes back (0 means the line is not coming back,
+ * and every line carries an entry because every line has a quantity field) and `restock` is the
+ * Return to stock toggle (sales spec §5 step 2-3; validation.clean_return_lines).
+ */
+export type ReturnLineSelection = { line_id: number; qty: string; restock: boolean };
+
+/** One refund line: how the money goes back. Mirrors `validation.RefundInput`. */
+export type ReturnRefund = { method: TenderMethod; amount: string };
+
+/**
+ * The return body. `refunds` is **omitted** to accept the server's suggested split, and an empty
+ * list means "no refund at all" (sales spec §5 step 4). The screen omits it while the operator has
+ * not re-allocated, so the authoritative split is always the server's (frontend.md §5).
+ */
+export type ReturnRequest = {
+  lines: ReturnLineSelection[];
+  refunds?: ReturnRefund[];
+  reason: string;
+};
+
+/** The posted `RET-` document (`ReversalSerializer` with the return's number and reference). */
+export type ReturnReversal = {
+  id: number;
+  kind: string;
+  number: number;
+  /** `RET-000045` — a return always carries a number (spec §2). */
+  reference: string;
+  original_sale_id: number;
+  original_sale_reference: string;
+  session_id: number;
+  session_reference: string;
+  reason: string;
+  actor_id: number;
+  approver_id: number | null;
+  refund_total: string;
+  at: string;
+  lines: VoidLine[];
+  refunds: VoidRefund[];
+};
+
+/**
+ * `POST /api/sales/{number}/return` — post a `RET-` document into the current session (PRD §10).
+ *
+ * Manager/admin only, a reason is required, and the key makes a double submit return the first
+ * document rather than a second return of the same units (sales spec §5, README §6).
+ */
+export function postReturn(
+  number: string,
+  request: ReturnRequest,
+  idempotencyKey: string,
+): Promise<ReturnReversal> {
+  return apiFetch<ReturnReversal>(`/sales/${encodeURIComponent(number)}/return`, {
+    method: "POST",
+    body: request,
+    idempotencyKey,
+  });
+}

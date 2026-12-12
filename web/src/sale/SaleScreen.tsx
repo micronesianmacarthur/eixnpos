@@ -18,8 +18,11 @@
  *    performs the action themselves) and otherwise collects the supervisor's username, PIN and
  *    reason; `users.services.verify_approver` decides, inside the completion (users PRD §4).
  *
- * `?mode=void&sale=<number>` is void mode (PRD §9), reached from Sales manager's hand-off. The
- * route is the same; the mode is the screen (sales spec §7).
+ * `?mode=void&sale=<number>` is void mode (PRD §9) and `?mode=return&sale=<number>` is return mode
+ * (PRD §10), both reached from Sales manager's hand-off. The route is the same; the mode is the
+ * screen (sales spec §7). Return mode is manager/admin only (PRD §10.2), so a cashier who deep-links
+ * its URL gets `/403` from the screen's own role gate — the server's refusal is the control, the
+ * route guard is the affordance (frontend.md §2-§3).
  */
 
 import Alert from "@mui/material/Alert";
@@ -30,7 +33,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useReducer, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation, useNavigate } from "react-router";
 
 import { ErrorPanel } from "../api/ErrorPanel";
 import { presentApiError } from "../api/errors";
@@ -77,6 +80,7 @@ import {
   type TenderInputs,
 } from "./tender";
 import { VoidMode } from "./VoidMode";
+import { ReturnMode } from "./ReturnMode";
 
 const RECENTS_LIMIT = 20;
 
@@ -128,15 +132,26 @@ function requiredApprovals(
   return actions;
 }
 
-/** The mode the URL asks for: the sell screen, or void mode (sales spec §7). */
+/** The mode the URL asks for: the sell screen, void mode or return mode (sales spec §7). */
 export function SaleScreen() {
   const location = useLocation();
   const params = new URLSearchParams(location.search);
   const sale = params.get("sale");
+  const mode = params.get("mode");
+  const session = useSession();
+  const role: Role | null = session.status === "authenticated" ? session.user.role : null;
 
-  // Void mode is rendered in place of the cart; the return card owns `mode=return` next.
-  if (params.get("mode") === "void" && sale) {
+  if (mode === "void" && sale) {
     return <VoidMode saleNumber={sale} />;
+  }
+  if (mode === "return" && sale) {
+    // A return pays money back against takings already counted, so it is manager/admin only
+    // (PRD §10.2). A cashier deep-linking the URL lands on `/403`, never a silently empty screen
+    // (frontend.md §2-§3); the server refuses the call regardless.
+    if (role !== "MANAGER" && role !== "ADMIN") {
+      return <Navigate to="/403" replace />;
+    }
+    return <ReturnMode saleNumber={sale} />;
   }
   return <SellScreen />;
 }

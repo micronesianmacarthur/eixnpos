@@ -44,7 +44,8 @@ export type Resource =
   | "products"
   | "customers"
   | "receipt"
-  | "handoff";
+  | "handoff"
+  | "returnPreview";
 
 type ResourcePolicy = {
   staleTime?: number;
@@ -86,6 +87,10 @@ export const RESOURCE_POLICY = {
   // The hand-off's eligibility is a session fact that another device's close can change, so it is
   // re-read when a mode is entered rather than remembered.
   handoff: { staleTime: 0, refetchOnWindowFocus: false },
+  // A return preview's remaining quantities move with every other till's return of the same sale,
+  // so it is never remembered: the screen re-reads it when it mounts and when a refusal says the
+  // figures changed (PRD §10.2, §10.5).
+  returnPreview: { staleTime: 0, refetchOnWindowFocus: false },
 } satisfies Record<Resource, ResourcePolicy>;
 
 /** The key for a resource, with the read's parameters folded in when it has any. */
