@@ -781,6 +781,8 @@ def test_the_ledger_is_paginated_newest_first(workshop):
     assert len(body["results"]) == 2
     assert body["results"][0]["note"] == "batch 2"
     assert body["results"][0]["source_type"] == "OPENING_STOCK"
+    # The ledger is an audit trail, so it names the person, not only the account id (§3.4).
+    assert body["results"][0]["operator_name"] == workshop.manager.display_name
 
     assert api.get("/api/products/999999/movements").status_code == 404
 
@@ -806,6 +808,34 @@ def test_the_valuation_report_values_stocked_layers_and_excludes_non_stock():
     first = api.get("/api/inventory/valuation?page_size=1").json()
     assert first["count"] == 1 and first["pages"] == 1
     assert first["totals"] == {"value": "20.00"}
+
+
+def test_the_valuation_report_can_be_narrowed_to_one_product():
+    """The product page reads its own FIFO value; `?product=` is that read, not a second report."""
+    api = signed_in(make_user(Role.CASHIER.value))
+    stocked = make_product("STOCKED ONE")
+    add_layer(stocked, "10", "1.00")
+    add_layer(stocked, "5", "2.00")
+    other = make_product("STOCKED TWO")
+    add_layer(other, "2", "3.00")
+
+    body = api.get(f"/api/inventory/valuation?product={stocked.pk}").json()
+    assert body["count"] == 1
+    assert body["totals"] == {"value": "20.00"}
+    assert body["results"] == [
+        {"product_id": stocked.pk, "sku": stocked.sku, "qty": "15.000", "value": "20.00"}
+    ]
+
+    empty = api.get("/api/inventory/valuation?product=999999").json()
+    assert empty["count"] == 0
+    assert empty["totals"] == {"value": "0.00"}
+    assert empty["results"] == []
+
+    # No filter is still the whole report; a non-number names the parameter instead of a 500.
+    assert api.get("/api/inventory/valuation?product=").json()["count"] == 2
+    bad = api.get("/api/inventory/valuation?product=nope")
+    assert bad.status_code == 400
+    assert "product" in bad.json()["error"]["fields"]
 
 
 # --------------------------------------------------------------------------------------- errors

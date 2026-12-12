@@ -448,7 +448,11 @@ class InventoryValuationView(APIView):
     def get(self, request):
         require_role(request.user, *READ_ROLES)
         page, page_size = _page_params(request)
-        rows = services.valuation_page(page=page, page_size=page_size)
+        rows = services.valuation_page(
+            page=page,
+            page_size=page_size,
+            product=_optional_id(request.query_params.get("product"), "product"),
+        )
         return Response(
             _serialized_page(rows, serializers.ValuationRowSerializer, keep_totals=True)
         )

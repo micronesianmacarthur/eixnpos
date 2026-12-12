@@ -42,6 +42,13 @@ export type Resource =
   | "productSearch"
   | "categories"
   | "products"
+  // The catalogue's deeper reads: one product, its movement ledger, its FIFO value and the
+  // supplier selector the list, the create form and the filter bar share.
+  | "product"
+  | "productMovements"
+  | "valuation"
+  | "suppliers"
+  | "supplier"
   | "customers"
   | "receipt"
   | "handoff"
@@ -99,6 +106,13 @@ export const RESOURCE_POLICY = {
   productSearch: { staleTime: 0, refetchOnWindowFocus: false },
   categories: { staleTime: 0, refetchOnWindowFocus: false },
   products: { staleTime: 0, refetchOnWindowFocus: false },
+  // Stock, prices and the archive state move under the catalogue, and a product's ledger is the
+  // evidence for its on-hand figure; none of these may serve a remembered answer.
+  product: { staleTime: 0, refetchOnWindowFocus: false },
+  productMovements: { staleTime: 0, refetchOnWindowFocus: false },
+  valuation: { staleTime: 0, refetchOnWindowFocus: false },
+  suppliers: { staleTime: 0, refetchOnWindowFocus: false },
+  supplier: { staleTime: 0, refetchOnWindowFocus: false },
   customers: { staleTime: 0, refetchOnWindowFocus: false },
   receipt: { staleTime: 0, refetchOnWindowFocus: false },
   // The hand-off's eligibility is a session fact that another device's close can change, so it is

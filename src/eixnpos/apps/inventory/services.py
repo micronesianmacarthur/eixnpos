@@ -172,7 +172,11 @@ class ProductDTO:
 
 @dataclass(frozen=True, slots=True)
 class MovementDTO:
-    """One ledger line as the product-detail screen and the dashboard read it (PRD §3.4)."""
+    """One ledger line as the product-detail screen and the dashboard read it (PRD §3.4).
+
+    `operator_name` is the display name beside the id: the ledger is an audit trail, and a row
+    that says "operator 3" names a database key rather than the person who moved the stock.
+    """
 
     id: int
     at: datetime
@@ -182,6 +186,7 @@ class MovementDTO:
     unit_cost: Decimal | None
     on_hand_after: Decimal
     operator_id: int
+    operator_name: str
     note: str | None
 
 
@@ -371,7 +376,11 @@ def product_movements(
     different pager. `results` holds `MovementDTO`s, not this app's models.
     """
     page_number = validation.clean_page(page)
-    rows = StockMovement.objects.filter(product_id=_pk(product_id)).order_by("-at", "-pk")
+    rows = (
+        StockMovement.objects.filter(product_id=_pk(product_id))
+        .select_related("operator")
+        .order_by("-at", "-pk")
+    )
     return paginate(
         rows,
         page=page_number,
@@ -430,30 +439,36 @@ class ValuationReport:
     total: Decimal
 
 
-def inventory_valuation() -> ValuationReport:
+def inventory_valuation(product_id: int | Product | None = None) -> ValuationReport:
     """Current remaining FIFO value by product and in total, non-stock excluded (PRD §13).
 
     This is the §13 **FIFO stock valuation** report: `get_weighted_average_cost`'s sibling for
     the FIFO world, reading the layers that still hold quantity. A product with nothing left is
     absent — zero stock is the absence of value, not a row of nothing — and a non-stock product
-    is excluded by rule, whether or not a stray layer names it.
+    is excluded by rule, whether or not a stray layer names it. `product_id` narrows the report
+    to one product (the product page's valuation card); the total is then that product's total.
     """
-    rows = tuple(fifo_valuation(stocked_only=True))
+    rows = tuple(fifo_valuation(product_id, stocked_only=True))
     return ValuationReport(
         rows=rows,
         total=quantize_money(sum((row.value for row in rows), Decimal("0"))),
     )
 
 
-def valuation_page(page: Any = 1, page_size: int = DEFAULT_PAGE_SIZE) -> dict[str, Any]:
+def valuation_page(
+    page: Any = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    product: int | Product | None = None,
+) -> dict[str, Any]:
     """One page of the §13 valuation report, with the whole report's total (README §6).
 
     The rows are a Python list (one aggregate row per product), so the page is cut here rather
     than by the shared queryset pager; the body is the shared shape with `totals` carrying the
     grand total as a 2dp money string (README §3), which is the number the report's last line
-    shows and must never be a page sum.
+    shows and must never be a page sum. `product` narrows the report to one product, which is
+    what the product page reads: its total is then that product's remaining value, not the shop's.
     """
-    report = inventory_valuation()
+    report = inventory_valuation(product)
     page_number = validation.clean_page(page)
     offset = (page_number - 1) * page_size
     count = len(report.rows)
@@ -2735,6 +2750,7 @@ def _movement_dto(movement: StockMovement) -> MovementDTO:
         unit_cost=movement.unit_cost,
         on_hand_after=movement.on_hand_after,
         operator_id=movement.operator_id,
+        operator_name=movement.operator.display_name,
         note=movement.note,
     )
 
