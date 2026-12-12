@@ -552,9 +552,9 @@ def test_no_backup_yet_renders_null():
 
 
 def test_the_newest_run_is_at_and_status_with_started_at_as_the_clock():
-    """§5: a finished run reduces to `{at, status}` and the newest one wins."""
+    """§5: a finished run reduces to `{id, at, status}` and the newest one wins."""
     started = timezone.now() - timedelta(hours=1)
-    BackupRun.objects.create(
+    run = BackupRun.objects.create(
         started_at=started,
         finished_at=started + timedelta(minutes=2),
         status=BackupStatus.SUCCEEDED,
@@ -574,6 +574,7 @@ def test_the_newest_run_is_at_and_status_with_started_at_as_the_clock():
 
     body = get_dashboard()
 
+    assert body["backup"]["id"] == run.pk
     assert body["backup"]["status"] == "SUCCEEDED"
     assert datetime.fromisoformat(body["backup"]["at"]) == started
 
@@ -581,7 +582,7 @@ def test_the_newest_run_is_at_and_status_with_started_at_as_the_clock():
 def test_a_running_run_older_than_ten_minutes_reads_stale():
     """§5, §7 Backup, D4: `RUNNING` past ten minutes is `STALE` — computed server-side."""
     started = timezone.now() - timedelta(minutes=11)
-    BackupRun.objects.create(
+    run = BackupRun.objects.create(
         started_at=started,
         status=BackupStatus.RUNNING,
         filename="eixnpos-now.sql",
@@ -591,6 +592,7 @@ def test_a_running_run_older_than_ten_minutes_reads_stale():
     body = get_dashboard()
 
     assert body["backup"] == {
+        "id": run.pk,
         "at": started.astimezone(shop_tz()).isoformat(),
         "status": "STALE",
     }
