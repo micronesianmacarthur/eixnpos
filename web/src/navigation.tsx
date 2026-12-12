@@ -16,6 +16,7 @@ import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
 import { DashboardScreen } from "./dashboard/DashboardScreen";
 import { InventoryScreen } from "./inventory/InventoryScreen";
+import { OpeningStockScreen } from "./inventory/OpeningStockScreen";
 import { ProductScreen } from "./inventory/ProductScreen";
 import { ReceiveScreen } from "./inventory/ReceiveScreen";
 import { RepackScreen } from "./inventory/RepackScreen";
@@ -135,7 +136,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Opening stock",
     owner: "docs/prd/inventory.md",
     guard: "staff",
-    element: stub("Opening stock", "docs/prd/inventory.md"),
+    element: <OpeningStockScreen />,
   },
   // Any signed-in user may count; only a manager posts (inventory-adjustments.md).
   {
