@@ -342,8 +342,7 @@ export function handoffAction(
   return { kind: "NONE", reason: probe.reason };
 }
 
-/** The row identity a detail reads: `SALE` by sale number, `RETURN` by `RET-` number. */
-
+/** One query value as a whole number, or `null` when the filter is absent. */
 function toInt(value: string): number | null {
   if (value.trim() === "") {
     return null;
