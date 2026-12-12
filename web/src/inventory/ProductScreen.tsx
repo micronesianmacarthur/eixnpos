@@ -126,6 +126,16 @@ export function ProductScreen() {
   const [draft, setDraft] = useState<ProductDraft | null>(null);
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
 
+  // The route reuses this component when one product replaces another: a new row starts at its
+  // own page 1 and its own (closed) edit state, never the previous product's.
+  useEffect(() => {
+    setMovementPage(1);
+    setEditing(staff && (params.get("edit") ?? "") === "1");
+    setDraft(null);
+    setDraftErrors({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productId]);
+
   // A cashier's direct URL cannot open a write affordance: the role gate is the client's half of
   // the server's control (frontend.md §3, §4).
   useEffect(() => {

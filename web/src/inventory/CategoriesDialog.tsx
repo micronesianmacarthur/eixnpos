@@ -8,7 +8,6 @@
  * the list shows archived rows too — hiding one would make it unreachable forever.
  */
 
-import Alert from "@mui/material/Alert";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import Dialog from "@mui/material/Dialog";
@@ -246,7 +245,11 @@ export function CategoriesDialog({ open, onClose }: { open: boolean; onClose: ()
       <ConfirmDialog
         open={archiving !== null}
         title={`Archive ${archiving?.name ?? ""}`}
-        message="An archived category stays on the products that already use it, but cannot be chosen for a new product. It is never deleted."
+        message={
+          archiveError?.surface === "inline"
+            ? archiveError.message
+            : "An archived category stays on the products that already use it, but cannot be chosen for a new product. It is never deleted."
+        }
         confirmLabel={archive.isPending ? "Archiving…" : "Archive"}
         onConfirm={() => {
           if (archiving !== null) {
@@ -255,11 +258,6 @@ export function CategoriesDialog({ open, onClose }: { open: boolean; onClose: ()
         }}
         onClose={() => setArchiving(null)}
       />
-      {archiving !== null && archiveError?.surface === "inline" ? (
-        <Alert severity="error" role="alert" sx={{ mt: 1 }} data-testid="category-archive-error">
-          {archiveError.message}
-        </Alert>
-      ) : null}
     </>
   );
 }
