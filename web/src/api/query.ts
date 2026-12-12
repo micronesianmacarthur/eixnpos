@@ -45,7 +45,13 @@ export type Resource =
   | "customers"
   | "receipt"
   | "handoff"
-  | "returnPreview";
+  | "returnPreview"
+  // The close register's four reads: the entry state, one session's detail, the attempt's two
+  // steps and the summary. Each is live money, so none of them is remembered.
+  | "closeRegister"
+  | "closeSession"
+  | "closeAttempt"
+  | "closeSummary";
 
 type ResourcePolicy = {
   staleTime?: number;
@@ -91,6 +97,13 @@ export const RESOURCE_POLICY = {
   // so it is never remembered: the screen re-reads it when it mounts and when a refusal says the
   // figures changed (PRD §10.2, §10.5).
   returnPreview: { staleTime: 0, refetchOnWindowFocus: false },
+  // The register shows the drawer, the session's takings and who holds the draft close: every one
+  // of those changes under the screen, and the summary is computed inside the commit's own instant
+  // (close spec §3.1, §4), so no close read may serve a remembered figure.
+  closeRegister: { staleTime: 0, refetchOnWindowFocus: false },
+  closeSession: { staleTime: 0, refetchOnWindowFocus: false },
+  closeAttempt: { staleTime: 0, refetchOnWindowFocus: false },
+  closeSummary: { staleTime: 0, refetchOnWindowFocus: false },
 } satisfies Record<Resource, ResourcePolicy>;
 
 /** The key for a resource, with the read's parameters folded in when it has any. */
