@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 
 import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
+import { DashboardScreen } from "./dashboard/DashboardScreen";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -73,7 +74,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Dashboard",
     owner: "docs/prd/dashboard.md",
     guard: "auth",
-    element: stub("Dashboard", "docs/prd/dashboard.md"),
+    element: <DashboardScreen />,
     menu: { label: "Dashboard", icon: IconLayoutDashboard },
   },
   // A trading session is not an authentication fact: the till carries the "signed in + session"

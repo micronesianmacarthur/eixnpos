@@ -25,6 +25,13 @@ describe("the query layer is wired once (frontend.md §6)", () => {
     expect(RESOURCE_POLICY.stock.refetchOnWindowFocus).toBe(false);
   });
 
+  it("polls the dashboard every 60 s while the tab is visible, and nothing else", () => {
+    // PRD dashboard §8: the open session's figures move under the screen.
+    expect(RESOURCE_POLICY.dashboard.refetchInterval).toBe(60_000);
+    expect((RESOURCE_POLICY.session as { refetchInterval?: number }).refetchInterval).toBeUndefined();
+    expect((RESOURCE_POLICY.stock as { refetchInterval?: number }).refetchInterval).toBeUndefined();
+  });
+
   it("caches settings for the page load", () => {
     expect(RESOURCE_POLICY.shopSettings.staleTime).toBe(Number.POSITIVE_INFINITY);
   });
