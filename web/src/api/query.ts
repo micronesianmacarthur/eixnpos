@@ -53,6 +53,12 @@ export type Resource =
   | "receipt"
   | "handoff"
   | "returnPreview"
+  // The stock flows' reads (inventory spec §8): the receive header's supplier options and the
+  // retail hint beside a receive line, then the repack mapping and the server-computed preview.
+  | "supplierOptions"
+  | "retailPrefill"
+  | "repackMappings"
+  | "repackPreview"
   // The Sales manager's read-only ledger: the page with its footer, the two detail documents, and
   // the two option reads its filter bar offers (the sessions and, for a manager, the staff).
   | "ledger"
@@ -113,6 +119,13 @@ export const RESOURCE_POLICY = {
   valuation: { staleTime: 0, refetchOnWindowFocus: false },
   suppliers: { staleTime: 0, refetchOnWindowFocus: false },
   supplier: { staleTime: 0, refetchOnWindowFocus: false },
+  // The stock flows read live stock and live prices: the receive header's supplier list (archive
+  // invalidates it), the margin's suggestion for a cost, the mapping a repack would run, and the
+  // preview itself — which is the server's arithmetic over layers another till can consume.
+  supplierOptions: { staleTime: 0, refetchOnWindowFocus: false },
+  retailPrefill: { staleTime: 0, refetchOnWindowFocus: false },
+  repackMappings: { staleTime: 0, refetchOnWindowFocus: false },
+  repackPreview: { staleTime: 0, refetchOnWindowFocus: false },
   customers: { staleTime: 0, refetchOnWindowFocus: false },
   receipt: { staleTime: 0, refetchOnWindowFocus: false },
   // The hand-off's eligibility is a session fact that another device's close can change, so it is
