@@ -376,6 +376,29 @@ describe("the receive screen", () => {
     expect(screen.getByLabelText("Supplier")).toHaveValue("ACME SUPPLY");
   });
 
+  it("stacks a line into a card below 1024 px instead of clipping the row (§2.6)", async () => {
+    const user = userEvent.setup();
+    const matches = window.matchMedia;
+    // The shell's own stub matches every min-width query; a narrow client is the opposite.
+    window.matchMedia = (query: string) => ({
+      ...matches(query),
+      matches: !query.includes("min-width"),
+    });
+    try {
+      renderApp({ route: "/inventory/receive" });
+      await user.click(await searchFor(user, "water", "bvr-0042"));
+
+      // No table headers, but the same row, the same fields and the same labels.
+      expect(screen.queryByRole("columnheader")).not.toBeInTheDocument();
+      const row = screen.getByTestId("receive-line-0");
+      expect(within(row).getByTestId("line-product-chip-0")).toBeInTheDocument();
+      expect(within(row).getByLabelText("Quantity")).toBeInTheDocument();
+      expect(within(row).getByTestId("line-remove-0")).toBeInTheDocument();
+    } finally {
+      window.matchMedia = matches;
+    }
+  });
+
   it("is manager/admin only: a cashier's deep link renders /403", async () => {
     renderApp({
       route: "/inventory/receive",
