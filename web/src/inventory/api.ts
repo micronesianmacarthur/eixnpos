@@ -77,6 +77,29 @@ export function fetchProduct(id: number): Promise<Product> {
 }
 
 /**
+ * `GET /api/products/search?search=` — the receive screen's capped server search (PRD §2.6, §7).
+ *
+ * The server owns the PRD's rules: two characters minimum, at most 15 active hits, name order,
+ * archived excluded. The screen renders what it is given and never widens the list.
+ */
+export function searchProducts(term: string): Promise<Product[]> {
+  return apiFetch<Product[]>(`/products/search?search=${encodeURIComponent(term)}`);
+}
+
+/** The default margin's suggestion for a cost: a prefill hint, never stored (PRD §2.6, spec §4). */
+export type RetailPrefill = { cost: string; retail_price: string };
+
+/**
+ * `GET /api/products/retail-prefill?cost=` — the "Suggested: $x" hint beside a retail input.
+ *
+ * The multiplication happens on the server, at the money boundary; the browser shows the number
+ * and never applies a margin itself (frontend.md §5).
+ */
+export function fetchRetailPrefill(cost: string): Promise<RetailPrefill> {
+  return apiFetch<RetailPrefill>(`/products/retail-prefill?cost=${encodeURIComponent(cost)}`);
+}
+
+/**
  * The writable half of a product, as the form holds it: strings, exactly what was typed.
  *
  * `version` is added by the edit call, and `tax_category` is absent on purpose — the form has no
