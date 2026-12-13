@@ -38,7 +38,7 @@ from rest_framework.views import APIView
 from eixnpos.core import pagination
 from eixnpos.core.auth import require_role
 
-from . import serializers, services
+from . import denominations, serializers, services
 from .models import AppSettingsAuditEntry, TaxCategory
 
 #: The two roles that may see App Settings at all (PRD §4). A cashier is refused everywhere.
@@ -317,20 +317,59 @@ class SecurityView(APIView):
 
 
 class DenominationListView(APIView):
-    """GET `/api/settings/denominations` — the set the close screens count (PRD §7).
+    """GET/POST `/api/settings/denominations` — the set the close screens count (PRD §7).
 
     Denominations are `close`'s table and this area edits them (PRD §4 "each tab is
-    independently permitted": Denominations is admin-only). The read is relayed through
-    `close.services.denomination_set`, imported inside the method so this app still imports no
-    other app's models (spec §2, coupling row). Writes (add/retire with a reason and an audit
-    row) are the editor's own contract and are not part of this route yet.
+    independently permitted": Denominations is admin-only, read and write). Both verbs relay
+    through `app_settings.denominations`, which imports `close.services` inside each function so
+    this app still imports no other app's models (spec §2, coupling row). A new row needs a
+    reason and answers the Business-style payload the tab redraws from, audited in
+    `AppSettingsAuditEntry` under the DENOMINATIONS tab.
     """
 
     def get(self, request):
         require_role(request.user, "ADMIN")
-        from eixnpos.apps.close.services import denomination_set
+        return Response(
+            serializers.DenominationSerializer(denominations.denomination_set(), many=True).data
+        )
 
-        return Response(serializers.DenominationSerializer(denomination_set(), many=True).data)
+    def post(self, request):
+        require_role(request.user, "ADMIN")
+        form = serializers.DenominationCreateSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        row = denominations.create_denomination(
+            request.user,
+            form.validated_data.get("value"),
+            form.validated_data.get("label"),
+            form.validated_data.get("kind"),
+            form.validated_data.get("reason"),
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(
+            serializers.DenominationSerializer(row).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class DenominationRetireView(APIView):
+    """POST `/api/settings/denominations/{id}/retire` — `{reason}`; never a delete (PRD §7).
+
+    The row is deactivated, not removed, so a historical close record keeps resolving. The path
+    mirrors the tax archive action (`…/archive` with `{reason}`), which is the shape §5 already
+    uses for "retire this reference row, with a reason and an audit entry".
+    """
+
+    def post(self, request, pk):
+        require_role(request.user, "ADMIN")
+        form = serializers.ReasonSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        row = denominations.retire_denomination(
+            request.user,
+            pk,
+            form.validated_data.get("reason"),
+            idempotency_key=_idempotency_key(request),
+        )
+        return Response(serializers.DenominationSerializer(row).data)
 
 
 # -------------------------------------------------------------------------------------- audit

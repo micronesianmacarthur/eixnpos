@@ -139,6 +139,50 @@ def clean_positive_money(value: Any, field: str) -> Decimal:
     return amount.quantize(PERCENT)
 
 
+# ------------------------------------------------------------------------------ denominations
+
+#: The two kinds the count sheet draws. Spelled as values of `close.DenominationKind`, which is
+#: data this app validates against, not a model it imports (app-settings spec §7 "Coupling").
+DENOMINATION_KINDS = frozenset({"COIN", "BILL"})
+DENOMINATION_LABEL_MAX = 32
+#: The largest amount `DECIMAL(12,2)` holds; a value above it cannot be stored (spec §1).
+DENOMINATION_VALUE_MAX = Decimal("9999999999.99")
+
+
+def clean_denomination_value(value: Any) -> Decimal:
+    """A coin's or note's face: money at 2dp, strictly greater than zero (PRD §7, spec §7)."""
+    amount = _to_decimal(value, "value")
+    try:
+        rounded = amount.quantize(PERCENT)
+    except InvalidOperation:
+        raise _invalid("value", "Enter an amount with at most two decimal places.") from None
+    if rounded != amount:
+        raise _invalid("value", "Enter an amount with at most two decimal places.")
+    if rounded <= Decimal("0"):
+        raise _invalid("value", "The value must be greater than zero.")
+    if rounded > DENOMINATION_VALUE_MAX:
+        raise _invalid("value", "The value is too large for a denomination.")
+    return rounded
+
+
+def clean_denomination_label(value: Any) -> str:
+    """How the row reads on the sheet, e.g. `25¢`; required, 1-32 characters (PRD §7)."""
+    label = "" if value is None else str(value).strip()
+    if not label:
+        raise _invalid("label", "Enter a label for the denomination.")
+    if len(label) > DENOMINATION_LABEL_MAX:
+        raise _invalid("label", f"A label must be {DENOMINATION_LABEL_MAX} characters or fewer.")
+    return label
+
+
+def clean_denomination_kind(value: Any) -> str:
+    """Exactly one of the two rows the sheet draws (PRD §7)."""
+    kind = "" if value is None else str(value).strip().upper()
+    if kind not in DENOMINATION_KINDS:
+        raise _invalid("kind", "Choose Coin or Bill.")
+    return kind
+
+
 def _to_decimal(value: Any, field: str) -> Decimal:
     """Parse a decimal without accepting a binary float — money is never a float (README §3)."""
     if isinstance(value, bool) or isinstance(value, float):

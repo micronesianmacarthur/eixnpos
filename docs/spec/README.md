@@ -60,6 +60,7 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | inventory → app_settings | tax categories, default margin, shop timezone | read |
 | dashboard → sales, inventory, close, app_settings | reporting aggregates, low-stock count, backup state | read only |
 | app_settings → sales | receives `session_posted` (freeze) | event listener |
+| app_settings → close | denomination set read, create and retire — the editor relays `close.services` | service call, late import |
 | suppliers → inventory | product count, receiving history | read, late import |
 | inventory → suppliers | `assert_active`, `display_names` | read |
 | inventory ↔ customers | contributions ⇄ settlement credit | **two-way, lock order inventory → customers** |

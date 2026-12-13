@@ -357,6 +357,40 @@ def archive_tax_category(
     return archived
 
 
+# ----------------------------------------------------------------------------- denominations
+
+#: The audit `field` a denomination change records. The audit's subject is the settings
+#: singleton (its only FK), so the row names the coin or note in `old_value`/`new_value` instead
+#: of writing one row per column against a table this app does not own (PRD §7, §9).
+DENOMINATION_FIELD = "denomination"
+
+
+def record_denomination_change(
+    actor: Any,
+    action: str,
+    changes: Mapping[str, tuple[Any, Any]],
+    reason: str | None,
+) -> list[AppSettingsAuditEntry]:
+    """Write one DENOMINATIONS history row and bump the singleton (PRD §7, §9).
+
+    `close` owns the table, so the editor's history is written here, in the caller's transaction
+    — the relay calls this inside the same `atomic()` block as the insert or the retirement. The
+    version bump is the shared "a write clears the request cache" rule (spec §1); it also keeps
+    the two tabs' writes ordered in one history.
+    """
+    with transaction.atomic():
+        store = _locked_store()
+        _bump(store)
+        return AppSettingsAuditEntry.record(
+            actor,
+            action,
+            store,
+            changes,
+            reason=reason,
+            tab=AppSettingsAuditEntry.Tab.DENOMINATIONS,
+        )
+
+
 # ------------------------------------------------------------------------------------ the freeze
 
 
@@ -1024,6 +1058,7 @@ post_delete.connect(
 
 __all__ = [
     "DEFAULT_SHORTCUTS",
+    "DENOMINATION_FIELD",
     "add_tax_rate",
     "archive_tax_category",
     "create_tax_category",
@@ -1033,6 +1068,7 @@ __all__ = [
     "freeze_reference",
     "get",
     "on_session_posted",
+    "record_denomination_change",
     "remove_logo",
     "reset_shortcuts",
     "set_logo",

@@ -42,7 +42,7 @@ from typing import Any
 from django.db import IntegrityError, transaction
 from django.db.models import Max, Q
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
 from eixnpos.core import idempotency
 from eixnpos.core.errors import BusinessRule
@@ -64,6 +64,11 @@ from . import backups, ledger, report
 
 #: The submission scope of a commit, `<app>.<operation>` (README §6).
 COMMIT_SCOPE = "close.commit"
+
+#: The App Settings editor's two writes: it relays these functions, so the scopes sit beside the
+#: table they change (app-settings spec §5).
+DENOMINATION_CREATE_SCOPE = "close.denomination_create"
+DENOMINATION_RETIRE_SCOPE = "close.denomination_retire"
 
 #: The JSON key step 2's removal map lives under; the counted map is the payload's own keys
 #: (decision K1, `CloseAttempt.payload` help text).
@@ -222,24 +227,147 @@ def denomination_set() -> list[dict[str, Any]]:
     """Every denomination row the App Settings editor renders (PRD §7, spec §5).
 
     The read half of the editor that App Settings hosts: this app owns the table, so the relay
-    `app_settings.views` makes cannot disagree with the sheet the count screen draws. Active
-    rows come first, each kind in sheet order, and a retired row stays listed so history keeps
-    resolving. `value` is a `Decimal` at the money boundary; the serializer emits the 2dp string
-    (spec/README §3). No write lives here — the editor's add/retire path has its own contract
-    (app-settings spec §5).
+    `app_settings.denominations` makes cannot disagree with the sheet the count screen draws.
+    Active rows come first, each kind in sheet order, and a retired row stays listed so history
+    keeps resolving. `value` is a `Decimal` at the money boundary; the serializer emits the 2dp
+    string (spec/README §3).
     """
     return [
-        {
-            "id": row.pk,
-            "value": quantize_money(row.value),
-            "label": row.label,
-            "kind": row.kind,
-            "display_order": row.display_order,
-            "is_active": row.is_active,
-            "version": row.version,
-        }
+        _denomination_row(row)
         for row in Denomination.objects.order_by("-is_active", "display_order", "pk")
     ]
+
+
+def _denomination_row(row: Denomination) -> dict[str, Any]:
+    """One row as the editor and the count sheet read it, money quantized at the boundary."""
+    return {
+        "id": row.pk,
+        "value": quantize_money(row.value),
+        "label": row.label,
+        "kind": row.kind,
+        "display_order": row.display_order,
+        "is_active": row.is_active,
+        "version": row.version,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class DenominationWrite:
+    """What one editor write produced, and whether it did anything (app-settings spec §5).
+
+    `row` is the API payload. `replayed` says the idempotency key already produced this row, so
+    the caller must not audit it a second time; `changed` is false when a retire found the row
+    already retired. Both are the relay's signals, not fields of the denomination.
+    """
+
+    row: dict[str, Any]
+    replayed: bool = False
+    changed: bool = True
+
+
+def create_denomination(
+    value: Decimal,
+    label: str,
+    kind: str,
+    *,
+    actor: Any = None,
+    reason: str | None = None,
+    idempotency_key: str | None = None,
+) -> DenominationWrite:
+    """Insert one row after the last of its kind (PRD §7; app-settings spec §5).
+
+    The editor's write half: App Settings validates the payload and writes the audit row, this
+    function owns the table. `display_order` follows the last row of the same kind, so a new coin
+    stays among the coins — the seed's 60/110 gap is the room the migration left for exactly
+    that. `(value, kind)` is the table's identity, so a pair that already exists, active or
+    retired, is refused with the field error the form renders.
+
+    `reason` is not stored here — the caller's audit row carries it — but it is part of the
+    submission's identity, so a key reused with a different reason is the 409 the caller expects
+    (README §6).
+    """
+    if idempotency_key is None:
+        return DenominationWrite(row=_denomination_row(_create_denomination(value, label, kind)))
+
+    proof = idempotency.fingerprint(
+        actor=actor,
+        payload={"value": str(value), "label": label, "kind": kind, "reason": reason},
+    )
+    with idempotency_guard(DENOMINATION_CREATE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return DenominationWrite(
+                row=_denomination_row(claim.result(Denomination)), replayed=True
+            )
+        row = _create_denomination(value, label, kind)
+        claim.complete(row)
+    return DenominationWrite(row=_denomination_row(row))
+
+
+def retire_denomination(
+    denomination_id: int,
+    *,
+    actor: Any = None,
+    reason: str | None = None,
+    idempotency_key: str | None = None,
+) -> DenominationWrite:
+    """Deactivate one row; never delete it (PRD §7, criterion 15).
+
+    A retired row is not offered on a new count (`ledger.sheet` filters `is_active`) but stays
+    readable, so every historical close keeps resolving. Retiring an already-retired row is a
+    no-op, not an error: the state the caller asked for is the state that holds.
+
+    As with an add, `reason` is the caller's audit text and part of the submission identity, not
+    a column here.
+    """
+    if idempotency_key is None:
+        row, changed = _retire_denomination(denomination_id)
+        return DenominationWrite(row=_denomination_row(row), changed=changed)
+
+    proof = idempotency.fingerprint(actor=actor, payload={"id": denomination_id, "reason": reason})
+    with idempotency_guard(DENOMINATION_RETIRE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return DenominationWrite(
+                row=_denomination_row(claim.result(Denomination)), replayed=True, changed=False
+            )
+        row, changed = _retire_denomination(denomination_id)
+        claim.complete(row)
+    return DenominationWrite(row=_denomination_row(row), changed=changed)
+
+
+def _create_denomination(value: Decimal, label: str, kind: str) -> Denomination:
+    """Insert the row under a lock on its kind, so two adds cannot take one display slot."""
+    with transaction.atomic():
+        orders = list(
+            Denomination.objects.select_for_update()
+            .filter(kind=kind)
+            .values_list("display_order", flat=True)
+        )
+        display_order = (max(orders) if orders else 0) + 1
+        try:
+            with transaction.atomic():
+                return Denomination.objects.create(
+                    value=value,
+                    label=label,
+                    kind=kind,
+                    display_order=display_order,
+                )
+        except IntegrityError:
+            raise ValidationError(
+                {"value": ["A denomination with this value and kind already exists."]}
+            ) from None
+
+
+def _retire_denomination(denomination_id: int) -> tuple[Denomination, bool]:
+    """Flip `is_active` under the row lock; `(row, changed)` so the caller audits once."""
+    with transaction.atomic():
+        row = Denomination.objects.select_for_update().filter(pk=denomination_id).first()
+        if row is None:
+            raise NotFound("That denomination does not exist.")
+        if not row.is_active:
+            return row, False
+        row.is_active = False
+        row.save(update_fields=["is_active"])
+        return row, True
 
 
 # -------------------------------------------------------------------------------------- attempt
@@ -1044,12 +1172,14 @@ __all__ = [
     "STALE_AFTER",
     "AttemptView",
     "DenominationLine",
+    "DenominationWrite",
     "ExpectedCash",
     "MethodTakingsRow",
     "RemovalProposalLine",
     "SummaryView",
     "backups",
     "commit",
+    "create_denomination",
     "denomination_set",
     "discard",
     "expected_cash",
@@ -1057,6 +1187,7 @@ __all__ = [
     "proposal_for",
     "recount",
     "report",
+    "retire_denomination",
     "save_count",
     "save_removal",
     "start_or_resume",
