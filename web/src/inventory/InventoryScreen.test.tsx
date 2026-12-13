@@ -226,10 +226,25 @@ describe("the catalogue list", () => {
 
     expect(screen.queryByTestId("new-product")).not.toBeInTheDocument();
     expect(screen.queryByTestId("open-categories")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("open-receive")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("open-repack")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("open-opening-stock")).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("edit-bvr-0042")).not.toBeInTheDocument();
     // Reading is still the cashier's job.
     expect(screen.getByTestId("product-bvr-0042")).toBeInTheDocument();
+  });
+
+  it("leads a manager from the catalogue to the three stock flows (frontend §2)", async () => {
+    serveProducts();
+    const { unmount } = renderApp({ route: "/inventory" });
+    await screen.findByTestId("catalogue");
+
+    // The routes are top-level, so the area's own buttons are the way in.
+    expect(screen.getByTestId("open-receive")).toHaveAttribute("href", "/inventory/receive");
+    expect(screen.getByTestId("open-repack")).toHaveAttribute("href", "/repack");
+    expect(screen.getByTestId("open-opening-stock")).toHaveAttribute("href", "/opening-stock");
+    unmount();
   });
 
   it("creates a product from the same fields, then opens it", async () => {
