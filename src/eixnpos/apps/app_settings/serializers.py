@@ -260,6 +260,20 @@ class DenominationSerializer(serializers.Serializer):
     version = serializers.IntegerField()
 
 
+class DenominationCreateSerializer(serializers.Serializer):
+    """`{value, label, kind, reason}` for a new coin or note (PRD §7).
+
+    Every field is handed to the service as sent: `app_settings.validation` owns the 2dp money
+    rule, the required label and the two kinds, and the relay audits the result. A declared
+    `DecimalField` here would coerce a float before the service could refuse it (spec/README §3).
+    """
+
+    value = RawValueField()
+    label = serializers.CharField(allow_blank=True, required=False)
+    kind = serializers.CharField(allow_blank=True, required=False)
+    reason = serializers.CharField(allow_blank=True, required=False)
+
+
 class AuditEntrySerializer(serializers.ModelSerializer):
     """One settings-history row (PRD "Reporting requirements", §9), read-only.
 

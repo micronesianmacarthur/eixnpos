@@ -66,7 +66,8 @@
 | `GET/PATCH` | `/api/settings/interface` | theme default, shortcuts (+ `POST /reset`) |
 | `GET/PATCH` | `/api/settings/security` | idle timeout |
 | `GET` | `/api/settings/backups` | run list (admin write, manager read) — data owned by `close` |
-| `GET/POST` | `/api/settings/denominations` | editor — data owned by `close` |
+| `GET/POST` | `/api/settings/denominations` | editor — `{value, label, kind, reason}` adds a row; data owned by `close` |
+| `POST` | `/api/settings/denominations/{id}/retire` | `{reason}`; deactivates the row, never deletes it |
 | `GET` | `/api/settings/audit` | filterable history |
 | `GET` | `/api/settings/first-run` · `POST …/skip` | card state |
 

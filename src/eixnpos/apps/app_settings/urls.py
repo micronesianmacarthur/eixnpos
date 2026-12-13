@@ -2,8 +2,9 @@
 
 `/api/*` is the only API prefix (ADR 0014); this module is included under `api/settings/`, so
 the patterns carry no leading slash. The paths are the spec's table verbatim, without a
-trailing slash. Backups and denominations are deliberately absent: README §2 gives
-`BackupRun` and `Denomination` to the close app, and that card adds its routes.
+trailing slash. Backups stay absent: README §2 gives `BackupRun` to the close app and no card
+has added its routes yet. The denomination paths are here because this area edits that set, but
+they relay `close.services` (spec §5).
 
 `GET /localisation/options` is a read only. The §5 table's `GET/PATCH` row is a typo against
 §4, which defines the reference data as served; a write path over a compiled fixture has no
@@ -53,10 +54,15 @@ urlpatterns = [
         views.FirstRunSkipView.as_view(),
         name="settings-first-run-skip",
     ),
-    # The denomination set is `close`'s data, read here because this area edits it (spec §5).
+    # The denomination set is `close`'s data, read and edited here (spec §5).
     path(
         "denominations",
         views.DenominationListView.as_view(),
         name="settings-denominations",
+    ),
+    path(
+        "denominations/<int:pk>/retire",
+        views.DenominationRetireView.as_view(),
+        name="settings-denomination-retire",
     ),
 ]
