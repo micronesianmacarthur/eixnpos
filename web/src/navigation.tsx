@@ -31,6 +31,7 @@ import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
 import { SignIn } from "./screens/SignIn";
 import { SaleScreen } from "./sale/SaleScreen";
 import { SalesManagerScreen } from "./salesManager/SalesManagerScreen";
+import { CustomerListScreen } from "./customers/CustomerListScreen";
 import { SupplierListScreen } from "./suppliers/SupplierListScreen";
 
 /**
@@ -177,7 +178,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Customers",
     owner: "docs/prd/customers.md",
     guard: "auth",
-    element: stub("Customers", "docs/prd/customers.md"),
+    element: <CustomerListScreen />,
     menu: { label: "Customers", icon: IconUsers },
   },
   {
