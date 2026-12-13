@@ -59,6 +59,13 @@ export type Resource =
   | "retailPrefill"
   | "repackMappings"
   | "repackPreview"
+  // The stock counts (inventory-adjustments spec §8): the document list, one sheet or document,
+  // the manager's posting confirmation (a read-shaped POST that reveals the blind figures), and
+  // the variance report.
+  | "adjustments"
+  | "adjustment"
+  | "adjustmentPreview"
+  | "adjustmentReport"
   // The Sales manager's read-only ledger: the page with its footer, the two detail documents, and
   // the two option reads its filter bar offers (the sessions and, for a manager, the staff).
   | "ledger"
@@ -126,6 +133,13 @@ export const RESOURCE_POLICY = {
   retailPrefill: { staleTime: 0, refetchOnWindowFocus: false },
   repackMappings: { staleTime: 0, refetchOnWindowFocus: false },
   repackPreview: { staleTime: 0, refetchOnWindowFocus: false },
+  // A count sheet is edited by another device and a posted document is a ledger fact: neither may
+  // serve a remembered answer. The preview reads on-hand at the moment it runs, and the report's
+  // summary is the server's own over the whole filtered period.
+  adjustments: { staleTime: 0, refetchOnWindowFocus: false },
+  adjustment: { staleTime: 0, refetchOnWindowFocus: false },
+  adjustmentPreview: { staleTime: 0, refetchOnWindowFocus: false },
+  adjustmentReport: { staleTime: 0, refetchOnWindowFocus: false },
   customers: { staleTime: 0, refetchOnWindowFocus: false },
   receipt: { staleTime: 0, refetchOnWindowFocus: false },
   // The hand-off's eligibility is a session fact that another device's close can change, so it is
