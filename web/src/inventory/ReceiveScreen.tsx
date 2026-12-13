@@ -39,6 +39,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
+import useMediaQuery from "@mui/material/useMediaQuery";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type KeyboardEvent } from "react";
 
@@ -90,6 +91,8 @@ export function ReceiveScreen() {
   const [staged, setStaged] = useState<ReceivingSubmission | null>(null);
   const [summary, setSummary] = useState<ReceivingDetail | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
+  /** The lines are a table at 1024 px and a stack of cards below it (PRD §2.6). */
+  const wide = useMediaQuery("(min-width: 1024px)");
   /** The client ids of the last submission, in the order they were sent (spec §4's indexes). */
   const submitted = useRef<string[]>([]);
 
@@ -316,22 +319,42 @@ export function ReceiveScreen() {
             </Typography>
           </Stack>
 
-          <Table size="small" data-testid="receive-lines">
-            <TableHead>
-              <TableRow>
-                <TableCell>Product</TableCell>
-                <TableCell>Quantity</TableCell>
-                <TableCell>Cost price</TableCell>
-                <TableCell>Retail price</TableCell>
-                <TableCell>Minimum stock level</TableCell>
-                <TableCell>Update master</TableCell>
-                <TableCell align="right">Remove</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
+          {wide ? (
+            <Table size="small" data-testid="receive-lines">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Product</TableCell>
+                  <TableCell>Quantity</TableCell>
+                  <TableCell>Cost price</TableCell>
+                  <TableCell>Retail price</TableCell>
+                  <TableCell>Minimum stock level</TableCell>
+                  <TableCell>Update master</TableCell>
+                  <TableCell align="right">Remove</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {lines.map((line, index) => (
+                  <LineRow
+                    key={line.key}
+                    wide
+                    line={line}
+                    index={index}
+                    categories={categories.data?.results ?? []}
+                    issues={rowIssues.filter((issue) => issue.key === line.key)}
+                    canRemove={lines.length > 1}
+                    onChange={(patch) => updateLine(line.key, patch)}
+                    onMode={(isNew) => setLineMode(line, isNew)}
+                    onRemove={() => removeLine(line.key)}
+                  />
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <Stack spacing={2} data-testid="receive-lines">
               {lines.map((line, index) => (
                 <LineRow
                   key={line.key}
+                  wide={false}
                   line={line}
                   index={index}
                   categories={categories.data?.results ?? []}
@@ -342,8 +365,8 @@ export function ReceiveScreen() {
                   onRemove={() => removeLine(line.key)}
                 />
               ))}
-            </TableBody>
-          </Table>
+            </Stack>
+          )}
 
           {formError ?? serverForm ? (
             <Alert severity="error" role="alert">
@@ -517,13 +540,18 @@ function ProductSearchCard({ onAdd }: { onAdd: (product: Product) => void }) {
   );
 }
 
-/** Card C — one row, with its own product picker and its own bound refusals. */
+/**
+ * Card C's row editor. One set of leaves, two layouts: a table row at 1024 px and above, and a
+ * stacked card below it — the PRD's "cards stack below 1024 px without clipping controls" (§2.6,
+ * spec §8). The testids and labels are the same in both, so a test does not care which is drawn.
+ */
 function LineRow({
   line,
   index,
   categories,
   issues,
   canRemove,
+  wide,
   onChange,
   onMode,
   onRemove,
@@ -533,172 +561,249 @@ function LineRow({
   categories: Category[];
   issues: { field: string; message: string }[];
   canRemove: boolean;
+  wide: boolean;
   onChange: (patch: Partial<ReceiveLine>) => void;
   onMode: (isNew: boolean) => void;
   onRemove: () => void;
 }) {
   const errorFor = (field: string): string | undefined =>
     issues.find((issue) => issue.field === field)?.message;
-  const rowError = issues.find((issue) => issue.field === "");
+
+  const product = <ProductCell line={line} index={index} categories={categories} errorFor={errorFor} onChange={onChange} onMode={onMode} />;
+
+  const fields = {
+    qty: (
+      <NumberField
+        label="Quantity"
+        index={index}
+        field="qty"
+        value={line.qty}
+        error={errorFor("qty")}
+        onChange={onChange}
+      />
+    ),
+    cost: (
+      <NumberField
+        label="Cost price"
+        index={index}
+        field="unit_cost"
+        value={line.unit_cost}
+        error={errorFor("unit_cost")}
+        onChange={onChange}
+      />
+    ),
+    retail: (
+      <TextField
+        label="Retail price"
+        size="small"
+        type="text"
+        inputMode="decimal"
+        value={line.retail_price}
+        onChange={(event) => onChange({ retail_price: event.target.value })}
+        error={Boolean(errorFor("retail_price"))}
+        helperText={errorFor("retail_price") ?? <RetailHint cost={line.unit_cost} />}
+        data-testid={`line-retail-${index}`}
+      />
+    ),
+    min: (
+      <NumberField
+        label="Minimum stock level"
+        index={index}
+        field="min_stock_level"
+        value={line.min_stock_level}
+        error={errorFor("min_stock_level")}
+        onChange={onChange}
+      />
+    ),
+    master:
+      line.mode === "existing" ? (
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={line.update_master}
+              onChange={(event) => onChange({ update_master: event.target.checked })}
+              size={wide ? "medium" : "small"}
+              slotProps={{ input: { "aria-label": "Update master" } }}
+              data-testid={`line-update-master-${index}`}
+            />
+          }
+          label="Update master"
+        />
+      ) : (
+        <Typography variant="caption" color="text.secondary">
+          A new product establishes its master.
+        </Typography>
+      ),
+    remove: (
+      <Button
+        size="small"
+        color="error"
+        onClick={onRemove}
+        disabled={!canRemove}
+        data-testid={`line-remove-${index}`}
+      >
+        Remove
+      </Button>
+    ),
+  };
+
+  if (!wide) {
+    return (
+      <Paper variant="outlined" sx={{ p: 2 }} data-testid={`receive-line-${index}`}>
+        <Stack spacing={2}>
+          {product}
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))" },
+              gap: 2,
+            }}
+          >
+            {fields.qty}
+            {fields.cost}
+            {fields.retail}
+            {fields.min}
+          </Box>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", justifyContent: "space-between" }}>
+            {fields.master}
+            {fields.remove}
+          </Stack>
+        </Stack>
+      </Paper>
+    );
+  }
 
   return (
     <TableRow data-testid={`receive-line-${index}`}>
-      <TableCell sx={{ minWidth: 240 }}>
-        <Stack spacing={0.5}>
-          {line.mode === "new" ? (
-            <>
-              <UppercaseTextField
-                name="name"
-                label="Product name"
-                size="small"
-                value={line.name}
-                onValueChange={(name) => onChange({ name })}
-                error={Boolean(errorFor("name"))}
-                helperText={errorFor("name")}
-                data-testid={`line-name-${index}`}
-              />
-              <TextField
-                select
-                label="Category"
-                size="small"
-                value={line.category}
-                onChange={(event) => onChange({ category: event.target.value })}
-                error={Boolean(errorFor("category"))}
-                helperText={errorFor("category")}
-                data-testid={`line-category-${index}`}
-              >
-                <MenuItem value="">No category</MenuItem>
-                {categories.map((category) => (
-                  <MenuItem key={category.id} value={String(category.id)}>
-                    {category.name}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </>
-          ) : line.product ? (
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-              <Chip
-                label={`${line.product.sku} ${line.product.name}`}
-                data-testid={`line-product-chip-${index}`}
-              />
-              <Button size="small" onClick={() => onChange({ product: null })}>
-                Change
-              </Button>
-            </Stack>
-          ) : (
-            <LineProductSearch
-              index={index}
-              error={errorFor("product")}
-              onPick={(product) => onChange({ product })}
-            />
-          )}
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={line.mode === "new"}
-                onChange={(event) => onMode(event.target.checked)}
-                size="small"
-                data-testid={`line-new-${index}`}
-              />
-            }
-            label="New product"
-          />
-          {line.mode === "new" ? (
-            <Typography variant="caption" color="text.secondary">
-              A received product is always stocked: non-stock goods never create a layer (§2.4).
-            </Typography>
-          ) : null}
-          {rowError ? (
-            <Typography variant="caption" color="error">
-              {rowError.message}
-            </Typography>
-          ) : null}
-        </Stack>
-      </TableCell>
-
-      <TableCell sx={{ minWidth: 110 }}>
-        <TextField
-          label="Quantity"
-          size="small"
-          type="text"
-          inputMode="decimal"
-          value={line.qty}
-          onChange={(event) => onChange({ qty: event.target.value })}
-          error={Boolean(errorFor("qty"))}
-          helperText={errorFor("qty")}
-          data-testid={`line-qty-${index}`}
-        />
-      </TableCell>
-
-      <TableCell sx={{ minWidth: 120 }}>
-        <TextField
-          label="Cost price"
-          size="small"
-          type="text"
-          inputMode="decimal"
-          value={line.unit_cost}
-          onChange={(event) => onChange({ unit_cost: event.target.value })}
-          error={Boolean(errorFor("unit_cost"))}
-          helperText={errorFor("unit_cost")}
-          data-testid={`line-cost-${index}`}
-        />
-      </TableCell>
-
-      <TableCell sx={{ minWidth: 150 }}>
-        <TextField
-          label="Retail price"
-          size="small"
-          type="text"
-          inputMode="decimal"
-          value={line.retail_price}
-          onChange={(event) => onChange({ retail_price: event.target.value })}
-          error={Boolean(errorFor("retail_price"))}
-          helperText={errorFor("retail_price") ?? <RetailHint cost={line.unit_cost} />}
-          data-testid={`line-retail-${index}`}
-        />
-      </TableCell>
-
-      <TableCell sx={{ minWidth: 140 }}>
-        <TextField
-          label="Minimum stock level"
-          size="small"
-          type="text"
-          inputMode="decimal"
-          value={line.min_stock_level}
-          onChange={(event) => onChange({ min_stock_level: event.target.value })}
-          error={Boolean(errorFor("min_stock_level"))}
-          helperText={errorFor("min_stock_level")}
-          data-testid={`line-min-${index}`}
-        />
-      </TableCell>
-
-      <TableCell>
-        {line.mode === "existing" ? (
-          <Checkbox
-            checked={line.update_master}
-            onChange={(event) => onChange({ update_master: event.target.checked })}
-            slotProps={{ input: { "aria-label": "Update master" } }}
-            data-testid={`line-update-master-${index}`}
-          />
-        ) : (
-          <Typography variant="caption" color="text.secondary">
-            A new product establishes its master.
-          </Typography>
-        )}
-      </TableCell>
-
-      <TableCell align="right">
-        <Button
-          size="small"
-          color="error"
-          onClick={onRemove}
-          disabled={!canRemove}
-          data-testid={`line-remove-${index}`}
-        >
-          Remove
-        </Button>
-      </TableCell>
+      <TableCell sx={{ minWidth: 220 }}>{product}</TableCell>
+      <TableCell sx={{ minWidth: 100 }}>{fields.qty}</TableCell>
+      <TableCell sx={{ minWidth: 110 }}>{fields.cost}</TableCell>
+      <TableCell sx={{ minWidth: 130 }}>{fields.retail}</TableCell>
+      <TableCell sx={{ minWidth: 110 }}>{fields.min}</TableCell>
+      <TableCell>{fields.master}</TableCell>
+      <TableCell align="right">{fields.remove}</TableCell>
     </TableRow>
+  );
+}
+
+/** The product half of a line: a chosen product, a per-row search, or a new product's fields. */
+function ProductCell({
+  line,
+  index,
+  categories,
+  errorFor,
+  onChange,
+  onMode,
+}: {
+  line: ReceiveLine;
+  index: number;
+  categories: Category[];
+  errorFor: (field: string) => string | undefined;
+  onChange: (patch: Partial<ReceiveLine>) => void;
+  onMode: (isNew: boolean) => void;
+}) {
+  return (
+    <Stack spacing={0.5}>
+      {line.mode === "new" ? (
+        <>
+          <UppercaseTextField
+            name="name"
+            label="Product name"
+            size="small"
+            value={line.name}
+            onValueChange={(name) => onChange({ name })}
+            error={Boolean(errorFor("name"))}
+            helperText={errorFor("name")}
+            data-testid={`line-name-${index}`}
+          />
+          <TextField
+            select
+            label="Category"
+            size="small"
+            value={line.category}
+            onChange={(event) => onChange({ category: event.target.value })}
+            error={Boolean(errorFor("category"))}
+            helperText={errorFor("category")}
+            data-testid={`line-category-${index}`}
+          >
+            <MenuItem value="">No category</MenuItem>
+            {categories.map((category) => (
+              <MenuItem key={category.id} value={String(category.id)}>
+                {category.name}
+              </MenuItem>
+            ))}
+          </TextField>
+        </>
+      ) : line.product ? (
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Chip
+            label={`${line.product.sku} ${line.product.name}`}
+            data-testid={`line-product-chip-${index}`}
+          />
+          <Button size="small" onClick={() => onChange({ product: null })}>
+            Change
+          </Button>
+        </Stack>
+      ) : (
+        <LineProductSearch
+          index={index}
+          error={errorFor("product")}
+          onPick={(product) => onChange({ product })}
+        />
+      )}
+      <FormControlLabel
+        control={
+          <Checkbox
+            checked={line.mode === "new"}
+            onChange={(event) => onMode(event.target.checked)}
+            size="small"
+            data-testid={`line-new-${index}`}
+          />
+        }
+        label="New product"
+      />
+      {line.mode === "new" ? (
+        <Typography variant="caption" color="text.secondary">
+          A received product is always stocked: non-stock goods never create a layer (§2.4).
+        </Typography>
+      ) : null}
+      {errorFor("") ? (
+        <Typography variant="caption" color="error">
+          {errorFor("")}
+        </Typography>
+      ) : null}
+    </Stack>
+  );
+}
+
+/** One decimal input of a line — quantity, cost or minimum — with its bound refusal. */
+function NumberField({
+  label,
+  index,
+  field,
+  value,
+  error,
+  onChange,
+}: {
+  label: string;
+  index: number;
+  field: "qty" | "unit_cost" | "min_stock_level";
+  value: string;
+  error: string | undefined;
+  onChange: (patch: Partial<ReceiveLine>) => void;
+}) {
+  return (
+    <TextField
+      label={label}
+      size="small"
+      type="text"
+      inputMode="decimal"
+      value={value}
+      onChange={(event) => onChange({ [field]: event.target.value })}
+      error={Boolean(error)}
+      helperText={error}
+      data-testid={`line-${field === "unit_cost" ? "cost" : field === "min_stock_level" ? "min" : "qty"}-${index}`}
+    />
   );
 }
 
