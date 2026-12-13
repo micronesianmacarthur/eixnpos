@@ -14,6 +14,7 @@ import {
   PAYMENT,
   PAYMENT_PAGE,
   PURCHASE_PAGE,
+  PURCHASE_PAGE_MIXED,
 } from "../test/customers";
 
 /**
@@ -330,6 +331,44 @@ describe("the purchase history", () => {
       "/receipt/000123",
     );
     expect(within(panel).getByTestId("purchases-count")).toHaveTextContent("1 purchase");
+  });
+
+  it("prints the operator, the line count and every tender method on a row", async () => {
+    serveCustomer(OWNER_DETAIL);
+    server.use(
+      http.get(apiUrl("/sales-manager/customers/1/purchases"), ({ request }) => {
+        purchaseRequests.push(new URL(request.url));
+        return HttpResponse.json(PURCHASE_PAGE_MIXED);
+      }),
+    );
+    renderApp({
+      route: "/customers/1?tab=purchases",
+      session: { status: "authenticated", user: manager() },
+    });
+
+    const panel = await screen.findByTestId("purchases-panel");
+    const split = await within(panel).findByTestId("purchase-000123");
+    for (const heading of ["Operator", "Lines", "Tenders"]) {
+      expect(within(panel).getByRole("columnheader", { name: heading })).toBeInTheDocument();
+    }
+
+    expect(within(split).getByTestId("purchase-operator-000123")).toHaveTextContent(
+      "Carl Cashier",
+    );
+    expect(within(split).getByTestId("purchase-lines-000123")).toHaveTextContent("3");
+    expect(within(split).getByTestId("purchase-tenders-000123")).toHaveTextContent("CASH");
+    expect(within(split).getByTestId("purchase-tenders-000123")).toHaveTextContent("ON ACCOUNT");
+
+    const single = within(panel).getByTestId("purchase-000124");
+    expect(within(single).getByTestId("purchase-operator-000124")).toHaveTextContent(
+      "Mary Manager",
+    );
+    expect(within(single).getByTestId("purchase-lines-000124")).toHaveTextContent("1");
+    expect(within(single).getByTestId("purchase-tenders-000124")).toHaveTextContent("CARD");
+    expect(within(single).getByTestId("purchase-tenders-000124")).not.toHaveTextContent(
+      "ON ACCOUNT",
+    );
+    expect(within(panel).getByTestId("purchases-count")).toHaveTextContent("2 purchases");
   });
 });
 

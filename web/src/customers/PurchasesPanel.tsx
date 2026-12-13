@@ -9,6 +9,7 @@
  */
 
 import Button from "@mui/material/Button";
+import Chip from "@mui/material/Chip";
 import Paper from "@mui/material/Paper";
 import Skeleton from "@mui/material/Skeleton";
 import Stack from "@mui/material/Stack";
@@ -72,7 +73,10 @@ export function PurchasesPanel({ customerId }: { customerId: number }) {
                 <TableCell>Date</TableCell>
                 <TableCell>Sale</TableCell>
                 <TableCell>Session</TableCell>
+                <TableCell>Operator</TableCell>
+                <TableCell align="right">Lines</TableCell>
                 <TableCell>Status</TableCell>
+                <TableCell>Tenders</TableCell>
                 <TableCell align="right">Total</TableCell>
                 <TableCell align="right">Returned</TableCell>
               </TableRow>
@@ -94,7 +98,16 @@ export function PurchasesPanel({ customerId }: { customerId: number }) {
                       </Button>
                     </TableCell>
                     <TableCell>{row.session.ref}</TableCell>
+                    <TableCell data-testid={`purchase-operator-${row.number}`}>
+                      {row.cashier}
+                    </TableCell>
+                    <TableCell align="right" data-testid={`purchase-lines-${row.number}`}>
+                      {row.line_count}
+                    </TableCell>
                     <TableCell>{badge.label}</TableCell>
+                    <TableCell data-testid={`purchase-tenders-${row.number}`}>
+                      <TenderLabels payments={row.payments} />
+                    </TableCell>
                     <TableCell align="right">
                       <Money amount={row.total} />
                     </TableCell>
@@ -136,5 +149,19 @@ export function PurchasesPanel({ customerId }: { customerId: number }) {
         </>
       )}
     </Paper>
+  );
+}
+
+/** The server's tender labels, in the order taken — a split sale prints every method (§6.5). */
+function TenderLabels({ payments }: { payments: string[] }) {
+  if (payments.length === 0) {
+    return <Typography variant="body2">—</Typography>;
+  }
+  return (
+    <Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", rowGap: 0.5 }}>
+      {payments.map((payment) => (
+        <Chip key={payment} size="small" label={payment} variant="outlined" />
+      ))}
+    </Stack>
   );
 }

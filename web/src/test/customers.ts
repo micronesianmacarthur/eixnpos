@@ -213,12 +213,31 @@ export const PURCHASE: PurchaseRow = {
   number: "000123",
   occurred_at: "2026-12-10T16:40:00+11:00",
   session: { ref: "S-000012", state: "POSTED" },
+  cashier: "Carl Cashier",
+  line_count: 3,
   total: "125.50",
+  payments: ["CASH", "ON ACCOUNT"],
+  state: "COMPLETED",
+  returned_value: "0.00",
+};
+
+/** A second sale, paid one way — the row whose tenders column prints a single label. */
+export const PURCHASE_SINGLE_TENDER: PurchaseRow = {
+  number: "000124",
+  occurred_at: "2026-12-11T09:15:00+11:00",
+  session: { ref: "S-000013", state: "OPEN" },
+  cashier: "Mary Manager",
+  line_count: 1,
+  total: "18.00",
+  payments: ["CARD"],
   state: "COMPLETED",
   returned_value: "0.00",
 };
 
 export const PURCHASE_PAGE = page([PURCHASE]);
+
+/** Both rows on one page: the split tender and the single tender side by side. */
+export const PURCHASE_PAGE_MIXED = page([PURCHASE, PURCHASE_SINGLE_TENDER]);
 
 /** App Settings' Defaults tab: what the New customer form prefills a limit from (§2.2). */
 export const DEFAULTS: Defaults = {

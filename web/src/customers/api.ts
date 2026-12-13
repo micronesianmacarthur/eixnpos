@@ -290,7 +290,13 @@ export type PurchaseRow = {
   number: string;
   occurred_at: string;
   session: { ref: string; state: string };
+  /** The operator's display name, printed as-is (PRD §6.5). */
+  cashier: string;
+  /** How many lines the sale carried — the server's count, never derived here (PRD §6.5). */
+  line_count: number;
   total: string;
+  /** The tender methods as the server labels them, in the order taken: `["CASH", "ON ACCOUNT"]`. */
+  payments: string[];
   state: string;
   returned_value: string;
 };
