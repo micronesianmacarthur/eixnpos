@@ -49,7 +49,19 @@ export type Resource =
   | "valuation"
   | "suppliers"
   | "supplier"
+  | "supplierAudit"
   | "customers"
+  // The customer detail's own reads: the record, the two ledgers, the receipts, the owner panel,
+  // the audit trail and the purchase history the sales manager serves (customers spec §4).
+  | "customer"
+  | "customerActivity"
+  | "customerPayments"
+  | "customerOwner"
+  | "customerAudit"
+  | "customerPurchases"
+  // The App Settings Defaults tab's credit limit, read by the New customer form to prefill a
+  // profile's limit (customers PRD §2.2). Manager/admin only, like the form itself.
+  | "settingsDefaults"
   | "receipt"
   | "handoff"
   | "returnPreview"
@@ -126,6 +138,21 @@ export const RESOURCE_POLICY = {
   valuation: { staleTime: 0, refetchOnWindowFocus: false },
   suppliers: { staleTime: 0, refetchOnWindowFocus: false },
   supplier: { staleTime: 0, refetchOnWindowFocus: false },
+  // The audit trail is append-only but grows under the screen, and a rename changes what the
+  // detail's identity card shows; neither may serve a remembered answer.
+  supplierAudit: { staleTime: 0, refetchOnWindowFocus: false },
+  // The customer record and its ledgers are live money: a payment or an On Account charge on
+  // another till moves the balance, the activity and the owner panel under this screen.
+  customer: { staleTime: 0, refetchOnWindowFocus: false },
+  customerActivity: { staleTime: 0, refetchOnWindowFocus: false },
+  customerPayments: { staleTime: 0, refetchOnWindowFocus: false },
+  customerOwner: { staleTime: 0, refetchOnWindowFocus: false },
+  customerAudit: { staleTime: 0, refetchOnWindowFocus: false },
+  // A customer's completed sales are a posted-sales read; the till can add one mid-shift.
+  customerPurchases: { staleTime: 0, refetchOnWindowFocus: false },
+  // The global default is a settings read the create form prefills from; a manager editing the
+  // Defaults tab changes it, so it is re-read with the form rather than held for the page load.
+  settingsDefaults: { staleTime: 0, refetchOnWindowFocus: false },
   // The stock flows read live stock and live prices: the receive header's supplier list (archive
   // invalidates it), the margin's suggestion for a cost, the mapping a repack would run, and the
   // preview itself — which is the server's arithmetic over layers another till can consume.
