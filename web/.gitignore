@@ -1,0 +1,4 @@
+
+# playwright artifacts
+/test-results/
+/playwright-report/
