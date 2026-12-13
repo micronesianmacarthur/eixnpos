@@ -31,6 +31,7 @@ import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
 import { SignIn } from "./screens/SignIn";
 import { SaleScreen } from "./sale/SaleScreen";
 import { SalesManagerScreen } from "./salesManager/SalesManagerScreen";
+import { SupplierListScreen } from "./suppliers/SupplierListScreen";
 
 /**
  * The shell's navigation contract: the route table of frontend.md §2 and the flat menu of
@@ -168,7 +169,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Suppliers",
     owner: "docs/prd/suppliers.md",
     guard: "auth",
-    element: stub("Suppliers", "docs/prd/suppliers.md"),
+    element: <SupplierListScreen />,
     menu: { label: "Suppliers", icon: IconTruck },
   },
   {
