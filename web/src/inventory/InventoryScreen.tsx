@@ -218,6 +218,17 @@ export function InventoryScreen() {
           </Button>
           {staff ? (
             <>
+              {/* The three stock flows live on their own routes (frontend.md §2); Inventory is
+                  the area that owns them, so this is the internal navigation base.md allows. */}
+              <Button component={Link} to="/inventory/receive" data-testid="open-receive">
+                Receive stock
+              </Button>
+              <Button component={Link} to="/repack" data-testid="open-repack">
+                Repack
+              </Button>
+              <Button component={Link} to="/opening-stock" data-testid="open-opening-stock">
+                Opening stock
+              </Button>
               <Button onClick={() => setCategoriesOpen(true)} data-testid="open-categories">
                 Categories
               </Button>
