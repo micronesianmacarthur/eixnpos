@@ -53,4 +53,10 @@ urlpatterns = [
         views.FirstRunSkipView.as_view(),
         name="settings-first-run-skip",
     ),
+    # The denomination set is `close`'s data, read here because this area edits it (spec §5).
+    path(
+        "denominations",
+        views.DenominationListView.as_view(),
+        name="settings-denominations",
+    ),
 ]

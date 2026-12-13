@@ -283,6 +283,7 @@ def product_page(
     *,
     search: Any = None,
     category: Any = None,
+    tax_category: Any = None,
     supplier: Any = None,
     kind: Any = None,
     status: Any = None,
@@ -293,9 +294,12 @@ def product_page(
     """One page of the product list with PRD §1.7's search and filters.
 
     Search is over name and SKU, the filters are the PRD's five (category, supplier, kind,
-    active/archived, low-stock), and the default view is active rows by name. The low-stock filter
-    reuses `low_stock_queryset`, so the list's filter and the authoritative low-stock route can
-    never disagree about which rows are short. `results` holds `ProductDTO`s, never models.
+    active/archived, low-stock), and the default view is active rows by name. `tax_category`
+    is the one filter the PRD does not put on the screen: it serves the App Settings tax tab's
+    archive warning, which counts a category's active products from this list (app-settings
+    PRD §3, spec §7). The low-stock filter reuses `low_stock_queryset`, so the list's filter and
+    the authoritative low-stock route can never disagree about which rows are short. `results`
+    holds `ProductDTO`s, never models.
     """
     rows = Product.objects.select_related("category")
 
@@ -304,6 +308,10 @@ def product_page(
         rows = rows.filter(Q(name__icontains=term) | Q(sku__icontains=term))
     if not _blank(category):
         rows = rows.filter(category_id=_int_id(category, "category", "Choose a category."))
+    if not _blank(tax_category):
+        rows = rows.filter(
+            tax_category_id=_int_id(tax_category, "tax_category", "Choose a tax category.")
+        )
     if not _blank(supplier):
         rows = rows.filter(supplier_id=_int_id(supplier, "supplier", "Choose a supplier."))
     if not _blank(kind):

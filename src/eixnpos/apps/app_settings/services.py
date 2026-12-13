@@ -7,8 +7,8 @@ shop in" cannot have two answers (docs/spec/README.md §2, §4).
 
 The module imports its own models, the shared kernel and ``settings.AUTH_USER_MODEL`` only — no
 other app's models or tables (spec §2, coupling row "Coupling" in §7). Tax categories and rates
-are owned here; Inventory reads them through `tax_rate_for` and `active_product_count`, and Sales
-snapshots the rate `tax_rate_for` returns.
+are owned here; Inventory reads them through `tax_rate_for`, and Sales snapshots the rate
+`tax_rate_for` returns.
 
 Writes are transactional and audited: each changed field is one `AppSettingsAuditEntry` row, in
 the same transaction as the change, and every write bumps `StoreSettings.version` so the
@@ -52,6 +52,7 @@ SINGLETON_PK = 1
 #: Idempotency scopes are `<app>.<operation>` (spec/README §6). `update` is named by spec §2.
 UPDATE_SCOPE = "app_settings.update"
 LOGO_SCOPE = "app_settings.set_logo"
+LOGO_REMOVE_SCOPE = "app_settings.remove_logo"
 TAX_CATEGORY_CREATE_SCOPE = "app_settings.tax_category_create"
 TAX_RATE_ADD_SCOPE = "app_settings.tax_rate_add"
 TAX_CATEGORY_ARCHIVE_SCOPE = "app_settings.tax_category_archive"
@@ -251,6 +252,25 @@ def set_logo(file: Any, actor: Any, *, idempotency_key: str | None = None) -> St
     return store
 
 
+def remove_logo(actor: Any, *, idempotency_key: str | None = None) -> StoreSettings:
+    """Remove the uploaded logo, leaving the business name to stand alone (PRD §1).
+
+    The PRD renders the business name alone when no logo exists and never a broken placeholder,
+    so removal is a real state of the tab, not an empty upload. The file is deleted only after
+    the row that stops pointing at it commits, exactly as a replacement does (spec §2).
+    """
+    if idempotency_key is None:
+        return _remove_logo(actor)
+
+    proof = idempotency.fingerprint(actor=actor, payload={})
+    with idempotency.guard(LOGO_REMOVE_SCOPE, idempotency_key, fingerprint=proof) as claim:
+        if claim.replayed:
+            return get()
+        store = _remove_logo(actor)
+        claim.complete(store)
+    return store
+
+
 def create_tax_category(
     actor: Any,
     name: str,
@@ -319,8 +339,9 @@ def archive_tax_category(
     """Archive a category with a reason; history keeps resolving it (spec §2, §7 "Tax archive").
 
     Archiving is not deleting: `tax_rate_for` ignores `is_archived`, so a posted sale's old rate
-    still resolves. The warning's active-product count is `active_product_count`, whose database
-    query belongs to Inventory.
+    still resolves. The warning's active-product count is Inventory's fact and the screen renders
+    it from the product list it already reads (`GET /api/products?tax_category=…&status=active`);
+    this app stores no product aggregate of its own.
     """
     if idempotency_key is None:
         return _archive_tax_category(category, actor, reason)
@@ -334,16 +355,6 @@ def archive_tax_category(
         archived = _archive_tax_category(category, actor, reason)
         claim.complete(archived)
     return archived
-
-
-def active_product_count(category: TaxCategory) -> int:
-    """Active products in this category, for the archive warning (PRD §3, spec §7).
-
-    Inventory owns products and does not exist yet, so the honest answer is zero with a comment
-    rather than a query against a table this app does not own. When Inventory lands, its service
-    supplies the count; the warning's number is Inventory's test, not a fake aggregate here.
-    """
-    return 0
 
 
 # ------------------------------------------------------------------------------------ the freeze
@@ -766,6 +777,27 @@ def _delete_media(name: str) -> None:
     path.unlink(missing_ok=True)
 
 
+def _remove_logo(actor: Any) -> StoreSettings:
+    """Clear the logo column and retire the file, audited as one BUSINESS change."""
+    with transaction.atomic():
+        store = _locked_store()
+        old_name = store.logo.name if store.logo else None
+        if not old_name:
+            return store
+        store.logo = ""
+        store.version += 1
+        store.save(update_fields=["logo", "version"])
+        AppSettingsAuditEntry.record(
+            actor,
+            "updated",
+            store,
+            {"logo": (old_name, None)},
+            tab=AppSettingsAuditEntry.Tab.BUSINESS,
+        )
+        transaction.on_commit(lambda: _delete_media(old_name))
+        return store
+
+
 # ------------------------------------------------------------------------------- tax writes
 
 
@@ -992,7 +1024,6 @@ post_delete.connect(
 
 __all__ = [
     "DEFAULT_SHORTCUTS",
-    "active_product_count",
     "add_tax_rate",
     "archive_tax_category",
     "create_tax_category",
@@ -1002,6 +1033,7 @@ __all__ = [
     "freeze_reference",
     "get",
     "on_session_posted",
+    "remove_logo",
     "reset_shortcuts",
     "set_logo",
     "shop_day_bounds",

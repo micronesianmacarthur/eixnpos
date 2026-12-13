@@ -116,6 +116,8 @@ class Route:
     writers: tuple[str, ...]
     ok: int
     fmt: str = "json"
+    #: The roles that may read the route; Denominations is admin-only for reads too (PRD §4).
+    readers: tuple[str, ...] = SETTINGS
 
 
 ROUTES = [
@@ -194,6 +196,7 @@ ROUTES = [
     Route("get", "/api/settings/audit", None, SETTINGS, 200),
     Route("get", "/api/settings/first-run", None, SETTINGS, 200),
     Route("post", "/api/settings/first-run/skip", lambda: {}, SETTINGS, 200),
+    Route("get", "/api/settings/denominations", None, ADMIN, 200, readers=ADMIN),
 ]
 
 ROUTE_IDS = [
@@ -229,6 +232,8 @@ def test_the_tab_role_matrix(route: Route, role: str):
     if role == Role.CASHIER.value:
         expected = 403
     elif route.method in {"post", "patch"} and role not in route.writers:
+        expected = 403
+    elif route.method == "get" and role not in route.readers:
         expected = 403
     else:
         expected = route.ok
@@ -351,6 +356,64 @@ def test_an_unknown_logo_filename_is_a_404_not_a_path_traversal():
     assert response.status_code == 404
 
 
+def test_the_logo_can_be_removed_leaving_the_business_name_alone(
+    django_capture_on_commit_callbacks,
+):
+    """PRD §1: the logo is optional, and "absent" renders the business name alone.
+
+    Removal clears `logo_url`, keeps every other Business field, deletes the file and writes one
+    audit row for the field that changed; removing when there is no logo is a no-op.
+    """
+    api = signed_in(make_user(Role.MANAGER.value))
+    call(api, "post", "/api/settings/business/logo", {"logo": upload(PNG)}, fmt="multipart")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        removed = call(api, "delete", "/api/settings/business/logo")
+
+    assert removed.status_code == 200, removed.content
+    assert removed.json()["logo_url"] is None
+    assert removed.json()["business_name"] == "MY STORE"
+    assert APIClient().get("/media/logos/logo.png").status_code == 404
+    row = (
+        AppSettingsAuditEntry.objects.filter(tab=BUSINESS, field="logo", new_value__isnull=True)
+        .order_by("-pk")
+        .get()
+    )
+    assert row.old_value
+
+    version = removed.json()["version"]
+    again = call(api, "delete", "/api/settings/business/logo")
+    assert again.status_code == 200
+    assert again.json()["version"] == version, "removing nothing changes nothing"
+
+
+def test_the_denomination_set_is_the_close_seed_in_sheet_order():
+    """PRD §7 and spec §5: the editor reads the set the count sheet draws, admin only.
+
+    The matrix test proves the manager's 403; this proves the payload — thirteen rows, coins
+    before bills, money as a string, and the retired rows still listed once one is deactivated.
+    """
+    admin = signed_in(make_user(Role.ADMIN.value))
+
+    body = call(admin, "get", "/api/settings/denominations").json()
+
+    assert len(body) == 13
+    assert [row["label"] for row in body[:6]] == ["1¢", "5¢", "10¢", "25¢", "50¢", "$1 coin"]
+    assert body[6]["kind"] == "BILL"
+    assert all(isinstance(row["value"], str) and "." in row["value"] for row in body)
+    assert all(row["is_active"] for row in body)
+
+    from eixnpos.apps.close.models import Denomination
+
+    retired = Denomination.objects.get(label="$2")
+    retired.is_active = False
+    retired.save(update_fields=["is_active"])
+
+    body = call(admin, "get", "/api/settings/denominations").json()
+    assert body[-1]["label"] == "$2", "a retired row stays listed so history resolves"
+    assert body[-1]["is_active"] is False
+
+
 # ---------------------------------------------------------------------------------- localisation
 
 
@@ -435,7 +498,7 @@ def test_tax_categories_report_the_rate_in_force_as_a_two_dp_string():
     standard = next(row for row in body["results"] if row["name"] == "STANDARD")
     assert standard["current_rate"] == "0.00"
     assert standard["is_archived"] is False
-    assert standard["active_product_count"] == 0
+    assert "active_product_count" not in standard, "the count is the screen's inventory read"
     assert standard["rates"][0]["rate"] == "0.00"
 
 
@@ -493,7 +556,7 @@ def test_archiving_answers_the_warning_count_and_keeps_the_band_readable():
     assert response.status_code == 200, response.content
     body = response.json()
     assert body["is_archived"] is True
-    assert body["active_product_count"] == 0
+    assert "active_product_count" not in body
     assert body["current_rate"] == "0.00", "an archived band still resolves old rates"
 
 

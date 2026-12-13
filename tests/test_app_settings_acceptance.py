@@ -10,8 +10,9 @@ Deferrals — recorded here so §7's table is honest, not silently dropped:
 
 - Seed row, "13 denominations (6 coins, 7 notes)": the close screens are generated from the
   data (PRD criterion 15), so the denomination seed belongs to `close`.
-- Tax archive row, "warning counts only active products": the active-product query is
-  Inventory's (criterion 6), so it is proved by `inventory`.
+- Tax archive row, "warning counts only active products": the screen renders the count from its
+  inventory read (`GET /api/products?tax_category=…&status=active`), so the frontend suite and
+  inventory's `tax_category` filter test prove it.
 - Tax archive row, "archived category still resolves on old sales": the old-sale half is a
   `sales` rendering question; this app only guarantees the rate row keeps resolving.
 """
