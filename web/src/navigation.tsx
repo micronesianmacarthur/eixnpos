@@ -32,6 +32,7 @@ import { SignIn } from "./screens/SignIn";
 import { SaleScreen } from "./sale/SaleScreen";
 import { SalesManagerScreen } from "./salesManager/SalesManagerScreen";
 import { CustomerListScreen } from "./customers/CustomerListScreen";
+import { CustomerScreen } from "./customers/CustomerScreen";
 import { SupplierListScreen } from "./suppliers/SupplierListScreen";
 
 /**
@@ -186,7 +187,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Customer",
     owner: "docs/prd/customers.md",
     guard: "auth",
-    element: stub("Customer", "docs/prd/customers.md"),
+    element: <CustomerScreen />,
   },
   {
     path: "/users",
