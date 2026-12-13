@@ -18,11 +18,16 @@ export default defineConfig(({ command }) => ({
   },
   server: {
     port: 5173,
+    // `changeOrigin: false` keeps the browser's Host header, so Django sees the SPA's origin
+    // (`localhost:5173`) rather than its own. Vite's string shorthand sets `changeOrigin: true`,
+    // which rewrote Host to 127.0.0.1:8000 while the browser sent `Origin: http://localhost:5173`,
+    // so CSRF refused every unsafe request (ADR 0014 §4, spec §4). The object form is required
+    // to pass the option at all.
     proxy: {
-      "/api": "http://127.0.0.1:8000",
-      "/admin": "http://127.0.0.1:8000",
-      "/media": "http://127.0.0.1:8000",
-      "/healthz": "http://127.0.0.1:8000",
+      "/api": { target: "http://127.0.0.1:8000", changeOrigin: false },
+      "/admin": { target: "http://127.0.0.1:8000", changeOrigin: false },
+      "/media": { target: "http://127.0.0.1:8000", changeOrigin: false },
+      "/healthz": { target: "http://127.0.0.1:8000", changeOrigin: false },
     },
   },
   test: {
