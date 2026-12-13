@@ -23,10 +23,17 @@ export function StockedProductSearch({
   label,
   excludeId,
   onPick,
+  showOnHand = true,
 }: {
   label: string;
   excludeId?: number;
   onPick: (product: Product) => void;
+  /**
+   * Whether a hit shows `on hand`. The count sheet passes `false`: while a sheet is `OPEN` no
+   * expected figure may appear on it (ADR 0024), and on-hand at the moment of the search is the
+   * very figure the count is measured against.
+   */
+  showOnHand?: boolean;
 }) {
   const [term, setTerm] = useState("");
   const debounced = useDebouncedValue(term.trim(), 300);
@@ -74,7 +81,7 @@ export function StockedProductSearch({
               <span>
                 {hit.name} · {hit.sku}
               </span>
-              <span>{formatQuantity(hit.on_hand_qty)} on hand</span>
+              {showOnHand ? <span>{formatQuantity(hit.on_hand_qty)} on hand</span> : null}
             </Button>
           ))}
         </Stack>

@@ -15,11 +15,14 @@ import type { ReactNode } from "react";
 import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
 import { DashboardScreen } from "./dashboard/DashboardScreen";
+import { AdjustmentListScreen } from "./inventory/AdjustmentListScreen";
+import { AdjustmentScreen } from "./inventory/AdjustmentScreen";
 import { InventoryScreen } from "./inventory/InventoryScreen";
 import { OpeningStockScreen } from "./inventory/OpeningStockScreen";
 import { ProductScreen } from "./inventory/ProductScreen";
 import { ReceiveScreen } from "./inventory/ReceiveScreen";
 import { RepackScreen } from "./inventory/RepackScreen";
+import { VarianceReportScreen } from "./inventory/VarianceReportScreen";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -144,21 +147,21 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Stock counts",
     owner: "docs/prd/inventory-adjustments.md",
     guard: "auth",
-    element: stub("Stock counts", "docs/prd/inventory-adjustments.md"),
+    element: <AdjustmentListScreen />,
   },
   {
     path: "/inventory/adjustments/report",
     screen: "Variance report",
     owner: "docs/prd/inventory-adjustments.md",
     guard: "auth",
-    element: stub("Variance report", "docs/prd/inventory-adjustments.md"),
+    element: <VarianceReportScreen />,
   },
   {
     path: "/inventory/adjustments/:id",
     screen: "Stock count",
     owner: "docs/prd/inventory-adjustments.md",
     guard: "auth",
-    element: stub("Stock count", "docs/prd/inventory-adjustments.md"),
+    element: <AdjustmentScreen />,
   },
   {
     path: "/suppliers",

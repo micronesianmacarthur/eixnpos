@@ -216,6 +216,11 @@ export function InventoryScreen() {
           <Button onClick={() => void products.refetch()} disabled={products.isFetching}>
             Refresh
           </Button>
+          {/* The count sheet is the one stock flow a cashier may use, so its way in is not behind
+              the staff gate (inventory-adjustments PRD "Users and permissions"). */}
+          <Button component={Link} to="/inventory/adjustments" data-testid="open-adjustments">
+            Stock counts
+          </Button>
           {staff ? (
             <>
               {/* The three stock flows live on their own routes (frontend.md §2); Inventory is
