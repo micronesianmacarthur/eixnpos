@@ -18,8 +18,11 @@ from itertools import count
 import pytest
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework.test import APIClient
 
+from eixnpos.apps.app_settings.models import StoreSettings
+from eixnpos.apps.inventory.models import ReceivingRecord
 from eixnpos.apps.suppliers.models import Supplier, SupplierAuditEntry
 from eixnpos.apps.users.models import Role, User
 
@@ -308,6 +311,24 @@ def test_detail_carries_inventory_defaults_until_inventory_lands():
 def test_an_unknown_detail_is_a_404():
     api = signed_in(make_user(Role.CASHIER.value))
     assert api.get("/api/suppliers/999999").status_code == 404
+
+
+def test_the_detail_timestamps_carry_the_shop_offset():
+    """README §4 / frontend §5: the SPA renders these as-is, so the shop offset must be applied.
+
+    The shop is put on a half-hour zone so UTC and the shop's clock cannot coincide; a plain DRF
+    `DateTimeField` answers `…Z`, which is the mismatch this pins.
+    """
+    StoreSettings.objects.filter(pk=1).update(timezone="Asia/Kolkata")
+    actor = make_user(Role.CASHIER.value)
+    supplier = make_supplier("ACME")
+    ReceivingRecord.objects.create(supplier=supplier, operator=actor, at=timezone.now())
+
+    body = signed_in(actor).get(f"/api/suppliers/{supplier.pk}").json()
+
+    for stamp in ("created_at", "updated_at", "last_receiving_at"):
+        assert body[stamp].endswith("+05:30"), f"{stamp} is not the shop's offset: {body[stamp]}"
+    assert body["recent_receivings"][0]["at"] == body["last_receiving_at"]
 
 
 # --------------------------------------------------------------------------------------- edit
