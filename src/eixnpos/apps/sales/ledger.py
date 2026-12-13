@@ -36,7 +36,7 @@ from decimal import Decimal
 from typing import Any
 
 from django.db import connection
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from rest_framework.exceptions import ValidationError
 
 from eixnpos.apps.app_settings.services import shop_day_bounds
@@ -442,12 +442,20 @@ def return_detail(number: Any) -> ReturnDetail:
 
 @dataclass(frozen=True, slots=True)
 class PurchaseRow:
-    """One completed sale on a customer's history: enough to open the sale or its receipt."""
+    """One completed sale on a customer's history: the PRD §6.5 columns.
+
+    `cashier` is the operator's display name, `line_count` how many lines the sale posted and
+    `payments` its distinct tender methods in the order they were taken — the three readings the
+    ledger row already makes, so the history needs no second spelling of them.
+    """
 
     number: str
     occurred_at: datetime
     session: SessionRef
+    cashier: str
+    line_count: int
     total: Decimal
+    payments: tuple[str, ...]
     state: str
     returned_value: Decimal
 
@@ -477,22 +485,28 @@ def purchases_for_customer(
     if count == 0:
         return PurchasePage(count=0, page=page, page_size=page_size, pages=0, results=())
     raw = _page_rows(filters, SORT_OCCURRED, (page - 1) * page_size, page_size)
+    shaped = _shape_rows(raw)
+    counts = _sale_line_counts([int(row["id"]) for row in raw])
+    results = tuple(
+        PurchaseRow(
+            number=row.number,
+            occurred_at=row.occurred_at,
+            session=row.session,
+            cashier=row.cashier,
+            line_count=counts.get(int(raw_row["id"]), 0),
+            total=row.total,
+            payments=row.payments,
+            state=row.state,
+            returned_value=row.returned_value or ZERO,
+        )
+        for raw_row, row in zip(raw, shaped, strict=True)
+    )
     return PurchasePage(
         count=count,
         page=page,
         page_size=page_size,
         pages=_pages(count, page_size),
-        results=tuple(
-            PurchaseRow(
-                number=row.number,
-                occurred_at=row.occurred_at,
-                session=row.session,
-                total=row.total,
-                state=row.state,
-                returned_value=row.returned_value or ZERO,
-            )
-            for row in _shape_rows(raw)
-        ),
+        results=results,
     )
 
 
@@ -919,6 +933,16 @@ def _returned_values(sale_ids: list[int]) -> dict[int, Decimal]:
         .annotate(value=Sum("refund_total"))
     )
     return {row["original_sale_id"]: quantize_money(row["value"]) for row in rows}
+
+
+def _sale_line_counts(sale_ids: list[int]) -> dict[int, int]:
+    """Each sale's line count, batched — the purchase history's `line count` column (PRD §6.5)."""
+    if not sale_ids:
+        return {}
+    rows = (
+        SaleLine.objects.filter(sale_id__in=sale_ids).values("sale_id").annotate(count=Count("pk"))
+    )
+    return {int(row["sale_id"]): int(row["count"]) for row in rows}
 
 
 def _sale_payment_methods(sale_ids: list[int]) -> dict[int, tuple[str, ...]]:

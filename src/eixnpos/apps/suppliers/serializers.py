@@ -5,19 +5,55 @@ of inventory — the active product count and receiving history — go through `
 classes never import inventory and never show a number this app made up (spec §5's circular-import
 note).
 
-Timestamps are UTC ISO-8601 instants (`DateTimeField`); the SPA formats them for display. Every
-nullable text column renders ``null`` rather than the string ``"None"``, which is what a cleared
-phone number or an audit row's absent old value means (spec/README §3, §7).
+Timestamps are ISO-8601 with the **shop offset** applied (`ShopDateTimeField`), so the SPA renders
+them as-is and never converts in the browser (spec/README §4, frontend §5). The two derived
+instants — `last_receiving_at` and a relayed receiving row's `at` — go through the same field even
+though neither is a column on this app's model. Every nullable text column renders ``null`` rather
+than the string ``"None"``, which is what a cleared phone number or an audit row's absent old
+value means (spec/README §3, §7).
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from . import services
 from .models import SupplierAuditEntry
+
+
+class ShopDateTimeField(serializers.DateTimeField):
+    """ISO-8601 with the shop offset applied (spec/README §4, frontend §5).
+
+    DRF's own field renders in the process timezone, which is UTC by convention — right for
+    storage, wrong for a screen that must not convert. A naive value can only come from a
+    hand-written fixture, so it is read as UTC rather than guessed.
+    """
+
+    def to_representation(self, value):
+        if value is None:
+            return None
+        # Function-local so this module never imports another app's modules at load (README §2.1).
+        from eixnpos.apps.app_settings.services import shop_tz
+
+        if timezone.is_naive(value):
+            value = timezone.make_aware(value, UTC)
+        return value.astimezone(shop_tz()).isoformat()
+
+
+class ShopInstantField(serializers.SerializerMethodField):
+    """A computed instant, rendered the way `ShopDateTimeField` renders a stored one (README §4).
+
+    `last_receiving_at` is inventory's answer, not a column on `Supplier`, so it cannot be a
+    `ShopDateTimeField`; without this the method's `datetime` would reach the JSON encoder, which
+    writes UTC. The method keeps returning the service's value and this field owns the offset.
+    """
+
+    def to_representation(self, value):
+        return ShopDateTimeField().to_representation(super().to_representation(value))
 
 
 class SupplierListSerializer(serializers.Serializer):
@@ -37,7 +73,7 @@ class SupplierListSerializer(serializers.Serializer):
     status = serializers.SerializerMethodField()
     version = serializers.IntegerField()
     active_product_count = serializers.SerializerMethodField()
-    last_receiving_at = serializers.SerializerMethodField()
+    last_receiving_at = ShopInstantField()
 
     def get_display_name(self, obj: Any) -> str:
         return services.display_name(obj)
@@ -48,7 +84,7 @@ class SupplierListSerializer(serializers.Serializer):
     def get_active_product_count(self, obj: Any) -> int:
         return services.active_product_count(obj)
 
-    def get_last_receiving_at(self, obj: Any) -> Any:
+    def get_last_receiving_at(self, obj: Any) -> datetime | None:
         return services.last_receiving_at(obj)
 
 
@@ -56,18 +92,23 @@ class SupplierDetailSerializer(SupplierListSerializer):
     """The identity card plus the history card (PRD §4.2, spec §5).
 
     ``recent_receivings`` is the last ten records from inventory, relayed as inventory shaped
-    them; ``[]`` until that app lands. Nothing here stores a receiving record or a product.
+    them except for the one instant each row carries; ``[]`` until that app lands. Nothing here
+    stores a receiving record or a product.
     """
 
     email = serializers.CharField(allow_null=True)
     address = serializers.CharField(allow_null=True)
     notes = serializers.CharField(allow_null=True)
-    created_at = serializers.DateTimeField()
-    updated_at = serializers.DateTimeField()
+    created_at = ShopDateTimeField()
+    updated_at = ShopDateTimeField()
     recent_receivings = serializers.SerializerMethodField()
 
     def get_recent_receivings(self, obj: Any) -> list[dict[str, Any]]:
-        return services.recent_receivings(obj, limit=10)
+        field = ShopDateTimeField()
+        return [
+            {**row, "at": field.to_representation(row["at"])}
+            for row in services.recent_receivings(obj, limit=10)
+        ]
 
 
 class SupplierOptionSerializer(serializers.Serializer):

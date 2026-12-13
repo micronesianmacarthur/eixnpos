@@ -1197,6 +1197,30 @@ def test_the_customers_purchases_are_paginated_newest_first_and_only_theirs():
     assert body["results"][0]["state"] in {"COMPLETED", "VOIDED", "RETURNED", "PARTIALLY RETURNED"}
 
 
+def test_a_purchase_row_carries_the_operator_the_lines_and_the_tenders():
+    """customers PRD §6.5: operator, line count and tender methods, from this surface's row."""
+    actor = make_user("CASHIER")
+    api = signed_in(actor)
+    session = make_session(actor)
+    customer = make_customer()
+    sale = make_sale(
+        session,
+        actor,
+        number=1,
+        customer=customer,
+        lines=(("1.000", "6.00", "6.00"), ("2.000", "2.00", "4.00")),
+    )
+    tender(sale, actor, method="CASH", amount="5.00")
+    tender(sale, actor, method="CARD", amount="5.00")
+
+    (row,) = call(api, f"/api/sales-manager/customers/{customer.pk}/purchases").json()["results"]
+
+    assert row["cashier"] == actor.display_name
+    assert row["line_count"] == 2
+    assert row["payments"] == ["CASH", "CARD"]
+    assert row["total"] == "10.00"
+
+
 def test_a_customers_purchases_404_for_an_unknown_customer():
     actor = make_user("CASHIER")
     api = signed_in(actor)

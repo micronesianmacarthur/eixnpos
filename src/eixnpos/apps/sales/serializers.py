@@ -459,12 +459,15 @@ class ReturnDetailSerializer(serializers.Serializer):
 
 
 class PurchaseRowSerializer(serializers.Serializer):
-    """One sale on a customer's history — enough to open the sale or its receipt."""
+    """One sale on a customer's history: the PRD §6.5 columns, from the ledger's own row."""
 
     number = serializers.CharField()
     occurred_at = ShopDateTimeField()
     session = LedgerSessionSerializer()
+    cashier = serializers.CharField()
+    line_count = serializers.IntegerField()
     total = MoneyField()
+    payments = serializers.ListField(child=serializers.CharField())
     state = serializers.CharField()
     returned_value = MoneyField()
 
