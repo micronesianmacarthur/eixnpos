@@ -452,6 +452,28 @@ def test_the_product_list_paginates_by_name_and_filters_like_the_prd():
     assert api.get("/api/products?low_stock=maybe").status_code == 400
 
 
+def test_the_product_list_filters_by_tax_category_for_the_settings_warning():
+    """The App Settings archive warning's read (app-settings PRD §3, spec §7).
+
+    The count is this list's `count`, read with the category and `status=active`; an archived
+    product of the same band is not in it. A category id that is not an integer is the list's
+    field error, so the screen never counts a mistyped filter.
+    """
+    api = signed_in(make_user(Role.MANAGER.value))
+    standard = TaxCategory.objects.get(name="STANDARD")
+    exempt = TaxCategory.objects.get(name="EXEMPT")
+    for number in range(2):
+        make_product(f"STANDARD ITEM {number}", tax_category=standard)
+    make_product("EXEMPT ITEM", tax_category=exempt)
+    make_product("ARCHIVED STANDARD", tax_category=standard, is_active=False)
+
+    body = api.get(f"/api/products?tax_category={standard.pk}&status=active").json()
+
+    assert body["count"] == 2
+    assert {row["tax_category"] for row in body["results"]} == {standard.pk}
+    assert api.get("/api/products?tax_category=not-a-number").status_code == 400
+
+
 def test_the_low_stock_list_is_the_authoritative_predicate():
     api = signed_in(make_user(Role.CASHIER.value))
     short = make_product("SHORT ITEM", on_hand_qty="1", min_stock_level="2")

@@ -38,6 +38,11 @@ export class ApiError extends Error {
 export type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
+  /**
+   * A multipart body (the Business tab's logo upload). When present the browser supplies the
+   * boundary and this module must not set `Content-Type`; `body` is ignored.
+   */
+  form?: FormData;
   /** Generated once per user intent and reused verbatim across retries (frontend.md §4). */
   idempotencyKey?: string;
   signal?: AbortSignal;
@@ -72,7 +77,7 @@ function readCookie(name: string): string | null {
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (options.body !== undefined) {
+  if (options.form === undefined && options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
   if (isUnsafe(method)) {
@@ -92,7 +97,9 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       headers,
       credentials: "same-origin",
       signal: options.signal ?? null,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body:
+        options.form ??
+        (options.body === undefined ? undefined : JSON.stringify(options.body)),
     });
   } catch (cause) {
     // A cancelled request is not a failure: let it through untouched so a screen can tell "the

@@ -206,16 +206,17 @@ class TaxRateSerializer(serializers.ModelSerializer):
 
 
 class TaxCategorySerializer(serializers.ModelSerializer):
-    """One Tax tab row: the band, its rate in force and the archive warning's count (PRD §3).
+    """One Tax tab row: the band, its rate in force and its rate history (PRD §3).
 
     `current_rate` is ``null`` for a category created without a first rate version — the tab
-    shows "no rate" instead of the endpoint refusing to render (spec §2).
+    shows "no rate" instead of the endpoint refusing to render (spec §2). The archive warning's
+    active-product count is not here: Inventory owns products, and the screen renders the number
+    from the product list it reads for that category (PRD §3, spec §7).
     """
 
     is_archived = serializers.BooleanField(read_only=True)
     current_rate = serializers.SerializerMethodField()
     effective_from = serializers.SerializerMethodField()
-    active_product_count = serializers.SerializerMethodField()
     rates = serializers.SerializerMethodField()
 
     class Meta:
@@ -226,7 +227,6 @@ class TaxCategorySerializer(serializers.ModelSerializer):
             "is_archived",
             "current_rate",
             "effective_from",
-            "active_product_count",
             "rates",
         )
 
@@ -238,12 +238,26 @@ class TaxCategorySerializer(serializers.ModelSerializer):
         row = services.current_tax_rate(obj)
         return None if row is None else row.effective_from.isoformat()
 
-    def get_active_product_count(self, obj) -> int:
-        return services.active_product_count(obj)
-
     def get_rates(self, obj) -> list[dict[str, Any]]:
         rows = obj.rates.order_by("-effective_from", "-pk")
         return TaxRateSerializer(rows, many=True).data
+
+
+class DenominationSerializer(serializers.Serializer):
+    """One denomination of the set the close screens count (PRD §7, spec §5).
+
+    Read-only and relayed from `close.services.denomination_set`: the tab renders the coins and
+    notes in sheet order, active first, with the retired ones still listed so history keeps
+    resolving. Money is a 2dp string like every other amount (spec/README §3).
+    """
+
+    id = serializers.IntegerField()
+    value = MoneyField()
+    label = serializers.CharField()
+    kind = serializers.CharField()
+    display_order = serializers.IntegerField()
+    is_active = serializers.BooleanField()
+    version = serializers.IntegerField()
 
 
 class AuditEntrySerializer(serializers.ModelSerializer):

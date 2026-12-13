@@ -101,11 +101,12 @@ class BusinessView(APIView):
 
 
 class LogoView(APIView):
-    """POST `/api/settings/business/logo` — multipart `logo`; the service sniffs the bytes.
+    """POST `/api/settings/business/logo` (multipart `logo`) and DELETE to remove it.
 
     The file is read by `app_settings.services.set_logo`, which refuses an SVG renamed `.png`
-    (spec §8 A4), a file over 5 MB, and writes atomically (PRD §1). This view only hands it
-    the upload and shapes the tab back.
+    (spec §8 A4), a file over 5 MB, and writes atomically (PRD §1); removal clears the column and
+    retires the file (`services.remove_logo`). Both answer the Business tab, so the screen never
+    needs a second read to redraw the logo block.
     """
 
     def post(self, request):
@@ -115,6 +116,11 @@ class LogoView(APIView):
             request.user,
             idempotency_key=_idempotency_key(request),
         )
+        return Response(serializers.BusinessSerializer(store).data)
+
+    def delete(self, request):
+        require_role(request.user, *SETTINGS_ROLES)
+        store = services.remove_logo(request.user, idempotency_key=_idempotency_key(request))
         return Response(serializers.BusinessSerializer(store).data)
 
 
@@ -224,8 +230,9 @@ class TaxRateView(APIView):
 class TaxArchiveView(APIView):
     """POST `/api/settings/tax/categories/{id}/archive` — `{reason}` (PRD §3).
 
-    The response carries `active_product_count`, the warning's number: Inventory owns products
-    and this app does not query its tables (spec §2).
+    The response is the archived row. The warning's active-product count is not part of it:
+    Inventory owns products and this app does not query its tables, so the screen renders the
+    number from the product list it reads for the category (spec §2, §7).
     """
 
     def post(self, request, pk):
@@ -307,6 +314,23 @@ class SecurityView(APIView):
         require_role(request.user, *SETTINGS_ROLES)
         store = _update_tab(request, SECURITY)
         return Response(serializers.SecuritySerializer(store).data)
+
+
+class DenominationListView(APIView):
+    """GET `/api/settings/denominations` — the set the close screens count (PRD §7).
+
+    Denominations are `close`'s table and this area edits them (PRD §4 "each tab is
+    independently permitted": Denominations is admin-only). The read is relayed through
+    `close.services.denomination_set`, imported inside the method so this app still imports no
+    other app's models (spec §2, coupling row). Writes (add/retire with a reason and an audit
+    row) are the editor's own contract and are not part of this route yet.
+    """
+
+    def get(self, request):
+        require_role(request.user, "ADMIN")
+        from eixnpos.apps.close.services import denomination_set
+
+        return Response(serializers.DenominationSerializer(denomination_set(), many=True).data)
 
 
 # -------------------------------------------------------------------------------------- audit

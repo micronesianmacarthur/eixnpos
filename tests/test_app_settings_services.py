@@ -598,9 +598,9 @@ def test_archiving_a_category_needs_a_reason_and_keeps_old_rates_resolving():
     assert raised.value.code == errors.TAX_CATEGORY_ARCHIVED
 
 
-def test_the_archive_warning_counts_no_products_until_inventory_owns_them():
-    """Spec §7: the active-product count is Inventory's query, not a fake one here."""
-    assert services.active_product_count(TaxCategory.objects.get(name="STANDARD")) == 0
+def test_the_archive_warning_count_is_the_screen_s_inventory_read():
+    """Spec §7: the count is Inventory's product list, not a fake aggregate in this app."""
+    assert not hasattr(services, "active_product_count")
 
 
 # ------------------------------------------------------------------------------- options data

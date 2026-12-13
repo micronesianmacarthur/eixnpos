@@ -84,7 +84,7 @@
 | Zone list | `Pacific/Pohnpei` present, `Pacific/Ponape` absent, file carries a tzdata version |
 | Freeze | PATCH succeeds before the first post, 409 after, including under two concurrent requests |
 | Tax versioning | adding 12% leaves an existing sale's tax line unchanged |
-| Tax archive | warning counts only active products; archived category still resolves on old sales |
+| Tax archive | the screen renders the count from the inventory read (`GET /api/products?tax_category=…&status=active`); archived category still resolves on old sales |
 | Shortcuts | duplicate combo → 422 naming both actions; browser-reserved combo → 422 |
 | Idle | 0, −5, 121 rejected; value applied to a live session on its next request |
 | Logo | 6 MB rejected, SVG rejected, PNG accepted; replacing deletes the old file |

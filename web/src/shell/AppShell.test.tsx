@@ -104,6 +104,9 @@ describe("the route table", () => {
       "/customers",
       "/customers/:id",
       "/users",
+      // users spec §6 owns the detail screen (`/users` list + `/users/:id` detail); frontend §2
+      // lists the area, and a deep link to one account must not be a 404.
+      "/users/:id",
       "/settings",
       "/close",
       "/receipt/:number",

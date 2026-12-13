@@ -215,6 +215,33 @@ class SummaryView:
     as_of: datetime
 
 
+# ---------------------------------------------------------------------------- the denomination set
+
+
+def denomination_set() -> list[dict[str, Any]]:
+    """Every denomination row the App Settings editor renders (PRD §7, spec §5).
+
+    The read half of the editor that App Settings hosts: this app owns the table, so the relay
+    `app_settings.views` makes cannot disagree with the sheet the count screen draws. Active
+    rows come first, each kind in sheet order, and a retired row stays listed so history keeps
+    resolving. `value` is a `Decimal` at the money boundary; the serializer emits the 2dp string
+    (spec/README §3). No write lives here — the editor's add/retire path has its own contract
+    (app-settings spec §5).
+    """
+    return [
+        {
+            "id": row.pk,
+            "value": quantize_money(row.value),
+            "label": row.label,
+            "kind": row.kind,
+            "display_order": row.display_order,
+            "is_active": row.is_active,
+            "version": row.version,
+        }
+        for row in Denomination.objects.order_by("-is_active", "display_order", "pk")
+    ]
+
+
 # -------------------------------------------------------------------------------------- attempt
 
 
@@ -1023,6 +1050,7 @@ __all__ = [
     "SummaryView",
     "backups",
     "commit",
+    "denomination_set",
     "discard",
     "expected_cash",
     "ledger",
