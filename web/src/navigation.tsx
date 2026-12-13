@@ -27,13 +27,15 @@ import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
 import { ReceiptScreen } from "./screens/Receipt";
-import { ScreenPlaceholder } from "./screens/ScreenPlaceholder";
 import { SignIn } from "./screens/SignIn";
 import { SaleScreen } from "./sale/SaleScreen";
 import { SalesManagerScreen } from "./salesManager/SalesManagerScreen";
 import { CustomerListScreen } from "./customers/CustomerListScreen";
 import { CustomerScreen } from "./customers/CustomerScreen";
 import { SupplierListScreen } from "./suppliers/SupplierListScreen";
+import { SettingsScreen } from "./settings/SettingsScreen";
+import { UserListScreen } from "./users/UserListScreen";
+import { UserScreen } from "./users/UserScreen";
 
 /**
  * The shell's navigation contract: the route table of frontend.md §2 and the flat menu of
@@ -58,10 +60,6 @@ export type RouteEntry = {
   element: ReactNode;
   menu?: { label: string; icon: TablerIcon };
 };
-
-const stub = (screen: string, owner: string) => (
-  <ScreenPlaceholder screen={screen} owner={owner} />
-);
 
 export const ROUTE_TABLE: readonly RouteEntry[] = [
   // `public` — outside the app frame: a signed-out visitor's route, which a signed-in caller is
@@ -194,15 +192,23 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     screen: "Users",
     owner: "docs/prd/users.md §5",
     guard: "staff",
-    element: stub("Users", "docs/prd/users.md §5"),
+    element: <UserListScreen />,
     menu: { label: "Users", icon: IconUserShield },
+  },
+  // users spec §6 owns the detail route; frontend §2's table lists the area, not every screen.
+  {
+    path: "/users/:id",
+    screen: "User",
+    owner: "docs/prd/users.md §5.2",
+    guard: "staff",
+    element: <UserScreen />,
   },
   {
     path: "/settings",
     screen: "App Settings",
     owner: "docs/prd/app-settings.md",
     guard: "staff",
-    element: stub("App Settings", "docs/prd/app-settings.md"),
+    element: <SettingsScreen />,
     menu: { label: "App Settings", icon: IconSettings },
   },
   {

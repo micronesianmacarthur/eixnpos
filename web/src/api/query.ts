@@ -62,6 +62,21 @@ export type Resource =
   // The App Settings Defaults tab's credit limit, read by the New customer form to prefill a
   // profile's limit (customers PRD §2.2). Manager/admin only, like the form itself.
   | "settingsDefaults"
+  // The staff screens' reads (users spec §4): the list, one account's detail and its trail.
+  | "users"
+  | "user"
+  | "userAudit"
+  // App Settings, one read per tab (app-settings spec §5). Each tab saves independently, so
+  // each has its own key and its own invalidation.
+  | "settingsBusiness"
+  | "settingsLocalisation"
+  | "settingsLocalisationOptions"
+  | "settingsTax"
+  | "settingsInterface"
+  | "settingsSecurity"
+  | "settingsFirstRun"
+  | "settingsBackups"
+  | "settingsDenominations"
   | "receipt"
   | "handoff"
   | "returnPreview"
@@ -153,6 +168,23 @@ export const RESOURCE_POLICY = {
   // The global default is a settings read the create form prefills from; a manager editing the
   // Defaults tab changes it, so it is re-read with the form rather than held for the page load.
   settingsDefaults: { staleTime: 0, refetchOnWindowFocus: false },
+  // A staff account's role, status and version change under another manager's screen, and the
+  // trail grows with every sign-in; none of these may serve a remembered answer.
+  users: { staleTime: 0, refetchOnWindowFocus: false },
+  user: { staleTime: 0, refetchOnWindowFocus: false },
+  userAudit: { staleTime: 0, refetchOnWindowFocus: false },
+  // Settings are server-authoritative and another manager's tab can change them under this one;
+  // the options fixture is committed data but read with the tab that needs it.
+  settingsBusiness: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsLocalisation: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsLocalisationOptions: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsTax: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsInterface: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsSecurity: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsFirstRun: { staleTime: 0, refetchOnWindowFocus: false },
+  // Backup runs move while a dump is writing them, and the list is the screen's only liveness.
+  settingsBackups: { staleTime: 0, refetchOnWindowFocus: false },
+  settingsDenominations: { staleTime: 0, refetchOnWindowFocus: false },
   // The stock flows read live stock and live prices: the receive header's supplier list (archive
   // invalidates it), the margin's suggestion for a cost, the mapping a repack would run, and the
   // preview itself — which is the server's arithmetic over layers another till can consume.

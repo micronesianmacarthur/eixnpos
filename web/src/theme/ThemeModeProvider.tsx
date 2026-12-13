@@ -34,15 +34,29 @@ function writeStoredMode(mode: ThemeMode): void {
   }
 }
 
-type ThemeModeContextValue = { mode: ThemeMode; toggle: () => void };
+type ThemeModeContextValue = {
+  mode: ThemeMode;
+  toggle: () => void;
+  /**
+   * Set the device's mode explicitly. The Interface tab's shop default uses this when a manager
+   * saves one: the default applies to this device immediately and is remembered here, while a
+   * device that has already chosen keeps its own value (PRD app-settings §5).
+   */
+  setMode: (mode: ThemeMode) => void;
+};
 
 const ThemeModeContext = createContext<ThemeModeContextValue | null>(null);
 
 export function ThemeModeProvider({ children }: PropsWithChildren) {
-  const [mode, setMode] = useState<ThemeMode>(readStoredMode);
+  const [mode, setModeState] = useState<ThemeMode>(readStoredMode);
+
+  const setMode = useCallback((next: ThemeMode) => {
+    setModeState(next);
+    writeStoredMode(next);
+  }, []);
 
   const toggle = useCallback(() => {
-    setMode((current) => {
+    setModeState((current) => {
       const next: ThemeMode = current === "dark" ? "light" : "dark";
       writeStoredMode(next);
       return next;
@@ -50,7 +64,10 @@ export function ThemeModeProvider({ children }: PropsWithChildren) {
   }, []);
 
   const theme = useMemo(() => buildTheme(mode), [mode]);
-  const value = useMemo<ThemeModeContextValue>(() => ({ mode, toggle }), [mode, toggle]);
+  const value = useMemo<ThemeModeContextValue>(
+    () => ({ mode, toggle, setMode }),
+    [mode, toggle, setMode],
+  );
 
   return (
     <ThemeModeContext.Provider value={value}>
