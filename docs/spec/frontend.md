@@ -23,7 +23,7 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 | `/inventory/receive`, `/opening-stock` | stock flows | manager/admin | inventory |
 | `/repack` | repack execution; mapping writes are manager/admin | signed in (execute open to every role, PRD §4.5) | inventory |
 | `/inventory/adjustments`, `/:id`, `/report` | counts, documents, variance | see [`inventory-adjustments.md`](../prd/inventory-adjustments.md) | that PRD |
-| `/suppliers`, `/customers`, `/customers/:id` | records | signed in (writes gated) | suppliers, customers |
+| `/suppliers`, `/suppliers/:id`, `/customers`, `/customers/:id` | records | signed in (writes gated) | suppliers, customers |
 | `/users` | staff | manager/admin | users §5 |
 | `/account` | my account | signed in | users §5.3 |
 | `/settings` | App Settings tabs | manager/admin | [`../prd/app-settings.md`](../prd/app-settings.md) |
