@@ -17,7 +17,7 @@ GET /api/dashboard
   "last_session": {…} | null,
   "top5": {"today":[…],"week":[…],"month":[…]},
   "chart": {"from":"2026-11-07","to":"2026-12-06","points":[{"day":"2026-11-07","revenue":"0.00","sales":0}, …]},
-  "low_stock": {"count": 4},
+  "stock": {"out": 1, "low": 4},
   "backup": {"at":"…","status":"SUCCEEDED"} | null
 }
 ```
@@ -55,9 +55,9 @@ Periods: today = local day; week = Monday 00:00 local to the next Monday; month 
 
 Bucket arithmetic stays with the caller because "what is a day" is a shop-timezone question; the grouping stays with the owner because "what is revenue" is a sales question.
 
-## 5. Low stock and backup
+## 5. Stock alerts and backup
 
-- `low_stock.count` = `inventory.services.low_stock_count()` — the PRD's definition, not a second one.
+- `stock.out` = `inventory.services.out_of_stock_count()`, `stock.low` = `inventory.services.low_stock_count()` — the inventory definitions, not a second copy: out is `on_hand_qty <= 0` for an active stocked product whatever its minimum, low is the minimum rule and excludes what is out.
 - `backup` = newest `BackupRun` reduced to `{at, status}`; a `RUNNING` row older than ten minutes is returned as `status: "STALE"` so the card can say "did not finish" without the client owning that rule.
 
 ## 6. Actions
@@ -76,7 +76,7 @@ Bucket arithmetic stays with the caller because "what is a day" is a shop-timezo
 | Netting | a void and a return reduce revenue, cash and the top-5 quantity |
 | Reconciliation | `cash + card + cheque + on_account == revenue` on a fixture |
 | Periods | week starts Monday, month is calendar, today is the local day |
-| Low stock | count matches `inventory.services.low_stock_list()` length |
+| Stock alerts | `stock.out` and `stock.low` equal `len(inventory.services.out_of_stock())` and `len(inventory.services.low_stock())`; a product at zero with no minimum counts as out, never low |
 | Backup | stale `RUNNING` renders `STALE`; no run renders `null` |
 | Read-only | `GET` mutates nothing; no other verbs exist on `/api/dashboard` |
 | Coupling | `import dashboard.services` pulls no other app's models; every figure comes from a service DTO |

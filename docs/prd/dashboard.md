@@ -71,6 +71,7 @@ Notes:
 | **On Account count / total** | Number of session sales that used any On Account tender, and the total charged to accounts, net of reversals. |
 | **Top 5** | The five products with the highest quantity sold, net of returns and voids, over today, this week (Mon–Sun) or this month. |
 | **Low stock** | `stocked product AND min_stock_level > 0 AND on_hand_qty <= min_stock_level`, exactly as defined in [`inventory.md`](inventory.md) §2.4. |
+| **Out of stock** | A stocked, active product at `on_hand_qty <= 0`, whether or not a minimum is set. Zero is zero: a product with no minimum never goes "low", but it is still out. |
 | **Backup run** | One attempt to dump the database, with start, finish, status and outcome; the newest one feeds the backup card. |
 
 ## Functional requirements
@@ -110,11 +111,13 @@ Notes:
 - An accessible alternative — a collapsed table of the same 30 values — is available behind a disclosure control; a chart with no tabular twin cannot be checked by anyone.
 - Empty state: a flat line at zero with "No sales in the last 30 days."
 
-### 5. Low stock
+### 5. Stock alerts
 
-- Shows the count of low-stock products, using the Inventory definition unchanged (§Definitions).
-- The count links to Inventory's authoritative low-stock list; the dashboard computes the count, it does not own the list.
-- Zero renders "No low-stock products" in a calm state; a non-zero count is the only place on the dashboard that uses the warning colour.
+- One card, two figures, because they are one question ("what can't I sell?"): **Out of stock** above **Low stock** — out is the one that stops a sale, so it leads.
+- Both counts use the Inventory definitions unchanged (§Definitions); the dashboard computes the counts, it does not own the lists.
+- **Out of stock** is rendered in the error colour, **Low stock** in the warning colour; they are the only places on the dashboard that use those colours.
+- Each count links to Inventory's authoritative list filtered to that state, so the operator lands on the rows behind the number, not on the whole catalogue.
+- Both zero renders a single calm line ("Everything is above its minimum") in the success colour; a zero in one of the two leaves the other's figure as the only number.
 
 ### 6. Backup
 
@@ -208,7 +211,7 @@ Notes:
 5. **Top 5**: ranked by quantity net of returns, with revenue shown; tabs for today, this week (Mon–Sun) and this month; fewer than five rows renders what exists; empty state names the period.
 6. **Chart**: 30 local calendar days ending today, revenue net of voids and returns, zero-filled, today marked partial, tooltip with revenue and sale count, currency-formatted axis.
 7. **Chart accessibility**: a table of the same 30 values is available and keyboard reachable.
-8. **Low stock**: count uses the Inventory definition exactly and links to the Inventory low-stock list; zero renders a calm empty state.
+8. **Stock alerts**: the card shows out-of-stock and low-stock counts in the error and warning colours, using the Inventory definitions exactly, each linking to the catalogue filtered to that state; both zero renders the calm success line.
 9. **Backup card**: shows only timestamp and status — `No backup yet`, `Backup running`, `SUCCEEDED`, `FAILED` with Retry, or "did not finish" for a stale `RUNNING` — and never shows size, filename, actor or surface.
 10. **Actions**: Close appears only with an open session and lands at close step 1 without posting anything; Back up now runs one backup at a time and updates the card; Export a copy requires manager/admin approval for a cashier, is hash-verified when written to the export directory, and is unavailable with no approver.
 11. **Permissions**: every role can view all tiles, close and back up; opening a session is not offered here.
