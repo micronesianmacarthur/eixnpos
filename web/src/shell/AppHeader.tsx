@@ -164,6 +164,12 @@ export function AppHeader({
                 </Typography>
               </Box>
 
+              {/* Every role: a cashier changes their own password and PIN here too (users §5.3). */}
+              <Divider />
+              <MenuItem component={RouterLink} to="/account" onClick={closeMenu}>
+                My account
+              </MenuItem>
+
               {showSettings ? (
                 <>
                   <Divider />

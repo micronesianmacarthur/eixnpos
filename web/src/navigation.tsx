@@ -24,6 +24,7 @@ import { ProductScreen } from "./inventory/ProductScreen";
 import { ReceiveScreen } from "./inventory/ReceiveScreen";
 import { RepackScreen } from "./inventory/RepackScreen";
 import { VarianceReportScreen } from "./inventory/VarianceReportScreen";
+import { Account } from "./screens/Account";
 import { ChangePassword } from "./screens/ChangePassword";
 import { Forbidden } from "./screens/Forbidden";
 import { NotFound } from "./screens/NotFound";
@@ -213,6 +214,15 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     owner: "docs/prd/users.md §5.2",
     guard: "staff",
     element: <UserScreen />,
+  },
+  // The owner's own account and nothing else: reached from the user menu, never the flat menu
+  // (users spec §6 — the menu is the only door to it).
+  {
+    path: "/account",
+    screen: "My account",
+    owner: "docs/prd/users.md §5.3",
+    guard: "auth",
+    element: <Account />,
   },
   {
     path: "/settings",
