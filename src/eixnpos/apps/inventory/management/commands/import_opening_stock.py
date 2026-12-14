@@ -41,7 +41,7 @@ class Command(BaseCommand):
             dest="csv_path",
             type=Path,
             required=True,
-            help="The CSV file with name,category,cost,qty,min_stock.",
+            help="The CSV file with name,category,cost,qty,price,min_stock.",
         )
         parser.add_argument(
             "--operator",
