@@ -289,13 +289,14 @@ describe("the catalogue list", () => {
     expect(screen.queryByTestId("new-product")).not.toBeInTheDocument();
     expect(screen.queryByTestId("open-categories")).not.toBeInTheDocument();
     expect(screen.queryByTestId("open-receive")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("open-repack")).not.toBeInTheDocument();
     expect(screen.queryByTestId("open-opening-stock")).not.toBeInTheDocument();
     // Counting is the cashier's job, so the count sheet's way in stays.
     expect(screen.getByTestId("open-adjustments")).toHaveAttribute(
       "href",
       "/inventory/adjustments",
     );
+    // So is executing a repack — only its mapping write is a manager's (inventory spec §8).
+    expect(screen.getByTestId("open-repack")).toHaveAttribute("href", "/repack");
     expect(screen.queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("edit-bvr-0042")).not.toBeInTheDocument();
     // Reading is still the cashier's job.
