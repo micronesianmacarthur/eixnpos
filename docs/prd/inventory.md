@@ -387,6 +387,9 @@ One page, two columns above 1024 px and stacked below it. The left column is wha
 - V1 shall support both entry paths:
   - **Manual Opening Stock form** — adds opening stock for an **existing active stocked** product (for missed/one-off items).
   - **Bulk CSV import** — migration path where each row creates a **new stocked product** and its opening-stock line in the same audited batch.
+- **The bulk import is a screen, not a command.** The Opening Stock screen offers **Import from CSV** beside the manual form: choose a file, see a **validated preview** — one row per line with its verdict and the field that failed — then **Commit** or cancel. The operator never needs a terminal. The screen states the required columns and offers a template download.
+- The preview and the commit run the **same server validation**; nothing is re-implemented in the browser, and a file that previewed clean cannot fail at commit for a reason the preview could have shown.
+- Committing is all-or-nothing and reports the batch it created (products, lines, total cost); a failed import commits nothing and leaves the screen on the preview with the errors intact.
 - **CSV import (v1 required columns):** `name`, `category`, `cost`, `qty`, `price`, `min_stock`. `category` is required so SKU can be auto-generated deterministically. `cost` is the opening unit cost, `qty` is opening quantity, `price` is retail/selling price, `min_stock` is min stock level.
 - CSV import is **create-only** for catalog rows: it creates new products; it shall fail validation for likely duplicates (same normalized name + category within the CSV and against existing active/archived products) and for invalid/missing required fields. No silent merge/update.
 - Opening stock is manager/admin only and commits immediately.

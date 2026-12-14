@@ -80,6 +80,7 @@ Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` im
 | Authority | cashier can `GET` list/detail, cannot `POST/PATCH` |
 | Circular import | `import suppliers.services` does not import inventory models |
 | Coupling | `import suppliers.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+| Quick-create visibility | a quick-created supplier is in `/api/suppliers/options` on the very next read — the create clears the 30 s cache (decision P4) |
 
 ## 9. Decisions where the PRD is silent
 
@@ -88,4 +89,4 @@ Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` im
 | P1 | `name_normalised` stored, not computed per query | a functional index over `LOWER(TRIM(...))` is the same idea with less portability |
 | P2 | `PROTECT` on the product FK | archiving must never cascade; suppliers are archived, not deleted |
 | P3 | Cross-app data via DTOs and late imports | keeps the FK (allowed) but not the join (not allowed) |
-| P4 | `/options` cached 30 s | the receive selector is used on every line; a stale picker for 30 s is harmless, and archive invalidates it |
+| P4 | `/options` cached 30 s | the receive selector is used on every line; a stale picker for 30 s is harmless, and **create, rename, archive and restore** invalidate it — a quick-created supplier that the picker did not show for 30 s was the bug this row exists to prevent |
