@@ -20,6 +20,10 @@ const SHORTCUTS: readonly { keys: string; action: string }[] = [
     action: "Focus the cart's first line, selecting its quantity so typing replaces it",
   },
   { keys: "F4", action: "Open the tender panel" },
+  {
+    keys: "F5",
+    action: "Focus cash received — a dialog that is open keeps the focus it has",
+  },
   { keys: "Enter", action: "Add the focused result, or confirm a quantity edit" },
   { keys: "Delete", action: "Remove the focused line (with confirmation)" },
   {

@@ -193,6 +193,8 @@ function SellScreen() {
   } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // F5's target: the cart footer's Cash received field (PRD §11, spec §7).
+  const cashInputRef = useRef<HTMLInputElement>(null);
   const qtyInputs = useRef(new Map<string, HTMLInputElement | null>());
   // A failure keeps the operator's intent open: the next attempt replays the same key (README §6),
   // and only a change to the cart starts a new intent with a new key.
@@ -453,6 +455,20 @@ function SellScreen() {
     }
   }
 
+  // A modal owns the focus while it is open: F5 must not take it, or reach the till behind it
+  // (PRD §11's F5 row, spec §7's Shortcuts). The field stays mounted under a dialog, so the guard
+  // is these flags rather than `document.activeElement`.
+  const dialogOpen =
+    tenderOpen ||
+    customerOpen ||
+    approvalAction !== null ||
+    pendingPrice !== null ||
+    pendingRemove !== null ||
+    pendingChange !== null ||
+    promptProduct !== null ||
+    shortcutsOpen ||
+    leaveTo !== null;
+
   // One window listener, re-attached each render so it always sees the current cart; the guard
   // skips the keys that belong to a text field (Delete must delete a character, not a line).
   useEffect(() => {
@@ -486,6 +502,15 @@ function SellScreen() {
       if (event.key === "F4") {
         event.preventDefault();
         setTenderOpen(true);
+        return;
+      }
+      if (event.key === "F5") {
+        // F5 reloads the page in every browser, so cancel it whatever happens next; the field then
+        // takes the amount directly rather than opening the tender panel (PRD §11, spec §7).
+        event.preventDefault();
+        if (!dialogOpen) {
+          cashInputRef.current?.focus();
+        }
         return;
       }
       if (event.key === "Enter" && event.ctrlKey) {
@@ -631,6 +656,7 @@ function SellScreen() {
               completing={completion.isPending}
               registerQtyInput={registerQtyInput}
               onFocusLine={setFocusedLineKey}
+              cashInputRef={cashInputRef}
             />
 
             <ProductSearchPanel

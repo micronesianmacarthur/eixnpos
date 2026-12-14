@@ -28,7 +28,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { IconPencil, IconTrash } from "@tabler/icons-react";
 import Big from "big.js";
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { isMoneyString } from "../money/money";
 import { Money, useMoney } from "../money/Money";
@@ -65,6 +65,8 @@ type Props = {
   completing: boolean;
   registerQtyInput: (key: string, node: HTMLInputElement | null) => void;
   onFocusLine: (key: string) => void;
+  /** `F5`'s target: the screen owns the shortcut, the panel owns the field (PRD §11). */
+  cashInputRef: RefObject<HTMLInputElement | null>;
 };
 
 export function CartPanel({
@@ -87,6 +89,7 @@ export function CartPanel({
   completing,
   registerQtyInput,
   onFocusLine,
+  cashInputRef,
 }: Props) {
   const { format } = useMoney();
   const cash = cashReceived.trim();
@@ -263,6 +266,7 @@ export function CartPanel({
                     : "Enter an amount like 20.00.")
                 }
                 slotProps={{ htmlInput: { inputMode: "decimal" } }}
+                inputRef={cashInputRef}
                 fullWidth
               />
               <Button size="small" variant="outlined" onClick={onOpenTenders}>
