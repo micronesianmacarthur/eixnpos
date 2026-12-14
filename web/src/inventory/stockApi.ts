@@ -12,7 +12,7 @@
  * row, PRD §4.5).
  */
 
-import { apiFetch } from "../api/client";
+import { apiFetch, ApiError } from "../api/client";
 import type { Page, Product } from "./api";
 
 /** One immutable receiving line, as `ReceivingLineSerializer` writes it (PRD §2.4). */
@@ -238,6 +238,107 @@ export type OpeningStockResult = { product: Product; layer: OpeningLayer };
 
 /** The manual opening-stock body: one batch on an existing active stocked product (PRD §5, §6). */
 export type OpeningStockPayload = { qty: string; unit_cost: string; note?: string };
+
+/** One column of one CSV row the server refuses, with the field name the table shows (§8). */
+export type OpeningStockRowError = { field: string | null; message: string };
+
+/**
+ * One data row of the uploaded file with the server's verdict (§7).
+ *
+ * `line` is the 1-based data row — the header is line 1 — so it matches the spreadsheet the
+ * operator is looking at. `values` is the row's six cells as typed: the preview echoes the file
+ * rather than rendering money, because nothing here is accepted yet.
+ */
+export type OpeningStockRowVerdict = {
+  line: number;
+  values: Record<string, string>;
+  errors: OpeningStockRowError[];
+};
+
+/** The dry run's answer: the preview table and its counts (spec §7, `services.opening_stock_import`). */
+export type OpeningStockPreview = {
+  rows: OpeningStockRowVerdict[];
+  ok_count: number;
+  error_count: number;
+};
+
+/** One product a committed batch created, with the figures it stored (§6). */
+export type OpeningStockBatchLine = {
+  id: number;
+  sku: string;
+  name: string;
+  qty: string;
+  cost: string;
+  line_cost: string;
+};
+
+/** A commit's answer: the same verdicts, plus the batch it wrote (empty on a replay). */
+export type OpeningStockCommit = OpeningStockPreview & {
+  committed: boolean;
+  replayed: boolean;
+  lines: OpeningStockBatchLine[];
+  line_count: number;
+  total_cost: string;
+};
+
+/** The template download the screen links to — a plain `<a download>`, no client-made file (§8). */
+export const OPENING_STOCK_TEMPLATE_URL = "/api/opening-stock/template";
+
+/**
+ * `POST /api/opening-stock/import?dry_run=1` — the server's own preview (PRD §5).
+ *
+ * The client parses nothing: the header check, the per-row verdicts and every refusal are the
+ * service's answer, and the commit runs the same pass.
+ */
+export function previewOpeningStockCsv(file: File): Promise<OpeningStockPreview> {
+  return uploadOpeningStockCsv<OpeningStockPreview>(file, true);
+}
+
+/** `POST /api/opening-stock/import` — commit the previewed file, all or nothing (PRD §5). */
+export function commitOpeningStockCsv(
+  file: File,
+  idempotencyKey: string,
+): Promise<OpeningStockCommit> {
+  return uploadOpeningStockCsv<OpeningStockCommit>(file, false, idempotencyKey);
+}
+
+function uploadOpeningStockCsv<T>(
+  file: File,
+  dryRun: boolean,
+  idempotencyKey?: string,
+): Promise<T> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const path = dryRun ? "/opening-stock/import?dry_run=1" : "/opening-stock/import";
+  return apiFetch<T>(path, {
+    method: "POST",
+    form,
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+  });
+}
+
+/**
+ * The preview a refused commit carries, read out of the envelope's `fields` (§7, spec §6).
+ *
+ * `ApiError.fields` is declared as string values because most refusals are field messages; this
+ * one is the dry run's structured answer, so it is read as `unknown` (the pattern
+ * `adjustmentsApi` uses for its blockers). `null` means the refusal was something else — a 403,
+ * an expired session — and the screen falls back to the §4 error table.
+ */
+export function refusedOpeningStockPreview(error: unknown): OpeningStockPreview | null {
+  if (!(error instanceof ApiError) || error.code !== "opening_stock_invalid") {
+    return null;
+  }
+  const fields = error.fields as unknown as Partial<OpeningStockPreview> | undefined;
+  if (fields === undefined || !Array.isArray(fields.rows)) {
+    return null;
+  }
+  return {
+    rows: fields.rows,
+    ok_count: fields.ok_count ?? 0,
+    error_count: fields.error_count ?? 0,
+  };
+}
 
 /**
  * `POST /api/products/{id}/opening-stock` — the manual migration path (PRD §5, spec §6).

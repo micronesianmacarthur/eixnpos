@@ -8,6 +8,8 @@
  */
 
 import type {
+  OpeningStockCommit,
+  OpeningStockPreview,
   OpeningStockResult,
   ReceivingDetail,
   RepackExecution,
@@ -239,4 +241,94 @@ export const OPENING_RESULT: OpeningStockResult = {
     at: "2026-12-12T14:32:00+11:00",
     source_type: "OPENING_STOCK",
   },
+};
+
+/**
+ * A clean dry run, as `services.opening_stock_import` answers it: the row's own cells and no
+ * errors. `line` is the 1-based data row, so it matches the spreadsheet.
+ */
+export const OPENING_PREVIEW: OpeningStockPreview = {
+  rows: [
+    {
+      line: 1,
+      values: {
+        name: "Green Tea",
+        category: "BEVERAGES",
+        cost: "1.20",
+        qty: "10",
+        price: "2.00",
+        min_stock: "3",
+      },
+      errors: [],
+    },
+    {
+      line: 2,
+      values: {
+        name: "Crisps",
+        category: "BEVERAGES",
+        cost: "0.75",
+        qty: "4",
+        price: "1.50",
+        min_stock: "0",
+      },
+      errors: [],
+    },
+  ],
+  ok_count: 2,
+  error_count: 0,
+};
+
+/** The same file with one refused row: the preview names the row and the column at fault. */
+export const OPENING_PREVIEW_DIRTY: OpeningStockPreview = {
+  rows: [
+    OPENING_PREVIEW.rows[0]!,
+    {
+      line: 2,
+      values: {
+        name: "Mystery Item",
+        category: "NOWHERE",
+        cost: "1.00",
+        qty: "1",
+        price: "2.00",
+        min_stock: "0",
+      },
+      errors: [
+        {
+          field: "category",
+          message: "the category NOWHERE does not exist; create it first.",
+        },
+      ],
+    },
+  ],
+  ok_count: 1,
+  error_count: 1,
+};
+
+/** The batch a commit reports: the two products, their quantities and the batch's total cost. */
+export const OPENING_COMMIT: OpeningStockCommit = {
+  rows: OPENING_PREVIEW.rows,
+  ok_count: 2,
+  error_count: 0,
+  committed: true,
+  replayed: false,
+  lines: [
+    {
+      id: 61,
+      sku: "bvr-0061",
+      name: "GREEN TEA",
+      qty: "10.000",
+      cost: "1.20",
+      line_cost: "12.00",
+    },
+    {
+      id: 62,
+      sku: "bvr-0062",
+      name: "CRISPS",
+      qty: "4.000",
+      cost: "0.75",
+      line_cost: "3.00",
+    },
+  ],
+  line_count: 2,
+  total_cost: "15.00",
 };
