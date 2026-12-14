@@ -248,6 +248,9 @@ def test_a_cashier_reads_every_list_and_executes_a_repack_but_writes_nothing(wor
         response = call(api, method, path, data)
         assert response.status_code == 403, f"{method} {path} answered {response.status_code}"
 
+    # The category lookup exists only to serve **+ Category**, so it is not a cashier read.
+    assert api.get("/api/categories/lookup?name=ANY").status_code == 403
+
 
 @pytest.mark.parametrize("role", MANAGER + ADMIN)
 def test_manager_and_admin_write_the_catalogue_categories_receiving_and_mappings(role):
@@ -585,6 +588,52 @@ def test_the_categories_list_defaults_to_all_so_an_archived_row_stays_reachable(
     assert [row["id"] for row in only_active["results"]] == [active.pk]
     assert api.get("/api/categories?status=archived").json()["results"][0]["is_archived"] is True
     assert api.get("/api/categories?search=ONE").json()["count"] == 2
+
+
+def test_the_category_lookup_trims_and_uppercases_and_a_miss_has_no_id():
+    """Spec §9 "Category lookup": trims and uppercases before comparing; a miss has no id."""
+    api = signed_in(make_user(Role.MANAGER.value))
+    category = make_category("BEVERAGES")
+
+    hit = api.get("/api/categories/lookup?name=%20beverages%20")
+
+    assert hit.status_code == 200, hit.content
+    assert hit.json() == {"exists": True, "id": category.pk, "name": "BEVERAGES"}
+    miss = api.get("/api/categories/lookup?name=snacks")
+    assert miss.json() == {"exists": False}
+    assert "id" not in miss.json(), "a miss must not name a row"
+    assert api.get("/api/categories/lookup").json() == {"exists": False}
+
+
+def test_a_duplicate_category_through_the_route_carries_the_existing_id():
+    """Spec §9 "Category duplicate": `BEVERAGES` then `beverages ` → 409 naming the id."""
+    api = signed_in(make_user(Role.MANAGER.value))
+    created = api.post("/api/categories", {"name": "BEVERAGES"}, format="json")
+    assert created.status_code == 201, created.content
+
+    response = api.post("/api/categories", {"name": "beverages "}, format="json")
+
+    assert response.status_code == 409, response.content
+    error = response.json()["error"]
+    assert error["code"] == "category_exists"
+    # **Use this category** selects it from this payload, without a second request.
+    assert error["fields"]["existing"] == {"id": created.json()["id"], "name": "BEVERAGES"}
+    assert Category.objects.count() == 1
+
+
+def test_a_rename_onto_an_existing_name_answers_the_same_category_exists_shape():
+    """Spec §7: both duplicate paths answer `{existing: {id, name}}` — create and rename."""
+    api = signed_in(make_user(Role.MANAGER.value))
+    first = make_category("BEVERAGES")
+    second = make_category("SNACKS")
+
+    response = api.patch(f"/api/categories/{first.pk}", {"name": " snacks "}, format="json")
+
+    assert response.status_code == 409, response.content
+    error = response.json()["error"]
+    assert error["code"] == "category_exists"
+    assert error["fields"]["existing"] == {"id": second.pk, "name": "SNACKS"}
+    assert Category.objects.get(pk=first.pk).name == "BEVERAGES"
 
 
 # --------------------------------------------------------------------------- money and snapshots

@@ -164,12 +164,17 @@ def sku_conflict() -> BusinessRule:
     )
 
 
-def category_exists(name: str) -> BusinessRule:
-    """409: the category name is already taken (PRD §1.6)."""
+def category_exists(category_id: int, name: str) -> BusinessRule:
+    """409: the category name is already taken (PRD §1.6, spec §7).
+
+    ``existing`` is in ``error.fields`` because **+ Category**'s **Use this category** action
+    needs the id, not only the message: the dialog closes and selects it without a second
+    request (spec §8). The friendly pre-check and the unique-index race answer the same shape.
+    """
     return BusinessRule(
         CATEGORY_EXISTS,
         "A category with this name already exists.",
-        fields={"existing": {"name": name}},
+        fields={"existing": {"id": category_id, "name": name}},
         status_code=status.HTTP_409_CONFLICT,
     )
 

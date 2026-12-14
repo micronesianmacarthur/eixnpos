@@ -549,6 +549,31 @@ def test_category_create_stores_the_canonical_name_and_refuses_a_duplicate():
     error = refused(lambda: services.create_category("beverages"))
     assert error.code == errors.CATEGORY_EXISTS
     assert error.status_code == 409
+    # **Use this category** needs the id, not only the name (spec §7, §8).
+    assert error.fields == {"existing": {"id": category.pk, "name": "BEVERAGES"}}
+    assert Category.objects.count() == 1
+
+
+def test_category_lookup_applies_the_trimmed_uppercased_rule_and_misses_without_a_row():
+    """Spec §9 "Category lookup": trims and uppercases before comparing; a miss has no row."""
+    category = make_category("BEVERAGES")
+    archived = make_category("SNACKS")
+    services.archive_category(archived)
+
+    def found(name: str) -> Category:
+        row = services.category_lookup(name)
+        assert row is not None, name
+        return row
+
+    assert found("  beverages ").pk == category.pk
+    assert found("BEVERAGES").pk == category.pk
+    # An archived category still reserves its name, exactly as the create refusal says.
+    assert found(" snacks").pk == archived.pk
+    assert services.category_lookup("DRINKS") is None
+    assert services.category_lookup(None) is None
+    assert services.category_lookup("   ") is None
+    # Longer than the column: it can never match a row, so the dialog gets a miss, not a 400.
+    assert services.category_lookup("X" * 101) is None
 
 
 def test_category_rename_never_rewrites_a_produced_sku_and_refuses_a_duplicate():
@@ -562,9 +587,9 @@ def test_category_rename_never_rewrites_a_produced_sku_and_refuses_a_duplicate()
     assert renamed.name == "DRINKS"
     assert Product.objects.get(pk=product.pk).sku == "bvr-0001"
     assert services.rename_category(first, "  drinks ").name == "DRINKS"  # no-op, no error
-    assert refused(lambda: services.rename_category(first, "SNACKS")).code == (
-        errors.CATEGORY_EXISTS
-    )
+    error = refused(lambda: services.rename_category(first, "SNACKS"))
+    assert error.code == errors.CATEGORY_EXISTS
+    assert error.fields == {"existing": {"id": second.pk, "name": "SNACKS"}}
     assert Category.objects.get(pk=second.pk).name == "SNACKS"
 
 

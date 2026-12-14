@@ -45,11 +45,20 @@ tests, not assumed):
 - Repack preview (server half) —
   `test_inventory_api.py::test_the_preview_is_server_computed_with_no_editable_cost` and
   `test_inventory_repack.py::test_preview_switching_direction_swaps_which_side_is_consumed`.
+- Category duplicate (server half) — the 409 names the existing id in
+  `test_inventory_api.py::test_a_duplicate_category_through_the_route_carries_the_existing_id`,
+  and a rename collision answers the same shape in
+  `…::test_a_rename_onto_an_existing_name_answers_the_same_category_exists_shape`; **Use this
+  category** selecting it is the SPA half.
+- Category lookup —
+  `test_inventory_api.py::test_the_category_lookup_trims_and_uppercases_and_a_miss_has_no_id`
+  (trims, uppercases, and a miss carries no id), with the rule itself in
+  `test_inventory_services.py::test_category_lookup_applies_the_trimmed_uppercased_rule_and_misses_without_a_row`.
 
 Deferred to the SPA build (no `web/` tree exists; the screens land with `frontend.md`):
-the frontend halves of the last two rows — the three stacked receive cards, the debounced
-product search wired to the capped endpoint, the repack two-column layout with its
-`DirectionSwitch` and read-only cost — and every §8 screen.
+the frontend halves of the last rows — the three stacked receive cards, the debounced
+product search wired to the capped endpoint, the `+ Category` dialog, the repack two-column
+layout with its `DirectionSwitch` and read-only cost — and every §8 screen.
 """
 
 from __future__ import annotations
