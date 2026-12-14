@@ -50,8 +50,14 @@ urlpatterns = [
         views.ProductMovementsView.as_view(),
         name="inventory-product-movements",
     ),
-    # Categories: archive only, no restore route (spec §7).
+    # Categories: archive only, no restore route (spec §7). `lookup` sits beside the `<int:pk>`
+    # detail route in the spec's order; declared first so the table reads as the spec writes it.
     path("categories", views.CategoryListView.as_view(), name="inventory-categories"),
+    path(
+        "categories/lookup",
+        views.CategoryLookupView.as_view(),
+        name="inventory-category-lookup",
+    ),
     path(
         "categories/<int:pk>",
         views.CategoryDetailView.as_view(),

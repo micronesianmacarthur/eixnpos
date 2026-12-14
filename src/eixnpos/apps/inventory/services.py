@@ -1118,16 +1118,34 @@ def create_category(
     return category
 
 
+def category_lookup(name: Any) -> Category | None:
+    """The category whose name matches exactly after trimming and uppercasing (spec §7).
+
+    This is the live check behind **+ Category** (PRD §1.6): the uniqueness rule the model
+    enforces is the trimmed, uppercased name, so this comparison applies it too — `beverages `
+    finds `BEVERAGES`. A blank name, or one longer than the column, cannot match any row and
+    answers the miss shape, which lets the dialog ask on every keystroke. Archived categories
+    still reserve their name, exactly as the create refusal says, so they answer here as well.
+    """
+    cleaned = "" if name is None else str(name).strip()
+    if not cleaned or len(cleaned) > validation.CATEGORY_NAME_MAX:
+        return None
+    return Category.objects.filter(name=cleaned.upper()).first()
+
+
 def _create_category(cleaned: str) -> Category:
     with transaction.atomic():
-        if Category.objects.filter(name__iexact=cleaned).exists():
-            raise errors.category_exists(cleaned)
+        existing = Category.objects.filter(name__iexact=cleaned).first()
+        if existing is not None:
+            raise errors.category_exists(existing.pk, existing.name)
         try:
+            # A savepoint: a lost race leaves the outer transaction usable for the lookup that
+            # names the winner; the unique index is the arbiter.
             with transaction.atomic():
                 return Category.objects.create(name=cleaned)
         except IntegrityError:
-            # Two creates raced past the friendly check; the unique index is the arbiter.
-            raise errors.category_exists(cleaned) from None
+            clash = Category.objects.select_for_update().get(name__iexact=cleaned)
+            raise errors.category_exists(clash.pk, clash.name) from None
 
 
 def rename_category(category: Category | int, name: Any) -> Category:
@@ -1144,13 +1162,16 @@ def rename_category(category: Category | int, name: Any) -> Category:
             return locked
         other = Category.objects.filter(name__iexact=cleaned).exclude(pk=locked.pk).first()
         if other is not None:
-            raise errors.category_exists(other.name)
+            raise errors.category_exists(other.pk, other.name)
         locked.name = cleaned
         try:
+            # A savepoint: a lost race leaves the outer transaction usable for the lookup that
+            # names the winner; the unique index is the arbiter.
             with transaction.atomic():
                 locked.save(update_fields=["name"])
         except IntegrityError:
-            raise errors.category_exists(cleaned) from None
+            clash = Category.objects.select_for_update().get(name__iexact=cleaned)
+            raise errors.category_exists(clash.pk, clash.name) from None
     return locked
 
 
@@ -3239,6 +3260,7 @@ __all__ = [
     "apply_stock_delta",
     "archive_category",
     "archive_product",
+    "category_lookup",
     "category_page",
     "consume_fifo",
     "contribution_reference",

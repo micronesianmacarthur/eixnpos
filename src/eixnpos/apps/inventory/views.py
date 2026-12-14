@@ -241,6 +241,22 @@ class CategoryListView(APIView):
         )
 
 
+class CategoryLookupView(APIView):
+    """GET `/api/categories/lookup?name=…` — the live duplicate check behind **+ Category**.
+
+    A read for the roles that may create a category, because it exists only to serve that
+    dialog (spec §7, PRD §1.6). The answer is `{exists, id?, name?}`: a miss carries no id, and
+    the comparison applies the trimmed, uppercased uniqueness rule the model enforces.
+    """
+
+    def get(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        category = services.category_lookup(request.query_params.get("name"))
+        if category is None:
+            return Response({"exists": False})
+        return Response({"exists": True, "id": category.pk, "name": category.name})
+
+
 class CategoryDetailView(APIView):
     """PATCH `/api/categories/{id}` — rename; an existing SKU keeps the letters it was made with."""
 
