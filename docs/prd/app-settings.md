@@ -163,7 +163,8 @@ Notes:
 
 #### 6.3 Export
 
-- **Export a copy** writes the selected run's file to the configured **export directory** (a mounted volume, configured once at deployment, e.g. `/export`), then **re-reads the file and compares its hash** before reporting success.
+- **Export a copy** writes the selected run's file to the configured **export directory** (a mounted volume), then **re-reads the file and compares its hash** before reporting success.
+- **The destination is visible and settable from the panel.** It shows the path in force — the deployment's `BACKUP_EXPORT_DIR` unless App Settings overrides it — and an admin may change it: an absolute path, **tested before it is saved** (exists, is a directory, the app can write to it), stored in App Settings, audited with old and new. A path that fails the test is refused with the sentence the run would have failed with. Runners read the stored path, so a corrected destination takes effect on the next run without a redeploy; the environment value stays the default for a fresh install.
 - If the directory is missing, unwritable, or the hash differs: the export fails loudly with the reason, and no success state is shown.
 - The export is audited with actor, approver (when applicable), filename, size and hash.
 - Per-OS mounting differs and is documented; the app always sees a POSIX path, and the browser download remains the fallback that behaves identically on every host.
@@ -177,7 +178,17 @@ Notes:
 #### 6.5 Restore drill
 
 - A restore drill is part of acceptance: download a file, restore it into a scratch install, and confirm a session, its sales and its close record are intact.
-- The documented restore procedure lives with the deployment docs, not in this PRD.
+- The documented restore procedure lives with the deployment docs ([`../ops/restore.md`](../ops/restore.md)), and the drill uses it.
+
+#### 6.6 Restore from a file
+
+- An admin can restore a dump **from the panel**: the files in the published export directory are listed (name, size, time, hash) and a dump may also be uploaded. Restoring replaces the whole database, so the rails are part of the requirement, not advice:
+  - **admin only**, and the confirmation requires typing `RESTORE`;
+  - the app takes a **safety dump** first — recorded as a `BackupRun` — and refuses to continue if it fails;
+  - the restore runs with the application in **maintenance mode**: no writes and no new sessions. It refuses to start while a trading session is open; the screen says why, and the operator closes the session first;
+  - afterwards the app verifies the loaded data against the dump (the sale count and the last sale number it reported) and states the result; a failed verification is a loud failure, never a success;
+  - actor, file, hash, the safety dump and the outcome are audited.
+- The panel never hides the risk: the confirmation names the file, its size and that every record after it will be lost.
 
 ### 7. Denominations
 

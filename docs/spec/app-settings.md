@@ -66,6 +66,9 @@
 | `GET/PATCH` | `/api/settings/interface` | theme default, shortcuts (+ `POST /reset`) |
 | `GET/PATCH` | `/api/settings/security` | idle timeout |
 | `GET` | `/api/settings/backups` | run list (admin write, manager read) — data owned by `close` |
+| `GET/PATCH` | `/api/settings/backups/destination` | the export directory in force; PATCH is admin only, tests exists/directory/writable **before** saving, and audits old → new (PRD §6.3) |
+| `GET` | `/api/settings/backups/files` | the files in that directory: name, size, time, hash (PRD §6.6) |
+| `POST` | `/api/settings/backups/restore` | `{filename \| upload, confirm: "RESTORE"}`; admin only; refuses while a trading session is open or a restore is running; takes the safety dump first (PRD §6.6) |
 | `GET/POST` | `/api/settings/denominations` | editor — `{value, label, kind, reason}` adds a row; data owned by `close` |
 | `POST` | `/api/settings/denominations/{id}/retire` | `{reason}`; deactivates the row, never deletes it |
 | `GET` | `/api/settings/audit` | filterable history |
@@ -90,6 +93,8 @@
 | Idle | 0, −5, 121 rejected; value applied to a live session on its next request |
 | Logo | 6 MB rejected, SVG rejected, PNG accepted; replacing deletes the old file |
 | Audit | every changed field has an entry with old and new; reasons required exactly where the PRD lists |
+| Backup destination | a missing path, a file and an unwritable path are each refused with the sentence a run would fail with; a valid one saves and the next dump writes there; the change is audited old → new |
+| Restore rails | a manager, a wrong confirmation and an open trading session each refuse; a successful restore records the safety dump, reloads and verifies the counts; a failed verification is reported as a failure |
 | Coupling | `import app_settings.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 | Public shell read | anonymous, cashier, manager and admin get the same four keys with the seeded values; a cashier is still 403 on every `/api/settings/*` read; `Cache-Control: no-store`; no business row written |
 

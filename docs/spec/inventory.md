@@ -77,6 +77,7 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | `GET` | `/api/products/retail-prefill` | `cost` → the suggested retail from the default margin; a prefill only, never stored (PRD §2.6, spec §4) |
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
 | `POST` | `/api/products/{id}/opening-stock` | manual opening stock for an existing active stocked product; one `OPENING_STOCK` layer, movement and on-hand increment under the product lock (PRD §5, spec §6) |
+| `POST` | `/api/opening-stock/import` | the CSV screen's one route, two modes: `?dry_run=1` answers the per-row verdicts without writing; a plain POST commits the same file all-or-nothing (PRD §5) |
 | `GET/POST` | `/api/categories` | list + inline create; a duplicate name is `409 category_exists` carrying `{existing: {id, name}}`, so the calling dialog can offer it (PRD §1.6) |
 | `GET` | `/api/categories/lookup` | `?name=`; the live duplicate check behind **+ Category**: `{exists, id?, name?}`, name trimmed and uppercased before the comparison |
 | `GET/POST` | `/api/receivings` | list + post (the receive screen) |
@@ -103,6 +104,8 @@ The picker keeps a selected mapping id, never "the item's mapping": `GET /api/re
 **Executing is open to every signed-in role** (PRD §4.5, users matrix "Execute repack: Yes"): the `/repack` route is `auth`, not `staff`, and the Inventory screen offers its way in to a cashier. What a cashier does not get is the **mapping create/edit controls** — **Add another mapping** and the inline form are rendered for manager/admin only, because a definition is their authority (PRD §4.2); the preview, the directions and **Confirm** stay. The server refuses the write anyway; hiding it is what stops a refusal the operator cannot act on.
 
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
+
+**Opening stock** (`/opening-stock`, manager/admin): the manual form plus **Import from CSV** — a file input, the server's dry-run preview as a table (row, name, category, quantity, cost and the row's verdict), a template download, then **Commit**. The screen never parses the file itself; a failed commit leaves the preview and its errors in place (PRD §5).
 
 The product list's **status column carries the stock level**, not the lifecycle: `OUT` (error), `LOW` (warning) and `OK` (success) as text chips from the row's `stock_status`, and "—" for `NA`. The on-hand figure stays in the Stock column with its own badge removed — the level is stated once, in one column. An archived row (only visible under the archived filter) renders all of its text muted and carries an **Archived** chip beside the product name, so lifecycle and stock level never compete for the same cell.
 
@@ -140,6 +143,7 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Money input forms | `.1`, `.10`, `0.1` and `0.10` are accepted wherever cost, retail or tender is typed, and submit as `0.10`; no screen rejects an omitted leading zero (base.md "Money conventions") |
 | Stock level | an active stocked product at 0 with no minimum reads `OUT`; one at its minimum reads `LOW`; one above it reads `OK`; an archived or non-stock row reads `NA`; `stock=` filters each state and `low_stock=true` returns low plus out |
 | Archived rows | under `status=archived` the row's text is muted and an **Archived** chip sits beside the name; the status column still reads `NA`, never a lifecycle chip |
+| CSV screen | the dry run reports each row's verdict; committing the same file creates every row in one batch; a file with one bad row commits nothing and the preview names the row and the field |
 | Movement grouping | a sale that consumed four FIFO layers reads as one ledger line at `−4` with four nested movements; a void above it stays its own `+4` line; a null-`source_id` movement is never merged, and pagination counts lines, not layers |
 
 ## 10. Decisions where the PRD is silent
