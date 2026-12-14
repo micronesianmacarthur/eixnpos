@@ -113,6 +113,10 @@ describe("the product form's rules", () => {
         min_stock_level: "2.5",
       }),
     ).toEqual({});
+    // A leading dot is an amount, not an error (base.md "Money conventions").
+    expect(
+      validateDraft({ ...emptyDraft(), name: "WATER", cost_price: ".10", retail_price: ".1" }),
+    ).toEqual({});
   });
 
   it("normalises money to 2dp and quantity to 3dp on the way out", () => {

@@ -10,8 +10,12 @@
 
 import Big from "big.js";
 
-/** Exactly what README §3's `MoneyField` emits: at most 10 integer digits and 2 decimals. */
-const MONEY_PATTERN = /^-?\d{1,10}(?:\.\d{1,2})?$/;
+/**
+ * At most 10 integer digits and 2 decimals, and the integer part may be omitted when a fraction is
+ * present: `.10` is the amount `0.10` (base.md "Money conventions", frontend.md §5). Constants and
+ * the trailing dot stay invalid — only a leading-dot *fraction* is accepted.
+ */
+const MONEY_PATTERN = /^-?(?:\d{1,10}(?:\.\d{1,2})?|\.\d{1,2})$/;
 
 export class InvalidMoneyError extends Error {
   constructor(readonly value: string) {

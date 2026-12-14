@@ -295,6 +295,38 @@ describe("the catalogue list", () => {
     );
   });
 
+  it("accepts an omitted leading zero in the new-product form's prices (frontend §5)", async () => {
+    const user = userEvent.setup();
+    const created = product({ id: 48, sku: "can-0048", name: "CANDY BAR", version: 1 });
+    serveProducts();
+    serveDetail(created);
+    server.use(
+      http.post(apiUrl("/products"), async ({ request }) => {
+        createdProducts.push(await request.json());
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+    renderApp({ route: "/inventory", session: { status: "authenticated", user: manager() }, withProbe: true });
+    await screen.findByTestId("catalogue");
+
+    await user.click(screen.getByTestId("new-product"));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "candy bar");
+    // `.10` and `.1` are the amounts `0.10` (base.md "Money conventions"); no field demands a zero.
+    await user.type(within(dialog).getByRole("textbox", { name: "Cost price" }), ".10");
+    await user.type(within(dialog).getByRole("textbox", { name: "Retail price" }), ".1");
+
+    expect(within(dialog).queryByText("Enter an amount like 12.50.")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("new-product-save"));
+
+    await waitFor(() => expect(createdProducts.length).toBe(1));
+    expect(createdProducts[0]).toMatchObject({ cost_price: "0.10", retail_price: "0.10" });
+    // The post was accepted, so the dialog gave way to the product it created.
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/inventory/products/48"),
+    );
+  });
+
   it("has no tax-category control in the create form either (PRD §1.2)", async () => {
     const user = userEvent.setup();
     serveProducts();

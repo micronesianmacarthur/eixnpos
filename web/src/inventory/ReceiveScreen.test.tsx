@@ -225,6 +225,30 @@ describe("the receive screen", () => {
     });
   });
 
+  it("accepts an omitted leading zero on a line, and posts the canonical amount", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/inventory/receive" });
+
+    await user.click(screen.getByLabelText("Supplier"));
+    await user.click(await screen.findByRole("option", { name: "ACME SUPPLY" }));
+
+    await user.click(await searchFor(user, "water", "bvr-0042"));
+    const row = screen.getByTestId("receive-line-0");
+    await user.type(within(row).getByLabelText("Quantity"), "1");
+    await user.type(within(row).getByLabelText("Cost price"), ".10");
+    await user.type(within(row).getByLabelText("Retail price"), ".1");
+
+    // Neither amount field refused the leading dot.
+    expect(within(row).queryByText("Enter an amount like 12.50.")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("post-receive"));
+    const dialog = await screen.findByTestId("confirm-receive");
+    await user.click(within(dialog).getByTestId("confirm-receive-post"));
+
+    await waitFor(() => expect(receipts).toHaveLength(1));
+    expect(postedLine(0)).toMatchObject({ product: 42, unit_cost: "0.10", retail_price: "0.10" });
+  });
+
   it("rehydrates every submitted row with its field errors on a failed post (PRD §2.8)", async () => {
     const user = userEvent.setup();
     serveReceiving(() =>
