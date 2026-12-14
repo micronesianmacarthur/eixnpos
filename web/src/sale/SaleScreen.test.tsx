@@ -343,6 +343,8 @@ describe("the till's keyboard map", () => {
     expect(within(dialog).getByText(/Complete the sale/)).toBeInTheDocument();
     expect(within(dialog).getByText("F2")).toBeInTheDocument();
     expect(within(dialog).getByText("F4")).toBeInTheDocument();
+    // The help states F3's selection, not just its focus (spec §7's Shortcuts).
+    expect(within(dialog).getByText(/selecting its quantity/)).toBeInTheDocument();
   });
 
   it("F3 focuses the first line and Delete asks before removing it", async () => {
@@ -352,14 +354,32 @@ describe("the till's keyboard map", () => {
     await addCoffee(user);
 
     fireEvent.keyDown(window, { key: "F3" });
-    const qty = screen.getByLabelText("Quantity for COFFEE");
+    const qty = screen.getByLabelText("Quantity for COFFEE") as HTMLInputElement;
     expect(qty).toHaveFocus();
+    // PRD §11's F3 selects the quantity as it focuses it, so the next keystroke replaces "1.000"
+    // rather than appending to it (spec §7's Shortcuts).
+    expect(qty.value).toBe("1.000");
+    expect(qty.selectionStart).toBe(0);
+    expect(qty.selectionEnd).toBe(qty.value.length);
 
     // Delete inside a text field deletes a character, so the shortcut applies once the field is
     // left (PRD §11's Delete is "remove the focused line", not "remove while editing").
     qty.blur();
     fireEvent.keyDown(window, { key: "Delete" });
     expect(await screen.findByRole("dialog", { name: "Remove this line?" })).toBeInTheDocument();
+  });
+
+  it("F3 on an empty cart does nothing and does not throw", async () => {
+    serveTill();
+    renderApp({ route: "/sale" });
+    await screen.findByTestId("session-ref");
+    expect(screen.getByText(/The cart is empty/)).toBeInTheDocument();
+
+    expect(() => fireEvent.keyDown(window, { key: "F3" })).not.toThrow();
+
+    // No line to focus, so nothing took focus and the cart still says it is empty.
+    expect(screen.queryByLabelText(/^Quantity for /)).not.toBeInTheDocument();
+    expect(screen.getByText(/The cart is empty/)).toBeInTheDocument();
   });
 });
 
