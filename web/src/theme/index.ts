@@ -56,8 +56,16 @@ export function buildTheme(mode: ThemeMode): Theme {
             color: "inherit",
             textDecoration: "none",
             "&:visited": { color: "inherit" },
-            "&:hover, &:focus-visible": {
+            "&:focus-visible": {
               // brand.primary is what `palette.primary.main` is set to above.
+              color: brand.primary,
+              textDecoration: "underline",
+            },
+            // The navigation rail's items own their hover (MenuLink paints a primary-tinted
+            // background): a second, text-level hover beside it was noise, so only the background
+            // changes there. Keyboard focus still underlines, because a rail item is reachable by
+            // Tab and the underline is part of "focus is visible".
+            '&:hover:not([class*="MuiListItemButton-root"])': {
               color: brand.primary,
               textDecoration: "underline",
             },
