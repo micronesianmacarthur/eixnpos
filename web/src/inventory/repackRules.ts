@@ -10,12 +10,41 @@
  */
 
 import { isQuantityString, toQuantitySubmission } from "../quantity/quantity";
-import type { NewChildDraft, RepackMappingPayload, RepackPlan } from "./stockApi";
+import type { NewChildDraft, RepackMapping, RepackMappingPayload, RepackPlan } from "./stockApi";
 
 /** The two directions of one mapping — the only two values the API accepts (spec §5). */
 export type Direction = "FORWARD" | "REVERSE";
 
 export const DIRECTIONS: readonly Direction[] = ["FORWARD", "REVERSE"];
+
+/**
+ * Which side of one edge the working item is on (PRD §4.2: a mapping is one edge).
+ *
+ * A product in the middle of a chain is the child of one edge and the parent of another, so the
+ * role is a property of the *edge*, never of the item: it is what names the direction in words.
+ * `null` only for an edge that does not name the item on either side, which the filtered list
+ * cannot produce.
+ */
+export type EdgeRole = "parent" | "child";
+
+export function edgeRole(mapping: RepackMapping, itemId: number): EdgeRole | null {
+  if (mapping.parent.id === itemId) {
+    return "parent";
+  }
+  if (mapping.child.id === itemId) {
+    return "child";
+  }
+  return null;
+}
+
+/**
+ * The direction an edge starts in, from the item's role in it: the parent's edge is opened
+ * forward and the child's is assembled in reverse (PRD §4.7 item 2). The toggle can still be
+ * flipped — both labels belong to the same ratio — but the edge decides where it starts.
+ */
+export function directionForRole(role: EdgeRole | null): Direction {
+  return role === "child" ? "REVERSE" : "FORWARD";
+}
 
 /** The direction's name in words, above the ratio (PRD §4.7 item 1). */
 export function directionLabel(direction: Direction): string {

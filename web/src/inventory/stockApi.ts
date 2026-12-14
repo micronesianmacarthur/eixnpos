@@ -100,9 +100,16 @@ export type RepackMapping = {
   reverse_label: string;
 };
 
-/** `GET /api/repacks/mappings?product=` — the mappings that name a product on either side (§7). */
-export function fetchRepackMappings(productId: number): Promise<Page<RepackMapping>> {
-  return apiFetch<Page<RepackMapping>>(`/repacks/mappings?product=${productId}&page_size=100`);
+/**
+ * `GET /api/repacks/mappings?product=` — the mappings that name a product on either side (§7).
+ *
+ * With no product it is the whole mapping table, which is what the inline create reads to keep
+ * off its child picker a product that already has a parent: the server bounds how many parents a
+ * product has, not how many children (PRD §4.2).
+ */
+export function fetchRepackMappings(productId: number | null): Promise<Page<RepackMapping>> {
+  const query = productId === null ? "" : `product=${productId}&`;
+  return apiFetch<Page<RepackMapping>>(`/repacks/mappings?${query}page_size=100`);
 }
 
 /** The new-child fields an inline mapping create may send (spec §5, `_child_fields`). */

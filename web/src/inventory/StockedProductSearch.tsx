@@ -3,8 +3,9 @@
  *
  * The catalogue list is asked with the server's own filters (`kind=STOCKED`, `status=active`,
  * `search`), so a non-stock product is never offered — a service tracks no stock and cannot be
- * repacked or opened (PRD §1.1). `excludeId` keeps a product out of its own child list; every
- * business rule is still the server's.
+ * repacked or opened (PRD §1.1). `excludeId` keeps a product out of its own child list and
+ * `excludeIds` keeps the products a rule already took out of it — a child that already has a
+ * parent, say (PRD §4.2). Every business rule is still the server's.
  */
 
 import Button from "@mui/material/Button";
@@ -22,11 +23,14 @@ import { fetchProducts, type Product } from "./api";
 export function StockedProductSearch({
   label,
   excludeId,
+  excludeIds,
   onPick,
   showOnHand = true,
 }: {
   label: string;
   excludeId?: number;
+  /** Products a rule already ruled out, on top of `excludeId` (e.g. a child with a parent). */
+  excludeIds?: readonly number[];
   onPick: (product: Product) => void;
   /**
    * Whether a hit shows `on hand`. The count sheet passes `false`: while a sheet is `OPEN` no
@@ -48,7 +52,9 @@ export function StockedProductSearch({
       }),
     { search: debounced, kind: "STOCKED", status: "active" },
   );
-  const hits = (results.data?.results ?? []).filter((hit) => hit.id !== excludeId);
+  const hits = (results.data?.results ?? []).filter(
+    (hit) => hit.id !== excludeId && !excludeIds?.includes(hit.id),
+  );
 
   return (
     <Stack spacing={1}>
