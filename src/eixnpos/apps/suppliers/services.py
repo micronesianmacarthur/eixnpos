@@ -16,8 +16,8 @@ Uniqueness is decided on `name_normalised` (models.py). `create` and `update` re
 the transaction for the friendly 409; the unique index remains the backstop for a simultaneous
 submit, and an `IntegrityError` from that race is translated into the same refusal.
 
-`options()` is cached for 30 s (decision P4) and invalidated by archive, restore and a rename —
-the three writes that can change what a selector should offer.
+`options()` is cached for 30 s (decision P4) and invalidated by create, archive, restore and a
+rename — the writes that can change what a selector should offer.
 """
 
 from __future__ import annotations
@@ -144,9 +144,9 @@ def lookup(name: Any) -> SupplierDTO | None:
 def options() -> list[tuple[int, str]]:
     """Active suppliers for selectors, as `(id, name)`, cached for 30 s (spec §6, decision P4).
 
-    The receive selector is read on every line, so the one query is cached; archive, restore and
-    a rename delete the entry, which is the only way the set can change. Archived suppliers are
-    never offered (PRD §1.4, §3.1, §8 "Archived selection").
+    The receive selector is read on every line, so the one query is cached; create, archive,
+    restore and a rename delete the entry, which is the only way the set can change. Archived
+    suppliers are never offered (PRD §1.4, §3.1, §8 "Archived selection").
     """
     return cast(
         list[tuple[int, str]],
@@ -404,6 +404,10 @@ def _create(actor: Any, data: Mapping[str, Any], source: str | None) -> Supplier
             raise errors.supplier_exists(clash.pk, clash.name) from None
 
         SupplierAuditEntry.record(actor, "created", supplier, source=source)
+
+    # Both create routes — the full form and the quick create — come through here, and a cached
+    # list from before the write would hide the new supplier for up to 30 s (decision P4).
+    _invalidate_options()
     return supplier
 
 
@@ -456,7 +460,7 @@ def _active_options() -> list[tuple[int, str]]:
 
 
 def _invalidate_options() -> None:
-    """Drop the 30 s selector cache after archive, restore or rename (decision P4)."""
+    """Drop the 30 s selector cache after create, archive, restore or rename (decision P4)."""
     cache.delete(OPTIONS_CACHE_KEY)
 
 

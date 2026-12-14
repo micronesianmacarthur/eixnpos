@@ -382,6 +382,25 @@ describe("the receive screen", () => {
     // The created supplier is selected in the header and the row survived the dialog.
     await waitFor(() => expect(screen.getByLabelText("Supplier")).toHaveValue("FRESH FARM"));
     expect(screen.getByTestId("receive-line-0")).toHaveTextContent("bvr-0042 BOTTLED WATER");
+
+    // The picker was re-read, so the new supplier is offered, not merely displayed (spec §8).
+    await user.click(screen.getByLabelText("Supplier"));
+    expect(await screen.findByRole("option", { name: "FRESH FARM" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    // And the header is bound to the new row's id: the receiving posts it.
+    const row = screen.getByTestId("receive-line-0");
+    await user.type(within(row).getByLabelText("Quantity"), "12");
+    await user.type(within(row).getByLabelText("Cost price"), "1.20");
+    await user.type(within(row).getByLabelText("Retail price"), "2.00");
+
+    await user.click(screen.getByTestId("post-receive"));
+    await user.click(
+      within(await screen.findByTestId("confirm-receive")).getByTestId("confirm-receive-post"),
+    );
+
+    await waitFor(() => expect(receipts).toHaveLength(1));
+    expect(receipts[0]?.body.supplier).toBe(9);
   });
 
   it("binds an archived supplier's refusal to the picker (supplier_inactive, spec §9)", async () => {

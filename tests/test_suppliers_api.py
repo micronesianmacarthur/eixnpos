@@ -446,6 +446,21 @@ def test_options_offers_active_rows_only_and_archive_invalidates_it():
     assert api.get("/api/suppliers/options").json() == [{"id": acme.pk, "name": "ACME"}]
 
 
+def test_a_quick_created_supplier_is_offered_on_the_very_next_options_read():
+    """Spec §8 "Quick-create visibility", decision P4: no 30 s stale picker after a create."""
+    api = signed_in(make_user(Role.MANAGER.value))
+    acme = make_supplier("ACME")
+    assert api.get("/api/suppliers/options").json() == [{"id": acme.pk, "name": "ACME"}]
+
+    quick = api.post("/api/suppliers/quick", {"name": "FRESH FARM"}, format="json")
+    assert quick.status_code == 201, quick.content
+
+    assert api.get("/api/suppliers/options").json() == [
+        {"id": acme.pk, "name": "ACME"},
+        {"id": quick.json()["supplier"]["id"], "name": "FRESH FARM"},
+    ]
+
+
 # -------------------------------------------------------------------------------------- audit
 
 
