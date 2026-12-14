@@ -37,7 +37,7 @@ Every area is addressable by URL; a deep link into an area the role cannot see r
 - **Password**: `must_change_password` forces `/change-password` for every other route.
 - **Role**: the capability matrix in [`../prd/users.md`](../prd/users.md) is the authority. The gate hides the menu item *and* renders `/403` on a direct URL; it is an affordance, the server is the control.
 - **Session expiry**: any `401` from the API returns to `/login` with `returnTo`; unsaved state is not preserved, and the login screen says the session ended.
-- **Sign-out**: a successful `POST /api/auth/logout` drops the cached identity and returns to `/login` with no `returnTo` — a deliberate sign-out is not an interrupted one, so the sign-in card shows no "session ended" notice. The bare address (`/`) always means `/dashboard`, whether or not a session exists; a signed-out visitor is then sent on to `/login` by the auth guard.
+- **Sign-out**: a successful `POST /api/auth/logout` drops the cached identity and returns to `/login` with no `returnTo` — a deliberate sign-out is not an interrupted one, so the sign-in card shows no "session ended" notice. The bare address (`/`) always means `/dashboard`, whether or not a session exists; a signed-out visitor is then sent on to `/login` — the server's session middleware answers a full page load before the SPA boots, and the client guard covers an in-app navigation.
 - **Cart**: leaving `/sale` with a non-empty cart asks before navigating away ([`../base.md`](../base.md) "Navigation"); carts are not persisted (ADR 0006).
 
 ## 4. API client

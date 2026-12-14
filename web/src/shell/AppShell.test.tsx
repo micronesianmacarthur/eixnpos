@@ -78,6 +78,24 @@ describe("the app frame and its flat menu", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  it("heads the rail with the product wordmark, linked to the dashboard", () => {
+    renderApp({ route: "/inventory", session: signedIn(manager()) });
+
+    const brand = screen.getByRole("link", { name: "eixnPOS — Dashboard" });
+    expect(brand).toHaveTextContent("eixnPOS");
+    expect(brand).toHaveAttribute("href", "/dashboard");
+  });
+
+  it("keeps the wordmark's accessible name in the icon-only rail", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(manager()) });
+
+    await user.click(screen.getByRole("button", { name: "Collapse menu" }));
+
+    const brand = screen.getByRole("link", { name: "eixnPOS — Dashboard" });
+    expect(brand).not.toHaveTextContent("eixnPOS");
+  });
+
   it("names the current area in the frame header", () => {
     renderApp({ route: "/users", session: signedIn(manager()) });
 

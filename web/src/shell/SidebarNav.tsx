@@ -4,6 +4,7 @@ import { useSession } from "../auth/AuthProvider";
 import { MENU_ENTRIES } from "../navigation";
 import { sidebarColors } from "../theme/palette";
 import type { ThemeMode } from "../theme";
+import { BrandMark } from "./BrandMark";
 import { MenuLink } from "./MenuLink";
 
 export const SIDEBAR_WIDTH = "264px";
@@ -29,6 +30,7 @@ export function SidebarNav({ collapsed, mode }: { collapsed: boolean; mode: Them
       showProfile={false}
       {...colors}
     >
+      <BrandMark collapsed={collapsed} mode={mode} />
       <Menu subHeading="Areas">
         {entries.map((entry) => (
           <MenuLink
