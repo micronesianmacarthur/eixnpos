@@ -58,6 +58,7 @@ Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` im
 | `GET` | `/api/suppliers` | 25/page; search name/contact/phone; filter active/archived/all; sort name |
 | `POST` | `/api/suppliers` | name required; `Idempotency-Key` `suppliers.create` |
 | `GET/PATCH` | `/api/suppliers/{id}` | optimistic locking |
+| `GET` | `/api/suppliers/{id}/audit` | that supplier's audit entries, newest first, paginated; **manager and admin only** — the detail page's audit card (PRD §4.2 card 4, §5) |
 | `POST` | `/api/suppliers/{id}/archive` · `/restore` | `{reason}`, returns the affected count |
 | `GET` | `/api/suppliers/lookup` | live duplicate check |
 | `POST` | `/api/suppliers/quick` | name-only creation for the receive header and product form |
@@ -65,7 +66,11 @@ Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` im
 
 ## 7. Frontend
 
-`/suppliers` list + `/suppliers/:id`; the **New supplier** action exists on the list, in the receive header (`sales`-owned screen, `inventory`-owned form) and on the product form, all calling the same `SupplierQuickCreate` modal component that preserves the calling form's state (no navigation, no unmount).
+`/suppliers` list + `/suppliers/:id` detail, both signed in for reads and gated for writes. The detail is a **page**, not a drawer and not a `?supplier=<id>` state on the list: identity, the default-supplier products, the last ten receivings and — manager/admin only — the audit trail, per PRD §4.2. The id lives in the path, so a supplier is a URL a manager can send to another manager, a browser back button that works and a refresh that lands where it was.
+
+The list's **View** is a link to that page; the create, edit and archive/restore dialogs stay as they are, opened from the list's row actions and from the detail's own **Edit**, **Archive** and **Restore**. Nothing in the list's row action writes `?supplier=` into the query string.
+
+The **New supplier** action exists on the list, in the receive header (`sales`-owned screen, `inventory`-owned form) and on the product form, all calling the same `SupplierQuickCreate` modal component that preserves the calling form's state (no navigation, no unmount).
 
 ## 8. Tests
 
@@ -81,6 +86,7 @@ Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` im
 | Circular import | `import suppliers.services` does not import inventory models |
 | Coupling | `import suppliers.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 | Quick-create visibility | a quick-created supplier is in `/api/suppliers/options` on the very next read — the create clears the 30 s cache (decision P4) |
+| Detail page | `/suppliers/:id` renders PRD §4.2's cards from one `GET /api/suppliers/{id}`; a cashier sees no audit card and is 403 on `/api/suppliers/{id}/audit`; an unknown id is a not-found state, not a blank page; the list's View links there and a refresh keeps the page |
 
 ## 9. Decisions where the PRD is silent
 
