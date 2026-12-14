@@ -473,6 +473,71 @@ class BackupAuditEntry(AuditBase):
         ordering = ("-at", "-pk")
 
 
+class BackupDestination(models.Model):
+    """The one stored export directory, when an admin has overridden the deployment's (spec §6).
+
+    A missing row means "use `settings.BACKUP_EXPORT_DIR`", so a fresh install needs no seed and
+    the environment value stays the default for it (app-settings PRD §6.3). The row is a
+    singleton guarded by `CHECK (id = 1)`, exactly like `StoreSettings` (decision A1): the schema,
+    not a service, is what keeps there being one. It lives in `close` because this app owns
+    backups; nothing in `app_settings` writes it (spec §6).
+    """
+
+    # A plain column, not an `AutoField`: MySQL refuses a CHECK constraint that refers to an
+    # auto-increment column (error 3818), and `CHECK (id = 1)` is the singleton's rule.
+    id = models.PositiveSmallIntegerField(
+        primary_key=True,
+        editable=False,
+        help_text="Always 1; the singleton CHECK constraint is the rule.",
+    )
+    path = models.CharField(
+        max_length=1024,
+        help_text="Absolute POSIX path the dump writes to; tested before it is stored (PRD §6.3).",
+    )
+    updated_at = models.DateTimeField(auto_now=True, help_text="When an admin last saved it, UTC.")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The admin who saved it; PROTECT keeps the record of who moved the backups.",
+    )
+
+    class Meta:
+        verbose_name = "backup destination"
+        verbose_name_plural = "backup destination"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            # The singleton is the schema's job, not the service's (spec §6, decision A1).
+            models.CheckConstraint(
+                condition=models.Q(id=1), name="close_backupdestination_singleton_ck"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.path
+
+
+class BackupDestinationAuditEntry(AuditBase):
+    """One immutable line of the export directory's history (app-settings PRD §6.3, §9).
+
+    The change is audited old → new, one row naming the field and both values, so the trail
+    answers "who moved the backups, from where to where" without reading prose. The table is
+    `close`'s because `close` owns `BackupDestination` — no app writes another app's tables
+    (spec §6).
+    """
+
+    subject = models.ForeignKey(
+        BackupDestination,
+        on_delete=models.PROTECT,
+        related_name="audit_entries",
+        help_text="The destination row this entry describes; PROTECT keeps the trail.",
+    )
+
+    class Meta:
+        verbose_name = "backup destination audit entry"
+        verbose_name_plural = "backup destination audit entries"
+        ordering = ("-at", "-pk")
+
+
 class CloseAuditEntry(AuditBase):
     """One immutable line of a session's *close* history (README §7, close spec §1).
 

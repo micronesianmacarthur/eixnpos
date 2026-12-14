@@ -20,6 +20,8 @@ from eixnpos.core.audit import AuditAdmin
 
 from .models import (
     BackupAuditEntry,
+    BackupDestination,
+    BackupDestinationAuditEntry,
     BackupRun,
     CloseAuditEntry,
     CloseRecord,
@@ -102,5 +104,17 @@ class BackupRunAdmin(ReadOnlyAdmin):
     date_hierarchy = "started_at"
 
 
+@admin.register(BackupDestination)
+class BackupDestinationAdmin(ReadOnlyAdmin):
+    """The stored export directory, written only by the service that tested the path (PRD §6.3).
+
+    Read-only on purpose: an admin form would save a path nobody checked, which is the one thing
+    the panel's "tested before it is saved" rule exists to prevent.
+    """
+
+    list_display = ("path", "updated_at", "updated_by")
+
+
 admin.site.register(CloseAuditEntry, AuditAdmin)
 admin.site.register(BackupAuditEntry, AuditAdmin)
+admin.site.register(BackupDestinationAuditEntry, AuditAdmin)

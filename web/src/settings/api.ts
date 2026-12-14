@@ -307,6 +307,33 @@ export function backupDownloadUrl(runId: number): string {
   return `/api/backups/${runId}/download`;
 }
 
+// ------------------------------------------------------------ the export directory (close §6)
+
+export type BackupDestination = {
+  /** The path in force, absolute, as the server will use it for the next run. */
+  path: string;
+  /** `DEFAULT` — the deployment's `BACKUP_EXPORT_DIR`; `STORED` — set from this panel. */
+  source: "DEFAULT" | "STORED" | string;
+  updated_at: string | null;
+  updated_by: string | null;
+};
+
+export function fetchBackupDestination(): Promise<BackupDestination> {
+  return apiFetch<BackupDestination>("/backups/destination");
+}
+
+/**
+ * `PATCH /api/backups/destination` — admin only; the server tests the path before it saves it
+ * (PRD §6.3). A refusal is `422` whose message is the sentence the run would have failed with,
+ * so the screen shows the server's words rather than inventing its own.
+ */
+export function updateBackupDestination(path: string): Promise<BackupDestination> {
+  return apiFetch<BackupDestination>("/backups/destination", {
+    method: "PATCH",
+    body: { path },
+  });
+}
+
 // ------------------------------------------------------------------------------- denominations
 
 export type DenominationRow = {

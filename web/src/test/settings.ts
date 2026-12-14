@@ -6,6 +6,7 @@
 
 import type { Page } from "../api/page";
 import type {
+  BackupDestination,
   BackupRun,
   BusinessSettings,
   Defaults,
@@ -192,6 +193,14 @@ export function backupRuns(): BackupRun[] {
     },
   ];
 }
+
+/** The export directory in force on a fresh install: the deployment's default, no stored row. */
+export const BACKUP_DESTINATION: BackupDestination = {
+  path: "/export",
+  source: "DEFAULT",
+  updated_at: null,
+  updated_by: null,
+};
 
 export const DENOMINATIONS: DenominationRow[] = [
   {

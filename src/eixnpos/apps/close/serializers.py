@@ -296,9 +296,24 @@ class BackupExportSerializer(serializers.Serializer):
     sha256 = serializers.CharField()
 
 
+class BackupDestinationSerializer(serializers.Serializer):
+    """The export directory in force and where it came from (close spec §6, app-settings §6.3).
+
+    `source` is `DEFAULT` while the deployment's `BACKUP_EXPORT_DIR` is in force and `STORED` once
+    an admin saved this one; the panel says which rather than guessing. `updated_at` and
+    `updated_by` are null on the default — nobody has changed anything yet.
+    """
+
+    path = serializers.CharField()
+    source = serializers.CharField()
+    updated_at = ShopDateTimeField(allow_null=True)
+    updated_by = serializers.CharField(allow_null=True)
+
+
 __all__ = [
     "AttemptSerializer",
     "AttemptStatusSerializer",
+    "BackupDestinationSerializer",
     "BackupExportSerializer",
     "BackupPageSerializer",
     "BackupRunSerializer",
