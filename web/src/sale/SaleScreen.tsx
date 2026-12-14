@@ -41,6 +41,7 @@ import { useIntentKey } from "../api/idempotency";
 import { invalidateResources, useResourceQuery } from "../api/query";
 import { useSession } from "../auth/AuthProvider";
 import type { Role } from "../auth/session";
+import { parseMoney } from "../money/money";
 import { useMoney } from "../money/Money";
 import { toQuantitySubmission } from "../quantity/quantity";
 import {
@@ -64,6 +65,7 @@ import {
   type Discount,
 } from "./cart";
 import { CartPanel } from "./CartPanel";
+import { ChangeDueDialog } from "./ChangeDueDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CustomerDialog } from "./CustomerDialog";
 import { PriceOverrideDialog } from "./PriceOverrideDialog";
@@ -184,6 +186,11 @@ function SellScreen() {
   const [pendingPrice, setPendingPrice] = useState<CartLine | null>(null);
   const [focusedLineKey, setFocusedLineKey] = useState<string | null>(null);
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
+  // A cash sale has one more thing to say before the receipt: the change it recorded (PRD §7).
+  const [pendingChange, setPendingChange] = useState<{
+    number: string;
+    changeDue: string;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const qtyInputs = useRef(new Map<string, HTMLInputElement | null>());
@@ -206,6 +213,19 @@ function SellScreen() {
       setApprovals({});
       // A completed sale moved stock and the dashboard's takings; the receipt is its own read.
       void invalidateResources(queryClient, "stock", "dashboard");
+      // A sale stops to acknowledge change when money went into the drawer: a cash tender above
+      // zero, `0.00` change included. A `0.00` cash line is not a cash sale and opens nothing. The
+      // figure is the receipt's own `change_due`, never the settlement the client just computed.
+      const cashTaken = result.receipt.tenders.some(
+        (tender) => tender.method === "CASH" && parseMoney(tender.amount).gt(0),
+      );
+      if (cashTaken) {
+        setPendingChange({
+          number: result.receipt.number,
+          changeDue: result.receipt.change_due,
+        });
+        return;
+      }
       void navigate(`/receipt/${result.receipt.number}`);
     },
     onError: (error) => {
@@ -617,6 +637,19 @@ function SellScreen() {
           </Box>
         </>
       )}
+
+      <ChangeDueDialog
+        open={pendingChange !== null}
+        // The placeholder is never painted: the dialog is only open when a sale is being shown.
+        changeDue={pendingChange?.changeDue ?? "0.00"}
+        onClose={() => {
+          const number = pendingChange?.number ?? null;
+          setPendingChange(null);
+          if (number !== null) {
+            void navigate(`/receipt/${number}`);
+          }
+        }}
+      />
 
       <TenderPanel
         open={tenderOpen}
