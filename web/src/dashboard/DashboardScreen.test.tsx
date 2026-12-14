@@ -15,6 +15,7 @@ import {
 } from "../test/dashboard";
 import { apiRefusal, apiUrl, server } from "../test/msw";
 import { cashier, manager, renderApp, signedIn } from "../test/render";
+import { buildTheme } from "../theme";
 import type { Dashboard } from "./api";
 
 /**
@@ -243,25 +244,75 @@ describe("the 30-day chart", () => {
   });
 });
 
-describe("the low-stock card", () => {
-  it("shows the count and links to the inventory low-stock filter", async () => {
+describe("the stock alerts card", () => {
+  /** jsdom serialises computed colours as `rgb(...)`; the palette is written in hex. */
+  function asRgb(hex: string): string {
+    const value = hex.replace("#", "");
+    const [r, g, b] = [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  const theme = buildTheme("light");
+
+  it("shows out first in the error colour and low in the warning colour, each linking to its filtered catalogue", async () => {
     serveDashboard(DASHBOARD_LIVE);
     renderApp({ route: "/dashboard" });
 
-    expect(await screen.findByTestId("low-stock-count")).toHaveTextContent("4");
-    expect(screen.getByRole("link", { name: "View the low-stock list" })).toHaveAttribute(
+    const card = await screen.findByTestId("stock-alerts-card");
+    expect(screen.getByRole("region", { name: "Stock alerts" })).toBe(card);
+    expect(within(card).getByRole("heading", { level: 2, name: "Stock alerts" })).toBeInTheDocument();
+
+    const out = within(card).getByTestId("stock-out");
+    const low = within(card).getByTestId("stock-low");
+
+    // The server's two numbers, not anything the client counted.
+    expect(out).toHaveTextContent("1");
+    expect(low).toHaveTextContent("4");
+    expect(getComputedStyle(out).color).toBe(asRgb(theme.palette.error.main));
+    expect(getComputedStyle(low).color).toBe(asRgb(theme.palette.warning.main));
+
+    // Out of stock leads: it is the figure that stops a sale (PRD §5).
+    expect(out.compareDocumentPosition(low) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    expect(within(card).getByRole("link", { name: "Out of stock, 1" })).toHaveAttribute(
       "href",
-      "/inventory?low_stock=true",
+      "/inventory?stock=out",
+    );
+    expect(within(card).getByRole("link", { name: "Low stock, 4" })).toHaveAttribute(
+      "href",
+      "/inventory?stock=low",
     );
   });
 
-  it("renders zero as a calm state, not a warning", async () => {
+  it("renders both zero as one calm line in the success colour, not two zeroes", async () => {
     serveDashboard(DASHBOARD_CLOSED);
     renderApp({ route: "/dashboard" });
 
-    const count = await screen.findByTestId("low-stock-count");
-    expect(count).toHaveTextContent("No low-stock products");
-    expect(count.className).not.toMatch(/Warning/);
+    const calm = await screen.findByTestId("stock-calm");
+    expect(calm).toHaveTextContent("Everything is above its minimum");
+    expect(getComputedStyle(calm).color).toBe(asRgb(theme.palette.success.main));
+    expect(screen.queryByTestId("stock-out")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("stock-low")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /stock/i })).not.toBeInTheDocument();
+  });
+
+  it("keeps the label of a zero figure as a neutral None, leaving the other as the only number", async () => {
+    serveDashboard({ ...DASHBOARD_LIVE, stock: { out: 0, low: 4 } });
+    renderApp({ route: "/dashboard" });
+
+    const card = await screen.findByTestId("stock-alerts-card");
+    expect(within(card).getByText("Out of stock")).toBeInTheDocument();
+
+    const out = within(card).getByTestId("stock-out");
+    expect(out).toHaveTextContent("None");
+    expect(getComputedStyle(out).color).toBe(asRgb(theme.palette.text.secondary));
+    expect(within(card).queryByRole("link", { name: /Out of stock/ })).not.toBeInTheDocument();
+
+    expect(within(card).getByRole("link", { name: "Low stock, 4" })).toHaveAttribute(
+      "href",
+      "/inventory?stock=low",
+    );
+    expect(screen.queryByTestId("stock-calm")).not.toBeInTheDocument();
   });
 });
 

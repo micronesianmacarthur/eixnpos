@@ -77,7 +77,7 @@ export const DASHBOARD_LIVE: Dashboard = {
   },
   top5: { today: TODAY, week: WEEK, month: MONTH },
   chart: { from: "2026-11-13", to: "2026-12-12", points: series() },
-  low_stock: { count: 4 },
+  stock: { out: 1, low: 4 },
   backup: { id: 9, at: "2026-12-12T02:14:00+11:00", status: "SUCCEEDED" },
 };
 
@@ -85,7 +85,7 @@ export const DASHBOARD_LIVE: Dashboard = {
 export const DASHBOARD_CLOSED: Dashboard = {
   ...DASHBOARD_LIVE,
   session: null,
-  low_stock: { count: 0 },
+  stock: { out: 0, low: 0 },
 };
 
 /** A dead `RUNNING` run: the server already read it as `STALE` (spec §5, D4). */
@@ -114,7 +114,7 @@ export const DASHBOARD_EMPTY: Dashboard = {
     to: "2026-12-12",
     points: series().map((point) => ({ ...point, revenue: "0.00", sales: 0, partial: point.partial })),
   },
-  low_stock: { count: 0 },
+  stock: { out: 0, low: 0 },
   backup: null,
 };
 
