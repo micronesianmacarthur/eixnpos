@@ -100,6 +100,8 @@ The new-product row's category is the `GET /api/categories` select plus a **+ Ca
 
 The picker keeps a selected mapping id, never "the item's mapping": `GET /api/repacks/mappings?product=<id>` answers every edge (spec §7), and the preview and the execution carry that id plus a direction. The item's role in the selected edge decides the labels — parent ⇒ forward "open", child ⇒ reverse "assemble" — so a product in the middle of a chain can be opened from above and assembled from below without the screen confusing the two. A chain is extended by mapping the middle product as the parent of a new edge (`POST /api/repacks/mappings`); the service already allows it, and nothing about the first edge is edited.
 
+**Executing is open to every signed-in role** (PRD §4.5, users matrix "Execute repack: Yes"): the `/repack` route is `auth`, not `staff`, and the Inventory screen offers its way in to a cashier. What a cashier does not get is the **mapping create/edit controls** — **Add another mapping** and the inline form are rendered for manager/admin only, because a definition is their authority (PRD §4.2); the preview, the directions and **Confirm** stay. The server refuses the write anyway; hiding it is what stops a refusal the operator cannot act on.
+
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
 
 The product list's **status column carries the stock level**, not the lifecycle: `OUT` (error), `LOW` (warning) and `OK` (success) as text chips from the row's `stock_status`, and "—" for `NA`. The on-hand figure stays in the Stock column with its own badge removed — the level is stated once, in one column. An archived row (only visible under the archived filter) renders all of its text muted and carries an **Archived** chip beside the product name, so lifecycle and stock level never compete for the same cell.
@@ -133,6 +135,7 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Category lookup | `GET /api/categories/lookup?name=` trims and uppercases before comparing; a miss answers `{exists: false}` with no id |
 | Repack preview | server-computed; cost read-only; switching direction swaps which side is consumed |
 | Repack chain | an item in the middle of a chain (`CARTON → PACK`, `PACK → PIECE`) lists both edges; a third edge is created with the middle product as parent, and neither the first edge nor its stock changes |
+| Repack access | a cashier opens `/repack`, previews and confirms an execution, and sees no mapping create control; a manager sees it; the server refuses a cashier's `POST /api/repacks/mappings` |
 | Repack edges | the picker never treats a product's first edge as "the" mapping: selecting an edge changes both direction labels, and preview/execute carry that edge's id |
 | Money input forms | `.1`, `.10`, `0.1` and `0.10` are accepted wherever cost, retail or tender is typed, and submit as `0.10`; no screen rejects an omitted leading zero (base.md "Money conventions") |
 | Stock level | an active stocked product at 0 with no minimum reads `OUT`; one at its minimum reads `LOW`; one above it reads `OK`; an archived or non-stock row reads `NA`; `stock=` filters each state and `low_stock=true` returns low plus out |

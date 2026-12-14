@@ -20,7 +20,8 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 | `/sale` | the till | signed in + session | [`../prd/sales.md`](../prd/sales.md) |
 | `/sales-manager` | sales and returns list, detail as a drawer | signed in | [`../prd/sales-manager.md`](../prd/sales-manager.md) |
 | `/inventory`, `/inventory/products/:id` | catalogue | signed in | [`../prd/inventory.md`](../prd/inventory.md) |
-| `/inventory/receive`, `/repack`, `/opening-stock` | stock flows | manager/admin | inventory |
+| `/inventory/receive`, `/opening-stock` | stock flows | manager/admin | inventory |
+| `/repack` | repack execution; mapping writes are manager/admin | signed in (execute open to every role, PRD §4.5) | inventory |
 | `/inventory/adjustments`, `/:id`, `/report` | counts, documents, variance | see [`inventory-adjustments.md`](../prd/inventory-adjustments.md) | that PRD |
 | `/suppliers`, `/customers`, `/customers/:id` | records | signed in (writes gated) | suppliers, customers |
 | `/users` | staff | manager/admin | users §5 |
@@ -84,7 +85,7 @@ One module, `web/src/api/client.ts`, used by every screen:
 - Dialogs are MUI `Dialog`s with a focus trap, `Esc` to close, and no dismiss while a destructive request is in flight.
 - Keyboard and mouse have parity: every action reachable by keyboard, shortcuts from `ShortcutBinding` where a PRD names one.
 - Colour is never the only signal; badges carry text.
-- **Links look like text.** A navigational link takes its row's text colour, not a link blue and never the browser's visited purple; on hover and on keyboard focus it turns the theme's `primary` with an underline, and focus keeps the app's focus-visible outline. This is one theme rule, not a per-table style.
+- **Links look like text.** A navigational link takes its row's text colour, not a link blue and never the browser's visited purple; on hover and on keyboard focus it turns the theme's `primary` with an underline, and focus keeps the app's focus-visible outline. This is one theme rule, not a per-table style. **The navigation rail is the exception on hover**: its items own the hover (a primary-tinted background), so no underline and no text-colour shift there; keyboard focus still underlines, because a rail item is reachable by Tab.
 - Loading, empty and error states are designed per screen, not defaulted to a spinner.
 
 ## 8. Offline
