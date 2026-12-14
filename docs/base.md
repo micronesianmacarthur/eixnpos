@@ -83,6 +83,7 @@ All text input is uppercased on keystroke as the operator types. The only except
 
 - **The project name never appears on anything a customer sees.** Receipts, invoices, the close report, the sign-in screen and every printed document show the **business name** saved in App Settings, and nothing else. `eixnpos` is a repository and Python package name; it is not a brand and must not leak into a template.
 - **A fresh install seeds a neutral placeholder** — `MY STORE` — until the first-run card or App Settings replaces it. No seed value may contain the project name.
+- **The one exception is the signed-in shell**: the rail is headed by the `eixnPOS` wordmark (see "Navigation"). That is app chrome no customer sees, and it is the only place the name is allowed — the moment a surface is printed, exported, shown before sign-in or read by a customer, the business name is what appears.
 - A document carries only what the shop entered about itself: business name, phone, email, website, logo, and the transaction's own numbers. No "powered by", no build hash, no module name.
 
 ## Deployment profile (v1)
@@ -128,6 +129,7 @@ Three runbooks, each with the decisions behind it:
 - The menu label is **Close Register**, never "Close" — the short word already means at least three other things across this doc set (close the session, close a dialog, close a record).
 - **Navigation never silently discards unsaved work.** The screen that holds the work owns the warning; because carts are not persisted, leaving the Sale Screen with a cart in progress must warn before the area changes.
 - **A left sidebar**, vertical, one item per area, **collapsible to an icon-only rail**. Expanded by default on desktop; on mobile clients the rail opens as an overlay drawer. The collapsed state is remembered per device.
+- **The rail is headed by the product wordmark `eixnPOS`**, above the menu: two-tone, with `POS` in the theme's brand hue; in the icon-only rail it becomes a monogram tile whose accessible name is still the full wordmark. It links to the Dashboard. This is app chrome, not a document — the business name still heads every customer-facing surface ("Identity on documents").
 - In the icon-only rail every icon keeps its label as a tooltip **and** as an accessible name — an icon-only navigation that a screen reader reads as "button, button, button" is not navigation. The current area is marked in both the expanded and collapsed states.
 - Every area is addressable by URL. A deep link into an area the signed-in role cannot see returns the app's 403 page rather than silently redirecting.
 
