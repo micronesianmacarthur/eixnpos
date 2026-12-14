@@ -197,14 +197,18 @@ class ProductOpeningStockView(APIView):
 
 
 class ProductMovementsView(APIView):
-    """GET `/api/products/{id}/movements` — the ledger, newest first, paginated (PRD §3.4)."""
+    """GET `/api/products/{id}/movements` — the ledger read per document, newest first (PRD §3.4).
+
+    One row per source document with its FIFO layers nested; the page counts documents, not
+    layers, so a sale that drew on four layers is one line at `-4` (spec §7, §9).
+    """
 
     def get(self, request, pk):
         require_role(request.user, *READ_ROLES)
         _target_product(pk)
         page, page_size = _page_params(request)
         rows = services.product_movements(pk, page=page, page_size=page_size)
-        return Response(_serialized_page(rows, serializers.MovementSerializer))
+        return Response(_serialized_page(rows, serializers.MovementDocumentSerializer))
 
 
 # ------------------------------------------------------------------------------------ categories

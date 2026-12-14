@@ -114,23 +114,36 @@ class ValuationRowSerializer(serializers.Serializer):
     value = MoneyField()
 
 
-class MovementSerializer(serializers.Serializer):
-    """One ledger line: why stock changed, by how much and by whom (PRD §3.4).
-
-    `unit_cost` is the cost impact where the movement carries one (a sale's consumed layer, a
-    receiving) and absent for a pure count movement.
-    """
+class MovementLineSerializer(serializers.Serializer):
+    """One FIFO layer behind a document row — what the expansion shows (PRD §3.4, spec §7)."""
 
     id = serializers.IntegerField()
     at = ShopDateTimeField()
     qty_delta = QuantityField()
+    unit_cost = MoneyField(allow_null=True)
+    on_hand_after = QuantityField()
+
+
+class MovementDocumentSerializer(serializers.Serializer):
+    """One ledger line as the screen renders it: a source document, not a FIFO layer (PRD §3.4).
+
+    `qty_delta` is the document's summed change and `on_hand_after` the quantity its last layer
+    left behind. `unit_cost` is `null` when the document's layers disagree — the screen prints
+    "mixed" — and `note` follows the same rule, so a row never quotes one layer's text for all.
+    `movements` carries the layers themselves, oldest first, without the document fields they
+    share.
+    """
+
+    at = ShopDateTimeField()
+    qty_delta = QuantityField()
     source_type = serializers.CharField()
     source_id = serializers.IntegerField(allow_null=True)
-    unit_cost = MoneyField(allow_null=True)
     on_hand_after = QuantityField()
     operator_id = serializers.IntegerField()
     operator_name = serializers.CharField()
     note = serializers.CharField(allow_null=True)
+    unit_cost = MoneyField(allow_null=True)
+    movements = MovementLineSerializer(many=True)
 
 
 class _ReceivingHeaderSerializer(serializers.Serializer):

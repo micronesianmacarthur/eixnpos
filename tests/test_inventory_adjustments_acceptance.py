@@ -249,10 +249,10 @@ def test_the_posted_wire_document_carries_every_line_and_moves_only_the_differen
         assert product.on_hand_qty == 5, f"{product.name} was counted without a difference"
 
 
-def test_a_two_layer_loss_reads_as_two_movements_in_the_product_ledger():
-    """§9 "Movement shape": a loss spanning two layers writes two movements, both
-    `source_type = ADJUSTMENT` with the document's id — read through the product ledger route
-    the shop will actually open, so the screen sees one row per layer, not one per line.
+def test_a_two_layer_loss_reads_as_one_line_with_two_movements_in_the_product_ledger():
+    """§9 "Movement grouping": a loss spanning two layers is one document line at `-8`, and the
+    two layers it took are its nested movements — both `source_type = ADJUSTMENT` with the
+    document's id — read through the product ledger route the shop will actually open.
     """
     manager = make_user(Role.MANAGER.value)
     api = signed_in(manager)
@@ -281,12 +281,18 @@ def test_a_two_layer_loss_reads_as_two_movements_in_the_product_ledger():
     ledger = api.get(f"/api/products/{product.pk}/movements")
     assert ledger.status_code == 200, ledger.content
     rows = [row for row in ledger.json()["results"] if row["source_type"] == "ADJUSTMENT"]
-    assert [(row["qty_delta"], row["unit_cost"]) for row in rows] == [
+    assert len(rows) == 1, "one row per source document, not one per FIFO layer"
+    document = rows[0]
+    # Two costs, so the document has no single unit cost: the screen prints "mixed".
+    assert (document["qty_delta"], document["unit_cost"]) == ("-8.000", None)
+    assert document["source_id"] == document_id
+    assert document["operator_id"] == manager.pk
+    assert document["note"] == "MISSING — CASE FELL"
+    assert document["on_hand_after"] == "7.000"
+    assert [(layer["qty_delta"], layer["unit_cost"]) for layer in document["movements"]] == [
+        ("-5.000", "1.00"),  # the older layer is consumed first (§3 FIFO)
         ("-3.000", "2.50"),
-        ("-5.000", "1.00"),
-    ], "one movement per layer; the ledger lists newest first, so the last layer taken is on top"
-    assert {row["source_id"] for row in rows} == {document_id}
-    assert {row["operator_id"] for row in rows} == {manager.pk}
-    assert {row["note"] for row in rows} == {"MISSING — CASE FELL"}
+    ]
+    assert [layer["on_hand_after"] for layer in document["movements"]] == ["10.000", "7.000"]
     product.refresh_from_db()
     assert product.on_hand_qty == 7
