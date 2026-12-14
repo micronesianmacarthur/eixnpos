@@ -110,12 +110,15 @@ function completionRequest(
   };
 }
 
-/** The actions a cashier may not perform alone (users PRD §4.1, sales spec §9 S6). */
-function requiredApprovals(
-  role: Role,
-  lines: readonly CartLine[],
-  tenders: readonly CompletionTender[],
-): ApprovalAction[] {
+/**
+ * The actions a cashier may not perform alone (users PRD §4.1, sales spec §9 S6).
+ *
+ * An On Account tender is deliberately **not** one of them: paying on account is a cashier
+ * capability, the customer's available credit is the ceiling and the server refuses an amount
+ * above it (sales PRD §6.1, users PRD §4.1, decision S6). `CREDIT_OVERRIDE` stays in the action
+ * union because historical sales carry those rows and the sales-manager detail renders them.
+ */
+function requiredApprovals(role: Role, lines: readonly CartLine[]): ApprovalAction[] {
   if (role !== "CASHIER") {
     return [];
   }
@@ -126,9 +129,9 @@ function requiredApprovals(
   if (lines.some((line) => lineTotals(line).discount !== "0.00")) {
     actions.push("LINE_DISCOUNT");
   }
-  if (tenders.some((tender) => tender.method === "ON_ACCOUNT")) {
-    actions.push("CREDIT_OVERRIDE");
-  }
+  // Do not add ON_ACCOUNT here: it put a manager's PIN in front of every credit sale, which the
+  // capability matrix and the credit ceiling already govern. The tender panel's `onAccountIssue`
+  // is where insufficient credit is refused, inline.
   return actions;
 }
 
@@ -344,7 +347,7 @@ function SellScreen() {
    */
   function submit(collected: Partial<Record<ApprovalAction, ApprovalEntry>>) {
     const lines = tenderLines(tenders, settlement);
-    const required = requiredApprovals(role, cart.lines, lines);
+    const required = requiredApprovals(role, cart.lines);
     const missing = required.filter((action) => collected[action] === undefined);
     if (missing.length > 0) {
       // One dialog at a time: the approval is the question, the tender split is already answered.
