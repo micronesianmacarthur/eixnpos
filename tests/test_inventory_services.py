@@ -385,7 +385,7 @@ def test_an_archived_product_still_resolves_on_the_records_that_name_it():
 
 
 def test_low_stock_is_stocked_positive_minimum_and_at_or_below_it():
-    """PRD §1.7: `stocked AND min > 0 AND on_hand <= min`; non-stock and archived are out."""
+    """PRD §1.7: `stocked AND min > 0 AND on_hand > 0 AND on_hand <= min`; zero is out, not low."""
     below = make_product(
         name="B", kind=Product.Kind.STOCKED, min_stock_level=Decimal("5"), on_hand_qty=Decimal("2")
     )
@@ -414,12 +414,128 @@ def test_low_stock_is_stocked_positive_minimum_and_at_or_below_it():
         on_hand_qty=Decimal("1"),
         is_active=False,
     )
+    empty = make_product(
+        name="G", kind=Product.Kind.STOCKED, min_stock_level=Decimal("5"), on_hand_qty=Decimal("0")
+    )
 
     rows = services.low_stock()
 
     assert [row.id for row in rows] == [at.pk, below.pk]
     assert archived.pk not in [row.id for row in rows]
+    assert empty.pk not in [row.id for row in rows], "a product at zero is out, never low"
     assert all(isinstance(row, services.ProductDTO) for row in rows)
+
+
+def test_out_of_stock_is_active_stocked_at_zero_whatever_the_minimum():
+    """PRD §1.7, dashboard §Defs: "zero is zero" — no minimum still counts as out."""
+    no_minimum = make_product(name="A", min_stock_level=None, on_hand_qty=Decimal("0"))
+    with_minimum = make_product(
+        name="B",
+        kind=Product.Kind.STOCKED,
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("0"),
+    )
+    make_product(
+        name="C",
+        kind=Product.Kind.STOCKED,
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("1"),
+    )
+    make_product(
+        name="D",
+        kind=Product.Kind.NON_STOCK,
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("0"),
+    )
+    make_product(
+        name="E",
+        kind=Product.Kind.STOCKED,
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("0"),
+        is_active=False,
+    )
+
+    rows = services.out_of_stock()
+
+    assert [row.id for row in rows] == [no_minimum.pk, with_minimum.pk]
+    assert [row.stock_status for row in rows] == ["OUT", "OUT"]
+    assert all(isinstance(row, services.ProductDTO) for row in rows)
+
+
+def test_out_of_stock_count_is_one_count_query_over_the_out_queryset():
+    """Dashboard spec §5: the out figure is one `COUNT(*)`, not a list shaped and measured."""
+    make_product(name="A", min_stock_level=None, on_hand_qty=Decimal("0"))
+    make_product(name="B", min_stock_level=Decimal("5"), on_hand_qty=Decimal("0"))
+    make_product(name="C", min_stock_level=Decimal("5"), on_hand_qty=Decimal("1"))
+
+    with CaptureQueriesContext(connection) as captured:
+        count = services.out_of_stock_count()
+
+    assert count == len(services.out_of_stock()) == 2
+    assert len(captured.captured_queries) == 1, captured.captured_queries
+    assert "COUNT(" in captured.captured_queries[0]["sql"].upper()
+
+
+def test_stock_status_states_each_row_and_reads_na_where_there_is_no_level():
+    """PRD §1.7: OUT at zero (no minimum too), LOW at a positive minimum, OK above it, else NA."""
+    out = make_product(name="OUT", min_stock_level=None, on_hand_qty=Decimal("0"))
+    low = make_product(name="LOW", min_stock_level=Decimal("5"), on_hand_qty=Decimal("5"))
+    ok = make_product(name="OK", min_stock_level=Decimal("5"), on_hand_qty=Decimal("6"))
+    no_minimum = make_product(name="NO MINIMUM", min_stock_level=None, on_hand_qty=Decimal("3"))
+    non_stock = make_product(
+        name="SERVICE", kind=Product.Kind.NON_STOCK, min_stock_level=None, on_hand_qty=Decimal("0")
+    )
+    archived = make_product(
+        name="GONE",
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("0"),
+        is_active=False,
+    )
+
+    assert services.stock_status(out) == "OUT"
+    assert services.stock_status(low) == "LOW"
+    assert services.stock_status(ok) == "OK"
+    assert services.stock_status(no_minimum) == "OK"
+    assert services.stock_status(non_stock) == "NA"
+    assert services.stock_status(archived) == "NA"
+
+    dto = services.get_product(low.pk)
+    assert dto.stock_status == "LOW"
+    assert services.stock_status(dto) == "LOW"
+    assert services.is_low_stock(dto) is True
+    assert services.is_low_stock(services.get_product(out.pk)) is False
+
+
+def test_out_and_low_are_disjoint_and_add_up_to_the_low_stock_alias():
+    """Spec §9 "Stock level": the counts partition `low_stock=true`, so no row is counted twice."""
+    make_product(name="OUT A", min_stock_level=None, on_hand_qty=Decimal("0"))
+    make_product(name="OUT B", min_stock_level=Decimal("5"), on_hand_qty=Decimal("0"))
+    make_product(name="LOW A", min_stock_level=Decimal("5"), on_hand_qty=Decimal("1"))
+    make_product(name="LOW B", min_stock_level=Decimal("5"), on_hand_qty=Decimal("5"))
+    make_product(name="OK", min_stock_level=Decimal("5"), on_hand_qty=Decimal("6"))
+    make_product(name="NO MINIMUM", min_stock_level=None, on_hand_qty=Decimal("3"))
+    make_product(
+        name="SERVICE", kind=Product.Kind.NON_STOCK, min_stock_level=None, on_hand_qty=Decimal("0")
+    )
+    make_product(
+        name="ARCHIVED",
+        min_stock_level=Decimal("5"),
+        on_hand_qty=Decimal("0"),
+        is_active=False,
+    )
+
+    out_rows = services.out_of_stock()
+    low_rows = services.low_stock()
+    alias = services.product_page(low_stock=True)
+
+    out_ids = {row.id for row in out_rows}
+    low_ids = {row.id for row in low_rows}
+
+    assert out_ids.isdisjoint(low_ids)
+    assert len(out_ids) == len(low_ids) == 2
+    assert services.out_of_stock_count() + services.low_stock_count() == alias["count"] == 4
+    assert {row.id for row in alias["results"]} == out_ids | low_ids
+    assert {row.stock_status for row in alias["results"]} == {"OUT", "LOW"}
 
 
 def test_low_stock_count_is_the_low_stock_queryset_size_in_one_count_query():

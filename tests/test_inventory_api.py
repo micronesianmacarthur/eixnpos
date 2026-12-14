@@ -424,7 +424,7 @@ def test_the_product_list_paginates_by_name_and_filters_like_the_prd():
     other_category = make_category("SNACKS")
     supplier = make_supplier()
     for number in range(26):
-        make_product(f"ITEM {number:02d}", category=category, supplier=supplier)
+        make_product(f"ITEM {number:02d}", category=category, supplier=supplier, on_hand_qty="10")
     make_product("ARCHIVED ITEM", is_active=False)
     make_product("NON STOCK ITEM", kind=Product.Kind.NON_STOCK, category=other_category)
     short = make_product("SHORT ITEM", category=category, on_hand_qty="1", min_stock_level="2")
@@ -482,13 +482,59 @@ def test_the_low_stock_list_is_the_authoritative_predicate():
     short = make_product("SHORT ITEM", on_hand_qty="1", min_stock_level="2")
     make_product("ARCHIVED SHORT", is_active=False, on_hand_qty="0", min_stock_level="2")
     make_product("SERVICE", kind=Product.Kind.NON_STOCK, min_stock_level="2")
-    make_product("NO MINIMUM", min_stock_level=None)
+    empty = make_product("NO MINIMUM", min_stock_level=None)
     make_product("PLENTY", on_hand_qty="10", min_stock_level="2")
 
     body = api.get("/api/products/low-stock").json()
     assert [row["id"] for row in body["results"]] == [short.pk]
     assert body["count"] == 1
-    assert api.get("/api/products?low_stock=true").json()["count"] == 1
+    assert body["results"][0]["stock_status"] == "LOW"
+
+    alias = api.get("/api/products?low_stock=true").json()
+    assert alias["count"] == 2
+    assert {row["id"] for row in alias["results"]} == {short.pk, empty.pk}
+    assert {row["stock_status"] for row in alias["results"]} == {"LOW", "OUT"}
+
+
+def test_the_stock_filter_names_each_level_and_composes_with_the_other_filters():
+    """Spec §9 "Stock level": `stock=` names each state, composes, and reads through to the chip."""
+    api = signed_in(make_user(Role.CASHIER.value))
+    category = make_category("BEVERAGES")
+    make_product("OUT ITEM", category=category, on_hand_qty="0", min_stock_level=None)
+    make_product("LOW ITEM", category=category, on_hand_qty="1", min_stock_level="2")
+    make_product("OK ITEM", category=category, on_hand_qty="10", min_stock_level="2")
+    make_product("NO MINIMUM ITEM", on_hand_qty="5", min_stock_level=None)
+    make_product("SERVICE ITEM", kind=Product.Kind.NON_STOCK, on_hand_qty="0")
+    make_product("ARCHIVED ITEM", is_active=False, on_hand_qty="0", min_stock_level="2")
+
+    def names(query: str) -> list[str]:
+        body = api.get(f"/api/products?{query}").json()
+        return [row["name"] for row in body["results"]]
+
+    assert names("stock=out") == ["OUT ITEM"]
+    assert names("stock=low") == ["LOW ITEM"]
+    assert names("stock=ok") == ["NO MINIMUM ITEM", "OK ITEM"]
+    assert names(f"stock=low&category={category.pk}") == ["LOW ITEM"]
+    assert names("stock=out&status=all") == ["OUT ITEM"]
+
+    row = api.get("/api/products?stock=out").json()["results"][0]
+    assert row["stock_status"] == "OUT"
+    assert row["is_low_stock"] is False
+    assert api.get("/api/products?stock=low").json()["results"][0]["is_low_stock"] is True
+
+    archived = api.get("/api/products?status=archived").json()["results"][0]
+    assert archived["stock_status"] == "NA"
+    assert archived["is_low_stock"] is False
+    service = api.get("/api/products?kind=NON_STOCK").json()["results"][0]
+    assert service["stock_status"] == "NA"
+
+    out_count = api.get("/api/products?stock=out").json()["count"]
+    low_count = api.get("/api/products?stock=low").json()["count"]
+    alias = api.get("/api/products?low_stock=true").json()
+    assert alias["count"] == out_count + low_count == 2
+    assert {row["stock_status"] for row in alias["results"]} == {"OUT", "LOW"}
+
+    assert api.get("/api/products?stock=maybe").status_code == 400
 
 
 def test_the_product_list_searches_name_and_sku():

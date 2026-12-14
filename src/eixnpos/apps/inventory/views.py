@@ -53,10 +53,11 @@ class ProductListView(APIView):
     """GET/POST `/api/products` — the catalogue list and the New product form (PRD §1.7, §1.3).
 
     The list answers the PRD's search (name/SKU) and its five filters: category, supplier, kind,
-    active/archived and low-stock, 25 per page by name. `tax_category` is the one extra filter
-    the screen does not offer: it is the App Settings tax tab's archive-warning read
-    (app-settings PRD §3), so the count comes from this list rather than a settings aggregate.
-    Creation returns the detail shape so the screen can open the row it just made.
+    active/archived and stock level (`stock=out|low|ok`; `low_stock=true` remains the older alias
+    for low plus out), 25 per page by name. `tax_category` is the one extra filter the screen does
+    not offer: it is the App Settings tax tab's archive-warning read (app-settings PRD §3), so the
+    count comes from this list rather than a settings aggregate. Creation returns the detail shape
+    so the screen can open the row it just made.
     """
 
     def get(self, request):
@@ -69,6 +70,7 @@ class ProductListView(APIView):
             supplier=request.query_params.get("supplier"),
             kind=request.query_params.get("kind"),
             status=request.query_params.get("status"),
+            stock=request.query_params.get("stock"),
             low_stock=request.query_params.get("low_stock"),
             page=page,
             page_size=page_size,

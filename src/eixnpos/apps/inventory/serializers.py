@@ -61,11 +61,13 @@ class QuantityField(serializers.DecimalField):
 
 
 class ProductSerializer(serializers.Serializer):
-    """One catalogue row: identity, prices, stock and the low-stock flag (PRD §1.2, §1.7).
+    """One catalogue row: identity, prices, stock and its level (PRD §1.2, §1.7).
 
-    `is_low_stock` is the same predicate the low-stock list filters on, so a row's badge and the
-    authoritative list can never disagree. `category` is an identity pair rather than an id
-    because every product screen renders the name.
+    `stock_status` is the product's level as the service decided it — `OUT`, `LOW`, `OK` or `NA` —
+    so the list's status column renders the same four states the `stock=` filter names, and the
+    screen never re-derives a rule. `is_low_stock` stays for an older client that reads the
+    boolean; it spells low only, and nothing new should use it. `category` is an identity pair
+    rather than an id because every product screen renders the name.
     """
 
     id = serializers.IntegerField()
@@ -82,6 +84,7 @@ class ProductSerializer(serializers.Serializer):
     on_hand_qty = QuantityField()
     is_active = serializers.BooleanField()
     status = serializers.SerializerMethodField()
+    stock_status = serializers.CharField()
     is_low_stock = serializers.SerializerMethodField()
     version = serializers.IntegerField()
 
