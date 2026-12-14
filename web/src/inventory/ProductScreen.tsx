@@ -4,10 +4,12 @@
  *
  * The read is `GET /api/products/{id}`; the ledger is the paginated
  * `GET /api/products/{id}/movements`; the FIFO card is the valuation report narrowed with
- * `?product=` so the screen never sums layers itself (frontend.md §5). Editing toggles in place
- * (`?edit=1`) and PATCHes with the `version` the form loaded: a stale form is the API's `409` and
- * the panel offers Refresh, which re-reads the row and re-seeds the form — never a silent
- * overwrite (PRD §1.3, frontend.md §4).
+ * `?product=` so the screen never sums layers itself (frontend.md §5). The ledger is written per
+ * FIFO layer and read per document (PRD §3.4): the table shows one line per source document at its
+ * summed change, with the layers behind an expand control, and a page counts documents. Editing
+ * toggles in place (`?edit=1`) and PATCHes with the `version` the form loaded: a stale form is the
+ * API's `409` and the panel offers Refresh, which re-reads the row and re-seeds the form — never a
+ * silent overwrite (PRD §1.3, frontend.md §4).
  *
  * A cashier reads this screen with no write affordance. If a write is still refused (a role
  * changed underneath, a direct request), the §4 table binds the server's `403` inline.
@@ -53,6 +55,7 @@ import {
   restoreProduct,
   updateProduct,
   type Category,
+  type Movement,
   type Product,
   type ProductDraft,
 } from "./api";
@@ -419,20 +422,14 @@ export function ProductScreen() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {movements.data.results.map((movement) => (
-                      <TableRow key={movement.id} data-testid={`movement-${movement.id}`}>
-                        <TableCell>{formatShopDateTime(movement.at)}</TableCell>
-                        <TableCell align="right" data-testid={`movement-delta-${movement.id}`}>
-                          {signedQuantity(movement.qty_delta)}
-                        </TableCell>
-                        <TableCell>{sourceLabel(movement.source_type)}</TableCell>
-                        <TableCell align="right">
-                          {movement.unit_cost === null ? "—" : <Money amount={movement.unit_cost} />}
-                        </TableCell>
-                        <TableCell align="right">{formatQuantity(movement.on_hand_after)}</TableCell>
-                        <TableCell>{movement.operator_name}</TableCell>
-                        <TableCell>{movement.note ?? "—"}</TableCell>
-                      </TableRow>
+                    {movements.data.results.map((document, index) => (
+                      // A page is a set of documents: the next page's rows start closed rather
+                      // than inheriting the expansion of whatever sat at that index before.
+                      <MovementRows
+                        key={`${movementPage}:${index}`}
+                        document={document}
+                        index={index}
+                      />
                     ))}
                   </TableBody>
                 </Table>
@@ -497,6 +494,104 @@ export function ProductScreen() {
       />
     </Stack>
   );
+}
+
+/**
+ * One ledger line as the screen reads it: a source document, not a FIFO layer (PRD §3.4, spec §8).
+ *
+ * The row carries the document's own figures — the summed change, the latest layer's resulting
+ * on-hand — because the server already folded them. A document written over more than one FIFO
+ * layer opens an expansion listing each layer's time, change, cost and resulting on-hand, indented
+ * under it; a single-layer document has nothing behind it, so it carries no control at all. The
+ * expansion is a labelled button, never an icon alone, and `aria-expanded` tells a screen reader
+ * whether the layers below are showing.
+ */
+function MovementRows({ document, index }: { document: Movement; index: number }) {
+  const [open, setOpen] = useState(false);
+  const layers = document.movements;
+  const panelId = `movement-layers-${index}`;
+
+  return (
+    <>
+      <TableRow data-testid="movement-row">
+        <TableCell>
+          {/* The control sits under the instant, not beside it: every row's time stays on the
+              same left edge, and the column does not widen for the documents that can expand. */}
+          <Typography variant="body2">{formatShopDateTime(document.at)}</Typography>
+          {layers.length > 1 ? (
+            <Button
+              size="small"
+              aria-expanded={open}
+              aria-controls={open ? panelId : undefined}
+              onClick={() => setOpen((current) => !current)}
+              data-testid="movement-expand"
+              sx={{ px: 0, minWidth: 0 }}
+            >
+              {open ? "Hide layers" : `Show ${layers.length} layers`}
+            </Button>
+          ) : null}
+        </TableCell>
+        <TableCell align="right" data-testid="movement-delta">
+          {signedQuantity(document.qty_delta)}
+        </TableCell>
+        <TableCell>{sourceLabel(document.source_type)}</TableCell>
+        <TableCell align="right" data-testid="movement-cost">
+          {documentUnitCost(document)}
+        </TableCell>
+        <TableCell align="right">{formatQuantity(document.on_hand_after)}</TableCell>
+        <TableCell>{document.operator_name}</TableCell>
+        <TableCell>{document.note ?? "—"}</TableCell>
+      </TableRow>
+      {open ? (
+        <TableRow id={panelId} data-testid="movement-layers">
+          <TableCell colSpan={7} sx={{ py: 0.5, pl: 6 }}>
+            <Table
+              size="small"
+              aria-label="Layer movements"
+              sx={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              <TableHead>
+                <TableRow>
+                  <TableCell>When</TableCell>
+                  <TableCell align="right">Change</TableCell>
+                  <TableCell align="right">Unit cost</TableCell>
+                  <TableCell align="right">On hand after</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {layers.map((layer) => (
+                  <TableRow key={layer.id} data-testid="movement-layer">
+                    <TableCell>{formatShopDateTime(layer.at)}</TableCell>
+                    <TableCell align="right">{signedQuantity(layer.qty_delta)}</TableCell>
+                    <TableCell align="right">
+                      {layer.unit_cost === null ? "—" : <Money amount={layer.unit_cost} />}
+                    </TableCell>
+                    <TableCell align="right">{formatQuantity(layer.on_hand_after)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableCell>
+        </TableRow>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The document's cost, or honestly why it has none (PRD §3.4, spec §8).
+ *
+ * The server reports `unit_cost: null` both for "no cost at all" and for "the layers disagree",
+ * so the layers decide which the operator is told: different costs read "mixed" rather than an
+ * average or one layer's figure, and a document with no cost anywhere reads "—". Nothing here is
+ * summed or averaged — both figures come from the response.
+ */
+function documentUnitCost(document: Movement): React.ReactNode {
+  if (document.unit_cost !== null) {
+    return <Money amount={document.unit_cost} />;
+  }
+  const distinct = new Set(document.movements.map((layer) => layer.unit_cost));
+  return distinct.size > 1 ? "mixed" : "—";
 }
 
 /** The read-only master data, with no stock figures for a non-stock product (PRD §1.1, §1.2). */

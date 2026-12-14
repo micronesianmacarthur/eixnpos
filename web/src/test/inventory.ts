@@ -9,6 +9,7 @@
 import type {
   Category,
   Movement,
+  MovementLine,
   Page,
   Product,
   SupplierRow,
@@ -127,9 +128,25 @@ export const SUPPLIERS: SupplierRow[] = [
 
 export const SUPPLIER_PAGE = page(SUPPLIERS, { page_size: 100 });
 
-export function movement(overrides: Partial<Movement> = {}): Movement {
+/** One FIFO layer behind a ledger document: the row the expansion lists (PRD §3.4). */
+export function movementLine(overrides: Partial<MovementLine> = {}): MovementLine {
   return {
     id: 901,
+    at: "2026-12-12T14:32:00+11:00",
+    qty_delta: "10.000",
+    unit_cost: "1.20",
+    on_hand_after: "24.000",
+    ...overrides,
+  };
+}
+
+/**
+ * One ledger document, as the server folds it: the summed change, the latest layer's on-hand and
+ * the layers themselves nested oldest first (PRD §3.4). `unit_cost` is the shared cost, or `null`
+ * when the layers disagree — the screen prints "mixed".
+ */
+export function movement(overrides: Partial<Movement> = {}): Movement {
+  return {
     at: "2026-12-12T14:32:00+11:00",
     qty_delta: "10.000",
     source_type: "RECEIVE",
@@ -139,25 +156,32 @@ export function movement(overrides: Partial<Movement> = {}): Movement {
     operator_id: 2,
     operator_name: "Mary Manager",
     note: null,
+    movements: [movementLine()],
     ...overrides,
   };
 }
 
-/** Page 1 of a two-page ledger: the newest movement first, as the server orders it. */
+/** Page 1 of a two-page ledger: the newest document first, as the server orders it. */
 export const MOVEMENT_PAGE = page(
   [
     movement(),
     movement({
-      id: 900,
       at: "2026-12-11T09:05:00+11:00",
       qty_delta: "-2.000",
       source_type: "SALE",
       source_id: 88,
-      unit_cost: "1.20",
       on_hand_after: "14.000",
       operator_id: 3,
       operator_name: "Carl Cashier",
       note: "SALE 000123",
+      movements: [
+        movementLine({
+          id: 900,
+          at: "2026-12-11T09:05:00+11:00",
+          qty_delta: "-2.000",
+          on_hand_after: "14.000",
+        }),
+      ],
     }),
   ],
   { count: 12, pages: 2, page_size: 10 },
