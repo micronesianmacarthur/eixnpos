@@ -140,11 +140,13 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     element: <ReceiveScreen />,
   },
   // `/repack` and `/opening-stock` are top-level in §2's table, not children of `/inventory`.
+  // Executing a repack is every signed-in role's business (inventory PRD §4.5, spec §8); only the
+  // mapping write is manager/admin, and the screen gates that itself.
   {
     path: "/repack",
     screen: "Repack",
     owner: "docs/prd/inventory.md",
-    guard: "staff",
+    guard: "auth",
     element: <RepackScreen />,
   },
   {

@@ -20,7 +20,7 @@ import {
   PLAN,
   REVERSE_PLAN,
 } from "../test/stock";
-import { renderApp } from "../test/render";
+import { cashier, manager, renderApp, signedIn } from "../test/render";
 import type { Product } from "./api";
 import type { RepackMapping, RepackPlan } from "./stockApi";
 
@@ -437,5 +437,62 @@ describe("the repack screen", () => {
     // The draft keeps what was entered.
     expect(within(form).getByLabelText(/Child units per 1/)).toHaveValue("20");
     expect(within(form).getByTestId("chosen-child")).toHaveTextContent("PIECE OF WATER");
+  });
+
+  it('lets a cashier open, preview and execute with no mapping control (spec §9 "Repack access")', async () => {
+    const user = userEvent.setup();
+    // The route guard is `auth`, not `staff`, so the cashier lands on the screen, not on /403.
+    renderApp({ route: "/repack", session: signedIn(cashier()), withProbe: true });
+    expect(screen.getByRole("heading", { level: 1, name: "Repack" })).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/repack$/);
+
+    // The edge, both directions and the preview are the cashier's to work with.
+    await chooseMappedItem(user);
+    expect(within(screen.getByTestId("mapping-picker")).getAllByRole("radio")).toHaveLength(1);
+    await previewQuantity(user, "12");
+
+    // A definition is a manager's authority (PRD §4.5): no create, no edit, nothing to press.
+    expect(screen.queryByTestId("add-mapping")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("define-mapping")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mapping-form")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("confirm-repack"));
+    await user.click(
+      within(await screen.findByTestId("confirm-repack-dialog")).getByTestId("execute-repack"),
+    );
+
+    await waitFor(() => expect(executions).toHaveLength(1));
+    expect(executions[0]?.body).toEqual({ mapping_id: 7, qty: "12.000", direction: "FORWARD" });
+    expect(await screen.findByTestId("repack-audit")).toHaveTextContent("audit #1234");
+    // Nothing was ever defined by this operator, and nothing could have been.
+    expect(mappingCreates).toHaveLength(0);
+  });
+
+  it("tells a cashier an unmapped product is a manager's job, as a state and not an error", async () => {
+    mappings = [];
+    const user = userEvent.setup();
+    renderApp({ route: "/repack", session: signedIn(cashier()) });
+
+    await chooseItem(user);
+
+    const state = await screen.findByTestId("no-mapping");
+    expect(state).toHaveTextContent("CARTON OF WATER has no mapping yet.");
+    expect(screen.getByTestId("no-mapping-hint")).toHaveTextContent(/ask one to map it/i);
+    // Nothing failed and nothing is offered: no alert, no create, no inline form.
+    expect(within(state).queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("define-mapping")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("add-mapping")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mapping-form")).not.toBeInTheDocument();
+    // The screen still works: without an edge there is no quantity to enter and nothing to confirm.
+    expect(screen.queryByTestId("repack-qty")).not.toBeInTheDocument();
+    expect(screen.getByTestId("confirm-repack")).toBeDisabled();
+  });
+
+  it("keeps the mapping create for a manager (inventory spec §8)", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/repack", session: signedIn(manager()) });
+    await chooseMappedItem(user);
+
+    expect(screen.getByTestId("add-mapping")).toBeInTheDocument();
   });
 });

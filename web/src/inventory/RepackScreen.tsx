@@ -14,6 +14,13 @@
  * is manager/admin work and stays available for an item that already parents one, so a chain is
  * extended without editing what is there (§4.2, §4.7). Executing is the same screen, and the audit
  * id the execution answers is what the confirmation reports (PRD §4.5).
+ *
+ * **Executing is open to every signed-in role** (PRD §4.5, spec §8): a cashier gets the directions,
+ * the edge list, the quantity, the preview and Confirm. What a cashier does not get is a way to
+ * define a mapping — **Add another mapping** and the inline form are manager/admin only, because a
+ * definition is their authority (§4.2); the server refuses the write anyway, and hiding it is what
+ * stops a refusal the operator cannot act on. An item a cashier has no edge for is a state, not an
+ * error: the screen says a manager defines it, and offers nothing to click.
  */
 
 import Alert from "@mui/material/Alert";
@@ -46,6 +53,7 @@ import { ErrorPanel, ErrorSurface } from "../api/ErrorPanel";
 import { presentApiError, type PresentedError } from "../api/errors";
 import { newIntentKey, useIntentKey } from "../api/idempotency";
 import { invalidateResources, useResourceQuery } from "../api/query";
+import { useSession } from "../auth/AuthProvider";
 import { UppercaseTextField } from "../input/UppercaseTextField";
 import { Money } from "../money/Money";
 import { formatQuantity } from "../quantity/quantity";
@@ -53,6 +61,7 @@ import { useDebouncedValue } from "../sale/useDebouncedValue";
 import { StockedProductSearch } from "./StockedProductSearch";
 import { formatShopDateTime } from "../time/time";
 import { fetchCategories, type Category, type Product } from "./api";
+import { canWrite } from "./catalogue";
 import {
   createRepackMapping,
   executeRepack,
@@ -85,6 +94,9 @@ import {
 export function RepackScreen() {
   const queryClient = useQueryClient();
   const intent = useIntentKey("inventory.repack");
+  const session = useSession();
+  /** Defining a mapping is manager/admin work; executing is not (PRD §4.5, spec §8). */
+  const staff = canWrite(session.status === "authenticated" ? session.user.role : undefined);
 
   const [direction, setDirection] = useState<Direction>("FORWARD");
   const [item, setItem] = useState<Product | null>(null);
@@ -340,7 +352,7 @@ export function RepackScreen() {
                   />
                 ) : null}
 
-                {creating ? (
+                {staff && creating ? (
                   <MappingForm
                     parent={item}
                     draft={draft}
@@ -358,31 +370,25 @@ export function RepackScreen() {
                     saving={create.isPending}
                   />
                 ) : edges.length > 0 ? (
-                  <Box>
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      onClick={openMappingForm}
-                      data-testid="add-mapping"
-                    >
-                      Add another mapping
-                    </Button>
-                  </Box>
-                ) : (
-                  <Stack spacing={1} data-testid="no-mapping">
-                    <Typography variant="body2">{item.name} has no mapping yet.</Typography>
+                  staff ? (
                     <Box>
                       <Button
                         variant="outlined"
                         size="small"
                         onClick={openMappingForm}
-                        data-testid="define-mapping"
+                        data-testid="add-mapping"
                       >
-                        Define mapping
+                        Add another mapping
                       </Button>
                     </Box>
-                    {mappings.error ? <ErrorPanel error={mappings.error} /> : null}
-                  </Stack>
+                  ) : null
+                ) : (
+                  <NoMappingYet
+                    name={item.name}
+                    canDefine={staff}
+                    error={mappings.error}
+                    onDefine={openMappingForm}
+                  />
                 )}
               </Stack>
             )}
@@ -559,6 +565,50 @@ function MappingPicker({
         Every edge the item belongs to is listed; select the one to work with. A product may be
         the child of one edge and the parent of another.
       </Typography>
+    </Stack>
+  );
+}
+
+/**
+ * The state an item no edge names yet is in (PRD §4.7 item 2, spec §8).
+ *
+ * For a manager it is the way into the inline create. For a cashier it is a statement, not a
+ * failure: defining a mapping is not their authority (PRD §4.5), so nothing here is clickable —
+ * the item simply is not mapped yet, and a manager is who changes that. A read that failed is
+ * still an error, shown beneath it for every role.
+ */
+function NoMappingYet({
+  name,
+  canDefine,
+  error,
+  onDefine,
+}: {
+  name: string;
+  canDefine: boolean;
+  error: unknown;
+  onDefine: () => void;
+}) {
+  return (
+    <Stack spacing={1} data-testid="no-mapping">
+      <Typography variant="body2">{name} has no mapping yet.</Typography>
+      {canDefine ? (
+        <Box>
+          <Button
+            variant="outlined"
+            size="small"
+            onClick={onDefine}
+            data-testid="define-mapping"
+          >
+            Define mapping
+          </Button>
+        </Box>
+      ) : (
+        <Typography variant="body2" color="text.secondary" data-testid="no-mapping-hint">
+          A manager defines what a product becomes — ask one to map it. Once it is mapped, its
+          edges, the quantity and the preview appear here.
+        </Typography>
+      )}
+      {error ? <ErrorPanel error={error} /> : null}
     </Stack>
   );
 }

@@ -234,15 +234,18 @@ export function InventoryScreen() {
           <Button component={Link} to="/inventory/adjustments" data-testid="open-adjustments">
             Stock counts
           </Button>
+          {/* Executing a repack is every signed-in role's job; only the mapping write is staff's,
+              and the screen hides that itself (inventory PRD §4.5, spec §8). */}
+          <Button component={Link} to="/repack" data-testid="open-repack">
+            Repack
+          </Button>
           {staff ? (
             <>
-              {/* The three stock flows live on their own routes (frontend.md §2); Inventory is
-                  the area that owns them, so this is the internal navigation base.md allows. */}
+              {/* The stock flows that commit stock live on their own routes (frontend.md §2);
+                  Inventory is the area that owns them, so this is the internal navigation
+                  base.md allows. */}
               <Button component={Link} to="/inventory/receive" data-testid="open-receive">
                 Receive stock
-              </Button>
-              <Button component={Link} to="/repack" data-testid="open-repack">
-                Repack
               </Button>
               <Button component={Link} to="/opening-stock" data-testid="open-opening-stock">
                 Opening stock

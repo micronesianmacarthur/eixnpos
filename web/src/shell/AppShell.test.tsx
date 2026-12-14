@@ -268,4 +268,9 @@ describe("the route table", () => {
     const staffOnly = MENU_ENTRIES.filter((entry) => !entry.roles.includes("CASHIER"));
     expect(staffOnly.map((entry) => entry.label)).toEqual(["Users", "App Settings"]);
   });
+
+  it("guards /repack with auth, so every role may execute (inventory spec §8)", () => {
+    // Only the mapping write is manager/admin; the screen hides that itself.
+    expect(ROUTE_TABLE.find((route) => route.path === "/repack")?.guard).toBe("auth");
+  });
 });
