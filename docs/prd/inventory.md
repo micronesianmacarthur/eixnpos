@@ -134,6 +134,9 @@ A product shall have, at minimum:
 
 - The system shall provide basic category management (create, rename, list; archive/disable optional but preferred) in Inventory.
 - Receiving and product create/edit shall allow selecting an existing category; inline category quick-create is allowed as a convenience.
+- **Receiving carries a `+ Category` quick action** beside the category selector of every line that creates a product. It opens a name-only dialog, creates the category and selects it on that line — no navigation, no page reload, and the rows, the header and the product search already on screen survive untouched. Cancelling changes nothing.
+- **A name that already exists is never merged silently.** The dialog names the existing category and offers to select it instead, exactly as **New supplier** does for a supplier. The unique category name (trimmed and uppercased) is the server's rule; the dialog only presents the choice.
+- A category created this way is an ordinary category: the same naming rule, the same rename/archive behaviour, and the next product minted from it takes its letters for the SKU.
 - Category changes shall not retroactively rewrite existing product SKUs.
 
 #### 1.7 Product list and low-stock visibility
@@ -221,7 +224,7 @@ There is no purchase-order field in v1.
 **Card C — lines**
 
 - Heading row: "Items" and a live counter ("3 items").
-- One row per line, each with: **Product** (per-line search/combobox, never the full catalogue), or **New product** mode (name, category, and the non-stock and variable-weight toggles); **Quantity** (3dp); **Cost price**; **Retail price** with a "Suggested: $x" hint derived from the default margin and never auto-filled; **Minimum stock level**; **Update master** (§2.7); and a remove control, disabled when only one line remains.
+- One row per line, each with: **Product** (per-line search/combobox, never the full catalogue), or **New product** mode (name, category with a **+ Category** button, and the non-stock and variable-weight toggles); **Quantity** (3dp); **Cost price**; **Retail price** with a "Suggested: $x" hint derived from the default margin and never auto-filled; **Minimum stock level**; **Update master** (§2.7); and a remove control, disabled when only one line remains.
 - Footer: **Add line**, a display-only "Total cost: $x.xx" (the sum of quantity × cost across lines; the server recomputes it), and **Receive**.
 - One valid line is required; fully blank lines are ignored at post.
 - Filling from search leaves quantity empty on purpose — the quantity is the one number a machine cannot know.
