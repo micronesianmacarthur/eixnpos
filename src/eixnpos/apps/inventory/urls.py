@@ -50,6 +50,18 @@ urlpatterns = [
         views.ProductMovementsView.as_view(),
         name="inventory-product-movements",
     ),
+    # Opening stock's CSV screen: the one import route (dry run and commit) and the template
+    # download the screen links to (PRD §5, spec §7). Neither is a second parser.
+    path(
+        "opening-stock/import",
+        views.OpeningStockImportView.as_view(),
+        name="inventory-opening-stock-import",
+    ),
+    path(
+        "opening-stock/template",
+        views.OpeningStockTemplateView.as_view(),
+        name="inventory-opening-stock-template",
+    ),
     # Categories: archive only, no restore route (spec §7). `lookup` sits beside the `<int:pk>`
     # detail route in the spec's order; declared first so the table reads as the spec writes it.
     path("categories", views.CategoryListView.as_view(), name="inventory-categories"),

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -35,7 +35,7 @@ from rest_framework.views import APIView
 from eixnpos.core import pagination
 from eixnpos.core.auth import require_role
 
-from . import adjustments, serializers, services
+from . import adjustments, errors, serializers, services
 from .models import AdjustmentState, Category, OwnerContribution, Product, ReceivingRecord
 
 #: Every active account may read the inventory screens' data (PRD "Users and permissions").
@@ -211,6 +211,83 @@ class ProductMovementsView(APIView):
         page, page_size = _page_params(request)
         rows = services.product_movements(pk, page=page, page_size=page_size)
         return Response(_serialized_page(rows, serializers.MovementDocumentSerializer))
+
+
+# ------------------------------------------------------------------- opening-stock CSV (PRD §5)
+
+
+class OpeningStockImportView(APIView):
+    """POST `/api/opening-stock/import` — the CSV screen's one route, two modes (PRD §5, spec §7).
+
+    `?dry_run=1` answers the per-row verdicts and writes nothing; a plain POST commits the same
+    file all-or-nothing in one transaction. Both modes call `services.opening_stock_import`, so
+    the preview and the commit are one validation pass and the screen's Commit cannot fail for a
+    reason the preview had the information to show. A refused file answers `422
+    opening_stock_invalid` carrying the same `rows`, which is what keeps the preview on screen;
+    re-submitting a file that already committed answers `replayed: true` with an empty batch,
+    because the run is idempotent under `inventory.opening_stock` (§6).
+
+    This screen is manager/admin (PRD "Users and permissions": Opening stock), so the route is
+    as well — the client parses nothing and never decides a verdict.
+    """
+
+    def post(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": ["Choose a CSV file."]})
+        dry_run = (request.query_params.get("dry_run") or "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        try:
+            result = services.opening_stock_import(
+                request.user,
+                upload.read(),
+                dry_run=dry_run,
+                idempotency_key=_idempotency_key(request),
+            )
+        except errors.OpeningStockCsvError as exc:
+            raise ValidationError({"file": [str(exc)]}) from None
+
+        payload: dict[str, Any] = {
+            "rows": [row.as_dict() for row in result.rows],
+            "ok_count": result.ok_count,
+            "error_count": result.error_count,
+        }
+        if dry_run:
+            return Response(payload)
+        return Response(
+            {
+                **payload,
+                "committed": not result.replayed,
+                "replayed": result.replayed,
+                "lines": [line.as_dict() for line in result.lines],
+                "line_count": len(result.lines),
+                "total_cost": str(result.total_cost),
+            }
+        )
+
+
+class OpeningStockTemplateView(APIView):
+    """GET `/api/opening-stock/template` — the importer's own header as a CSV download (§7).
+
+    The body is `OPENING_STOCK_COLUMNS` joined as the header row and **nothing else**: an example
+    row inside the template would import a fake product the first time someone filled the file in
+    and pressed Commit. The header is generated from the parser's own list, never kept as a
+    second copy beside it, so the template and the importer cannot disagree.
+
+    `\\r\\n` endings are what Excel expects; UTF-8 without a BOM keeps the first column's name
+    clean, and the parser strips a BOM if a spreadsheet adds one back.
+    """
+
+    def get(self, request):
+        require_role(request.user, *WRITE_ROLES)
+        body = ",".join(services.OPENING_STOCK_COLUMNS) + "\r\n"
+        response = HttpResponse(body.encode("utf-8"), content_type="text/csv")
+        response["Content-Disposition"] = 'attachment; filename="opening-stock-template.csv"'
+        return response
 
 
 # ------------------------------------------------------------------------------------ categories
