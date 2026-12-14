@@ -345,6 +345,12 @@ describe("the till's keyboard map", () => {
     expect(within(dialog).getByText("F4")).toBeInTheDocument();
     // The help states F3's selection, not just its focus (spec §7's Shortcuts).
     expect(within(dialog).getByText(/selecting its quantity/)).toBeInTheDocument();
+    // F5 is the till's Cash received field, listed in PRD §11's order: after F4, before Enter.
+    expect(within(dialog).getByText("F5")).toBeInTheDocument();
+    expect(within(dialog).getByText(/cash received/i)).toBeInTheDocument();
+    const listed = dialog.textContent ?? "";
+    expect(listed.indexOf("F4")).toBeLessThan(listed.indexOf("F5"));
+    expect(listed.indexOf("F5")).toBeLessThan(listed.indexOf("Enter"));
   });
 
   it("F3 focuses the first line and Delete asks before removing it", async () => {
@@ -380,6 +386,54 @@ describe("the till's keyboard map", () => {
     // No line to focus, so nothing took focus and the cart still says it is empty.
     expect(screen.queryByLabelText(/^Quantity for /)).not.toBeInTheDocument();
     expect(screen.getByText(/The cart is empty/)).toBeInTheDocument();
+  });
+
+  it("F5 focuses Cash received, cancels the browser's reload and opens no panel", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale" });
+    await addCoffee(user);
+
+    const cash = screen.getByLabelText("Cash received") as HTMLInputElement;
+    cash.blur();
+    expect(cash).not.toHaveFocus();
+
+    // F5 is the browser's reload: the shortcut has to cancel it (PRD §11).
+    const event = new KeyboardEvent("keydown", { key: "F5", cancelable: true, bubbles: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+
+    expect(cash).toHaveFocus();
+    // The field takes the amount directly; F5 does not open the tender panel (PRD §11, spec §7).
+    expect(screen.queryByRole("dialog", { name: "Tenders" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("F5 is ignored while a dialog owns the focus", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    renderApp({ route: "/sale" });
+    await addCoffee(user);
+
+    const dialog = await openTenders();
+    const card = within(dialog).getByLabelText("Card amount");
+    await user.click(card);
+    expect(card).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "F5" });
+
+    // A modal owns the focus: F5 neither takes it nor reaches the till behind the panel.
+    expect(card).toHaveFocus();
+    expect(screen.getByLabelText("Cash received")).not.toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Tenders" })).toBeInTheDocument();
+
+    // The shortcut itself is live — the panel is what suppressed it, not a dead key.
+    await user.click(within(dialog).getByRole("button", { name: "Back to cart" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Tenders" })).not.toBeInTheDocument(),
+    );
+    fireEvent.keyDown(window, { key: "F5" });
+    expect(screen.getByLabelText("Cash received")).toHaveFocus();
   });
 });
 
