@@ -76,6 +76,7 @@ All text input is uppercased on keystroke as the operator types. The only except
 - **Amounts are `DECIMAL(12,2)`** and render as 2dp strings at the API boundary (`"1234.50"`); the frontend parses them into a decimal type and never uses binary floating point for money ([ADR 0013](adr/0013-money-storage.md)).
 - **Quantities are `DECIMAL(10,3)`**, percentages `DECIMAL(5,2)`.
 - **Rounding is half-up at money boundaries**; internal cost calculations may carry more precision and are rounded only when an amount is stored.
+- **A leading zero may be omitted when an amount is typed.** `.1`, `.10`, `0.1` and `0.10` are the same amount and every money input accepts all four; the value is normalised to its 2dp form on submit, so the API still receives `0.10`. No screen may require the zero, and no validation message may say otherwise.
 - **Aggregates are computed in SQL**, so a total always describes the filtered set rather than the loaded page.
 - One currency per install; every amount is understood in the shop's currency ([Deployment profile](#deployment-profile)).
 

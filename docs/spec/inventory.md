@@ -96,7 +96,9 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 
 The new-product row's category is the `GET /api/categories` select plus a **+ Category** button (PRD §1.6, the **New supplier** pattern of suppliers spec §2): `CategoryQuickCreate` is a name-only dialog that posts `POST /api/categories`, selects the created row on that line and closes. A `409 category_exists` offers **Use this category** with the id the refusal names; nothing is merged. The dialog never navigates, so the header, the search and every other line keep their state, and a failed post leaves the dialog open with the field error beside the name.
 
-**Repack** (`/inventory/repack`, two columns, per PRD §4.7): `DirectionSwitch`, `MappingPicker` (read-only when it exists, inline create when it does not, manager/admin only), `QuantityInput`, `RepackPreview` (layers consumed and created, resulting unit cost — no editable cost), `Confirm`. The preview is a server response, not a client calculation: the same code path that will execute produces the numbers the operator approves.
+**Repack** (`/inventory/repack`, two columns, per PRD §4.7): `DirectionSwitch`, `MappingPicker` — an edge list of every mapping that names the item on either side, selectable, with the inline create when the item is not yet the parent of any mapping and **Add another mapping** always available, manager/admin only for writes — `QuantityInput`, `RepackPreview` (layers consumed and created, resulting unit cost — no editable cost), `Confirm`. The preview is a server response, not a client calculation: the same code path that will execute produces the numbers the operator approves.
+
+The picker keeps a selected mapping id, never "the item's mapping": `GET /api/repacks/mappings?product=<id>` answers every edge (spec §7), and the preview and the execution carry that id plus a direction. The item's role in the selected edge decides the labels — parent ⇒ forward "open", child ⇒ reverse "assemble" — so a product in the middle of a chain can be opened from above and assembled from below without the screen confusing the two. A chain is extended by mapping the middle product as the parent of a new edge (`POST /api/repacks/mappings`); the service already allows it, and nothing about the first edge is edited.
 
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
 
@@ -122,6 +124,9 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Category duplicate | `BEVERAGES` then `beverages ` → `409 category_exists` naming the existing id; **Use this category** selects it and creates nothing |
 | Category lookup | `GET /api/categories/lookup?name=` trims and uppercases before comparing; a miss answers `{exists: false}` with no id |
 | Repack preview | server-computed; cost read-only; switching direction swaps which side is consumed |
+| Repack chain | an item in the middle of a chain (`CARTON → PACK`, `PACK → PIECE`) lists both edges; a third edge is created with the middle product as parent, and neither the first edge nor its stock changes |
+| Repack edges | the picker never treats a product's first edge as "the" mapping: selecting an edge changes both direction labels, and preview/execute carry that edge's id |
+| Money input forms | `.1`, `.10`, `0.1` and `0.10` are accepted wherever cost, retail or tender is typed, and submit as `0.10`; no screen rejects an omitted leading zero (base.md "Money conventions") |
 
 ## 10. Decisions where the PRD is silent
 

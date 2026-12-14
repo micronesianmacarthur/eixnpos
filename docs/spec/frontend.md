@@ -63,6 +63,7 @@ One module, `web/src/api/client.ts`, used by every screen:
 ## 5. Money, quantity, time
 
 - Money crosses the API as a **string** (`"1234.50"`) and is parsed with **big.js**; it is never put into a JS `number` ([ADR 0013](../adr/0013-money-storage.md)).
+- **Input accepts the leading-dot forms.** `.1`, `.10`, `0.1` and `0.10` are all valid entries in every money field; the parser's pattern allows an omitted integer part and the submit path normalises with `toFixed(2)`, so the payload is still the canonical 2dp string ([`../base.md`](../base.md) "Money conventions").
 - **The client never computes a total that matters.** Sale total, pagination totals, expected cash, variance value and stock value all come from the server. A client-side subtotal may exist only as a display hint and is never submitted.
 - Formatting is one helper: currency code from App Settings, 2dp, `Intl.NumberFormat` on a fixed string.
 - The shell's settings read is GET /api/shop (public: business_name, logo_url, currency, timezone), not /api/settings/localisation, which a cashier is refused; the management tabs keep their roles.
