@@ -41,7 +41,28 @@ export function buildTheme(mode: ThemeMode): Theme {
     },
     components: {
       MuiCssBaseline: {
-        styleOverrides: { body: { backgroundColor: surfaces.background } },
+        styleOverrides: {
+          body: { backgroundColor: surfaces.background },
+          // frontend.md §7 "Links look like text": a navigational link takes its row's text colour,
+          // not a link blue and never the browser's visited purple; on hover and on keyboard focus
+          // it turns the theme's primary with an underline (§7, base.md "Navigation" — colour is
+          // never the only signal). Focus keeps the app's focus-visible outline: this rule adds the
+          // underline beside it and never declares `outline`.
+          //
+          // MUI's own controls keep the colour their component paints: a contained Button rendered
+          // with `component={Link}` carries its own colour, and `a:visited` (0,1,1) would outrank
+          // the component class (0,1,0). The exclusion belongs in the selector, not in source order.
+          'a:not([class*="MuiButton-root"]):not([class*="MuiIconButton-root"])': {
+            color: "inherit",
+            textDecoration: "none",
+            "&:visited": { color: "inherit" },
+            "&:hover, &:focus-visible": {
+              // brand.primary is what `palette.primary.main` is set to above.
+              color: brand.primary,
+              textDecoration: "underline",
+            },
+          },
+        },
       },
       MuiButton: {
         defaultProps: { disableElevation: true },
