@@ -270,14 +270,14 @@ def test_the_payload_carries_every_card_and_nothing_else():
         "last_session",
         "top5",
         "chart",
-        "low_stock",
+        "stock",
         "backup",
     }
     assert body["session"] is None
     assert body["last_session"] is None
     assert body["backup"] is None
     assert body["top5"] == {"today": [], "week": [], "month": []}
-    assert body["low_stock"] == {"count": 0}
+    assert body["stock"] == {"out": 0, "low": 0}
     assert len(body["chart"]["points"]) == 30
 
 
@@ -526,11 +526,16 @@ def test_a_2340_local_sale_lands_in_that_local_day_not_the_next():
     }
 
 
-# ---------------------------------------------------------------------- §5 low stock and backup
+# ---------------------------------------------------------------------- §5 stock alerts and backup
 
 
-def test_low_stock_count_is_the_inventory_definition_not_a_second_one():
-    """§5, §7 Low stock: the payload's count equals the owner's list length."""
+def test_stock_alerts_are_the_inventory_definitions_not_a_second_copy():
+    """§5, §7 Stock alerts: each figure equals the owner's list length, and the two never overlap.
+
+    The fixture gives one row of each state: below and at the minimum are low, above it is not,
+    a non-stock and an archived row are neither, and the zero-on-hand row with no minimum is out —
+    never low (dashboard PRD "Out of stock").
+    """
     make_product("BELOW", on_hand="1.000", minimum="5.000")
     make_product("AT", on_hand="5.000", minimum="5.000")
     make_product("ABOVE", on_hand="6.000", minimum="5.000")
@@ -538,12 +543,14 @@ def test_low_stock_count_is_the_inventory_definition_not_a_second_one():
     make_product("NO MINIMUM", on_hand="0.000", minimum="0.000")
     make_product("ARCHIVED", on_hand="1.000", minimum="5.000", active=False)
 
-    count = inventory_services.low_stock_count()
+    out_count = inventory_services.out_of_stock_count()
+    low_count = inventory_services.low_stock_count()
     body = get_dashboard()
 
-    assert count == 2
-    assert body["low_stock"] == {"count": 2}
-    assert body["low_stock"]["count"] == len(inventory_services.low_stock())
+    assert (out_count, low_count) == (1, 2)
+    assert body["stock"] == {"out": out_count, "low": low_count}
+    assert body["stock"]["out"] == len(inventory_services.out_of_stock())
+    assert body["stock"]["low"] == len(inventory_services.low_stock())
 
 
 def test_no_backup_yet_renders_null():

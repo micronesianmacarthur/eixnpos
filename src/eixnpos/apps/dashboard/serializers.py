@@ -135,6 +135,13 @@ class BackupSerializer(serializers.Serializer):
     status = serializers.CharField()
 
 
+class StockSerializer(serializers.Serializer):
+    """The Stock alerts card's two counts (§5); the card links each to its filtered catalogue."""
+
+    out = serializers.IntegerField()
+    low = serializers.IntegerField()
+
+
 class DashboardSerializer(serializers.Serializer):
     """§1's payload, one field per card."""
 
@@ -143,9 +150,5 @@ class DashboardSerializer(serializers.Serializer):
     last_session = LastSessionSerializer(allow_null=True)
     top5 = Top5Serializer()
     chart = ChartSerializer()
-    low_stock = serializers.SerializerMethodField()
+    stock = StockSerializer()
     backup = BackupSerializer(allow_null=True)
-
-    def get_low_stock(self, dashboard) -> dict[str, int]:
-        """The count card is one number under its own key (`{"count": 4}`)."""
-        return {"count": dashboard.low_stock}
