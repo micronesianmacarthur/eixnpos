@@ -11,6 +11,7 @@ import type {
   ReceivingSummary,
   SupplierAuditEntry,
   SupplierDetail,
+  SupplierProduct,
   SupplierRow,
 } from "../suppliers/api";
 
@@ -69,7 +70,27 @@ export const RECEIVING: ReceivingSummary = {
   total_cost: "240.00",
 };
 
-/** The full record the panel and the edit form read. */
+/** One product defaulting to the supplier, as PRD §4.2 card 2 lists it. */
+export const SUPPLIED_PRODUCT: SupplierProduct = {
+  id: 17,
+  sku: "acme-0001",
+  name: "OIL 5L",
+  on_hand_qty: "4.500",
+};
+
+/**
+ * The card's rows: twelve, because `ACME.active_product_count` says twelve and the API keeps the
+ * count and the list on one predicate — a fixture where the two disagree would prove nothing.
+ */
+export const SUPPLIED_PRODUCTS: SupplierProduct[] = Array.from({ length: 12 }, (_value, index) => ({
+  ...SUPPLIED_PRODUCT,
+  id: 17 + index,
+  sku: `acme-${String(index + 1).padStart(4, "0")}`,
+  name: index === 0 ? SUPPLIED_PRODUCT.name : `PRODUCT ${index + 1}`,
+  on_hand_qty: index === 0 ? SUPPLIED_PRODUCT.on_hand_qty : "0.000",
+}));
+
+/** The full record the detail page and the edit form read. */
 export function supplierDetail(overrides: Partial<SupplierDetail> = {}): SupplierDetail {
   return {
     ...ACME,
@@ -78,6 +99,7 @@ export function supplierDetail(overrides: Partial<SupplierDetail> = {}): Supplie
     notes: "DELIVERS TUESDAYS",
     created_at: "2026-11-01T08:00:00+11:00",
     updated_at: "2026-12-10T09:05:00+11:00",
+    products: SUPPLIED_PRODUCTS,
     recent_receivings: [RECEIVING],
     ...overrides,
   };
@@ -92,6 +114,7 @@ export const ISLAND_DETAIL = supplierDetail({
   notes: null,
   active_product_count: 0,
   last_receiving_at: null,
+  products: [],
   recent_receivings: [],
 });
 

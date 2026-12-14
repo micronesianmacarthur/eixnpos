@@ -199,16 +199,8 @@ def recent_receivings(
     (spec §2.1 coupling rules).
     """
     pk = _pk(supplier)
-    try:
-        # `importlib` rather than `from … import services`: since inventory's tables landed the
-        # package exists before its `services` module does, and the from-import would raise a
-        # plain ImportError that `_inventory_absent` must not treat as a working install.
-        import importlib
-
-        inventory = importlib.import_module("eixnpos.apps.inventory.services")
-    except ModuleNotFoundError as exc:
-        if not _inventory_absent(exc):
-            raise
+    inventory = _inventory_services()
+    if inventory is None:
         return []
     # The receiving read itself lands with inventory's receiving card (§4). Until then the
     # module exists without it, and "no history yet" is the honest answer — the same answer this
@@ -218,6 +210,24 @@ def recent_receivings(
         return []
     rows = history(pk, limit)
     return [_as_mapping(row) for row in rows]
+
+
+def default_products(supplier: Supplier | SupplierDTO | int) -> list[dict[str, Any]]:
+    """The active products whose default supplier this is — the detail's Products card (§5).
+
+    PRD §4.2's second card lists those products beside the count, each linking to the Inventory
+    product screen, so the detail reads them with the identity in one `GET /api/suppliers/{id}`.
+    Inventory owns the rows; this relays its DTOs the same way `recent_receivings` relays the
+    delivery history, and answers `[]` while that service is absent (spec §5).
+    """
+    pk = _pk(supplier)
+    inventory = _inventory_services()
+    if inventory is None:
+        return []
+    rows = getattr(inventory, "products_for_supplier", None)
+    if rows is None:
+        return []
+    return [_as_mapping(row) for row in rows(pk)]
 
 
 # ------------------------------------------------------------------------------------- writing
@@ -488,6 +498,24 @@ def _pk(supplier: Supplier | SupplierDTO | int) -> int:
     return supplier if isinstance(supplier, int) else getattr(supplier, "pk", supplier.id)
 
 
+def _inventory_services():
+    """Inventory's `services` module, or `None` while that app is not installed (spec §5).
+
+    A function-local import on purpose: inventory imports this app for the `Product.supplier`
+    FK, so a module-level import here would be the cycle spec §5 warns about. `importlib` rather
+    than a from-import because the package can exist before its `services` module does, and a
+    plain `ImportError` would read as a broken install (see `_inventory_absent`).
+    """
+    try:
+        import importlib
+
+        return importlib.import_module("eixnpos.apps.inventory.services")
+    except ModuleNotFoundError as exc:
+        if not _inventory_absent(exc):
+            raise
+        return None
+
+
 def _inventory_absent(exc: ModuleNotFoundError) -> bool:
     """True only when it is inventory itself that is missing, not a module inventory imports.
 
@@ -514,6 +542,7 @@ __all__ = [
     "archive",
     "assert_active",
     "create",
+    "default_products",
     "display_names",
     "get",
     "last_receiving_at",

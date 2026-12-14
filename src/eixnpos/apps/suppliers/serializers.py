@@ -88,12 +88,28 @@ class SupplierListSerializer(serializers.Serializer):
         return services.last_receiving_at(obj)
 
 
+class SupplierProductSerializer(serializers.Serializer):
+    """One product defaulting to the supplier (PRD §4.2 card 2).
+
+    Only what the card prints and links with: the id the row's link needs, the name and SKU the
+    operator scans, and the on-hand the card states. Inventory owns all four values; this app
+    relays them (spec §5). `on_hand_qty` is a 3dp quantity string (README §3), exactly as the
+    catalogue API writes it.
+    """
+
+    id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    on_hand_qty = serializers.DecimalField(max_digits=10, decimal_places=3)
+
+
 class SupplierDetailSerializer(SupplierListSerializer):
-    """The identity card plus the history card (PRD §4.2, spec §5).
+    """The identity card plus the products and history cards (PRD §4.2, spec §5).
 
     ``recent_receivings`` is the last ten records from inventory, relayed as inventory shaped
-    them except for the one instant each row carries; ``[]`` until that app lands. Nothing here
-    stores a receiving record or a product.
+    them except for the one instant each row carries; ``products`` is the same relay for the
+    active products whose default supplier this is, so the detail page draws PRD §4.2's cards
+    from this one read. Nothing here stores a receiving record or a product.
     """
 
     email = serializers.CharField(allow_null=True)
@@ -101,7 +117,11 @@ class SupplierDetailSerializer(SupplierListSerializer):
     notes = serializers.CharField(allow_null=True)
     created_at = ShopDateTimeField()
     updated_at = ShopDateTimeField()
+    products = serializers.SerializerMethodField()
     recent_receivings = serializers.SerializerMethodField()
+
+    def get_products(self, obj: Any) -> list[dict[str, Any]]:
+        return SupplierProductSerializer(services.default_products(obj), many=True).data
 
     def get_recent_receivings(self, obj: Any) -> list[dict[str, Any]]:
         field = ShopDateTimeField()

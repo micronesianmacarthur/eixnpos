@@ -35,6 +35,7 @@ import { SalesManagerScreen } from "./salesManager/SalesManagerScreen";
 import { CustomerListScreen } from "./customers/CustomerListScreen";
 import { CustomerScreen } from "./customers/CustomerScreen";
 import { SupplierListScreen } from "./suppliers/SupplierListScreen";
+import { SupplierScreen } from "./suppliers/SupplierScreen";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { UserListScreen } from "./users/UserListScreen";
 import { UserScreen } from "./users/UserScreen";
@@ -185,6 +186,15 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     guard: "auth",
     element: <SupplierListScreen />,
     menu: { label: "Suppliers", icon: IconTruck },
+  },
+  // One supplier's page (suppliers spec §7). Reached from the list's View, so no menu entry:
+  // the id in the path is what makes a supplier a URL a manager can send and a refresh can keep.
+  {
+    path: "/suppliers/:id",
+    screen: "Supplier detail",
+    owner: "docs/prd/suppliers.md",
+    guard: "auth",
+    element: <SupplierScreen />,
   },
   {
     path: "/customers",

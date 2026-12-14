@@ -47,7 +47,7 @@ export function SupplierFormDialog({
   detail: SupplierDetail | null;
   onClose: () => void;
   onSaved: (supplier: SupplierDetail) => void;
-  /** The existing supplier a duplicate names — the list opens its panel. */
+  /** The existing supplier a duplicate names — the caller opens that supplier's page. */
   onUseExisting: (id: number) => void;
   /** Reloads the record a `409 version_conflict` says changed underneath. */
   onRefresh: () => void;

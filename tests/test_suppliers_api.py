@@ -21,8 +21,8 @@ from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from eixnpos.apps.app_settings.models import StoreSettings
-from eixnpos.apps.inventory.models import ReceivingRecord
+from eixnpos.apps.app_settings.models import StoreSettings, TaxCategory
+from eixnpos.apps.inventory.models import Product, ReceivingRecord
 from eixnpos.apps.suppliers.models import Supplier, SupplierAuditEntry
 from eixnpos.apps.users.models import Role, User
 
@@ -305,7 +305,44 @@ def test_detail_carries_inventory_defaults_until_inventory_lands():
     assert body["active_product_count"] == 0
     assert body["last_receiving_at"] is None
     assert body["recent_receivings"] == []
+    assert body["products"] == []
     assert body["created_at"] and body["updated_at"]
+
+
+def test_the_detail_lists_the_active_products_that_default_to_the_supplier():
+    """PRD §4.2 card 2: the products card is one read with the identity, each row linkable.
+
+    The list is the current default-supplier view (ADR 0004), not "everything ever supplied", so
+    an archived product keeps its reference but is not on the card, and another supplier's
+    product is not on it either. The card's rows and its count share one predicate.
+    """
+    actor = make_user(Role.CASHIER.value)
+    supplier = make_supplier("ACME")
+    other = make_supplier("OTHER")
+    standard = TaxCategory.objects.get(name="STANDARD")
+
+    def product(sku: str, name: str, **overrides) -> Product:
+        values = {
+            "sku": sku,
+            "name": name,
+            "kind": Product.Kind.STOCKED,
+            "tax_category": standard,
+            "supplier": supplier,
+            "on_hand_qty": "0.000",
+        }
+        values.update(overrides)
+        return Product.objects.create(**values)
+
+    oil = product("acme-0001", "OIL 5L", on_hand_qty="4.500")
+    product("acme-0002", "RETIRED OIL", is_active=False)
+    product("other-0001", "SOAP", supplier=other)
+
+    body = signed_in(actor).get(f"/api/suppliers/{supplier.pk}").json()
+
+    assert body["active_product_count"] == 1
+    assert body["products"] == [
+        {"id": oil.pk, "sku": "acme-0001", "name": "OIL 5L", "on_hand_qty": "4.500"}
+    ]
 
 
 def test_an_unknown_detail_is_a_404():

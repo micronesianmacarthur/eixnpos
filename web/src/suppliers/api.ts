@@ -3,9 +3,9 @@
  *
  * Every shape is what `suppliers.serializers` emits: names are the display strings, timestamps are
  * ISO-8601 with an offset, and `version` is the optimistic-locking token a PATCH echoes back. The
- * three inventory figures on the detail (`active_product_count`, `last_receiving_at`,
- * `recent_receivings`) are inventory's answers relayed by the suppliers service — this module
- * renders them, it never derives them (frontend.md §5).
+ * inventory answers on the detail (`active_product_count`, `last_receiving_at`, `products`,
+ * `recent_receivings`) are inventory's rows relayed by the suppliers service — this module renders
+ * them, it never derives them (frontend.md §5).
  *
  * `/api/suppliers/options` is the selector read: active suppliers only, cached 30 s on the server.
  * `POST /api/suppliers/quick` is the name-only create; a duplicate answers `409 supplier_exists`
@@ -116,13 +116,24 @@ export type ReceivingSummary = {
   total_cost: string;
 };
 
-/** `GET /api/suppliers/{id}` — identity, the three inventory figures and the last ten deliveries. */
+/** One active product whose default supplier this is — PRD §4.2 card 2, inventory's rows. */
+export type SupplierProduct = {
+  id: number;
+  sku: string;
+  name: string;
+  /** A 3dp quantity string; the server's on-hand, never a client calculation (frontend.md §5). */
+  on_hand_qty: string;
+};
+
+/** `GET /api/suppliers/{id}` — identity, the inventory figures and the last ten deliveries. */
 export type SupplierDetail = SupplierRow & {
   email: string | null;
   address: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
+  /** The active products defaulting to this supplier, name order (PRD §4.2 card 2). */
+  products: SupplierProduct[];
   recent_receivings: ReceivingSummary[];
 };
 
