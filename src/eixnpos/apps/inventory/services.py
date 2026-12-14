@@ -44,7 +44,18 @@ from typing import Any, NamedTuple, cast
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
-from django.db.models import DecimalField, Exists, F, OuterRef, Q, QuerySet, Sum
+from django.db.models import (
+    BigIntegerField,
+    DecimalField,
+    Exists,
+    F,
+    Max,
+    OuterRef,
+    Q,
+    QuerySet,
+    Sum,
+)
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -188,6 +199,29 @@ class MovementDTO:
     operator_id: int
     operator_name: str
     note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MovementDocumentDTO:
+    """One ledger line as the product-detail screen reads it: a source document (PRD §3.4).
+
+    The ledger is written per FIFO layer and read per document, so this row carries the
+    document's summed `qty_delta`, the on-hand its **last** layer left behind, and the layer
+    movements themselves, oldest first. `unit_cost` is the document's one cost and `null` when
+    its layers differ — the screen renders that as "mixed" rather than an average; `note` follows
+    the same rule for the free text the layers carry.
+    """
+
+    at: datetime
+    qty_delta: Decimal
+    source_type: str
+    source_id: int | None
+    on_hand_after: Decimal
+    operator_id: int
+    operator_name: str
+    note: str | None
+    unit_cost: Decimal | None
+    movements: tuple[MovementDTO, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,24 +411,38 @@ def retail_prefill_hint(cost: Any) -> dict[str, Any]:
 def product_movements(
     product_id: int | Product, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE
 ) -> dict[str, Any]:
-    """One page of a product's movement ledger, newest first (spec §7, README §6).
+    """One page of a product's ledger, one row per source document (PRD §3.4, spec §7).
 
-    The shape is the one every list endpoint shares — ``{count, page, page_size, pages,
-    results}`` — because the product detail screen and the movement report must not each learn a
-    different pager. `results` holds `MovementDTO`s, not this app's models.
+    The ledger is written per FIFO layer and read per document: the page groups the movements on
+    `(source_type, source_id)` with `qty_delta` summed in SQL, newest document first, and each
+    row then carries its layer movements, oldest first. Pagination counts **documents** — a sale
+    that consumed four layers is one line, not four — while the envelope is still the shared
+    `{count, page, page_size, pages, results}` (README §6).
+
+    A movement with a null `source_id` (the opening-stock import) is never merged with another:
+    its group key is `-pk`, which no real document id can collide with, so each stays its own
+    line. The page costs two reads: the grouped page and one fetch of the layers behind it.
     """
     page_number = validation.clean_page(page)
-    rows = (
+    documents = (
         StockMovement.objects.filter(product_id=_pk(product_id))
-        .select_related("operator")
-        .order_by("-at", "-pk")
+        .annotate(document_key=Coalesce("source_id", -F("pk"), output_field=BigIntegerField()))
+        .values("source_type", "document_key")
+        .annotate(latest_at=Max("at"), total_qty=Sum("qty_delta"))
+        .order_by("-latest_at", "-source_type", "-document_key")
     )
-    return paginate(
-        rows,
-        page=page_number,
-        page_size=page_size,
-        serialize=_movement_dto,
+    envelope = paginate(
+        documents, page=page_number, page_size=page_size, serialize=lambda document: document
     )
+    layers = _movements_by_document(
+        product_id,
+        ((row["source_type"], row["document_key"]) for row in envelope["results"]),
+    )
+    envelope["results"] = [
+        _document_dto(row, layers[(row["source_type"], row["document_key"])])
+        for row in envelope["results"]
+    ]
+    return envelope
 
 
 def fifo_valuation(
@@ -2784,6 +2832,61 @@ def _movement_dto(movement: StockMovement) -> MovementDTO:
     )
 
 
+def _movements_by_document(
+    product_id: int | Product, keys: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], list[MovementDTO]]:
+    """The layer rows behind one page's documents, oldest first, in one query (PRD §3.4).
+
+    `keys` are the page's `(source_type, document_key)` pairs; a negative key is a null
+    `source_id` movement and therefore its own document, fetched by its primary key.
+    """
+    wanted = Q()
+    wanted_keys = list(keys)
+    if not wanted_keys:
+        return {}
+    for source_type, key in wanted_keys:
+        if key > 0:
+            wanted |= Q(source_type=source_type, source_id=key)
+        else:
+            wanted |= Q(source_type=source_type, source_id__isnull=True, pk=-key)
+    grouped: dict[tuple[str, int], list[MovementDTO]] = {}
+    rows = (
+        StockMovement.objects.filter(product_id=_pk(product_id))
+        .filter(wanted)
+        .select_related("operator")
+        .order_by("at", "pk")
+    )
+    for movement in rows:
+        key = movement.source_id if movement.source_id is not None else -movement.pk
+        grouped.setdefault((movement.source_type, key), []).append(_movement_dto(movement))
+    return grouped
+
+
+def _document_dto(row: Any, layers: list[MovementDTO]) -> MovementDocumentDTO:
+    """Fold one grouped document row and its layers into the single ledger line it reads as.
+
+    The layers are oldest first, so the last one is the document's latest movement: its instant
+    is the row's `at` and its `on_hand_after` is the resulting quantity. `note` and `unit_cost`
+    are the document's own only when every layer agrees; otherwise they are `null`, which the
+    screen renders as "mixed" rather than inventing a majority.
+    """
+    last = layers[-1]
+    notes = {layer.note for layer in layers}
+    costs = {layer.unit_cost for layer in layers}
+    return MovementDocumentDTO(
+        at=last.at,
+        qty_delta=row["total_qty"],
+        source_type=row["source_type"],
+        source_id=None if row["document_key"] < 0 else row["document_key"],
+        on_hand_after=last.on_hand_after,
+        operator_id=last.operator_id,
+        operator_name=last.operator_name,
+        note=notes.pop() if len(notes) == 1 else None,
+        unit_cost=costs.pop() if len(costs) == 1 else None,
+        movements=tuple(layers),
+    )
+
+
 def _pk(target: Any) -> int:
     """The id of a model instance or a DTO, or an int passed straight through."""
     if isinstance(target, int) and not isinstance(target, bool):
@@ -3243,6 +3346,7 @@ __all__ = [
     "FifoValuation",
     "MappingSide",
     "MovementDTO",
+    "MovementDocumentDTO",
     "OwnerContributionDTO",
     "OwnerSettlementDTO",
     "ProductDTO",

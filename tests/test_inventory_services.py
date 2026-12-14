@@ -465,8 +465,8 @@ def test_active_product_count_for_supplier_counts_only_active_rows():
     assert services.active_product_count_for_supplier(supplier.pk + 999) == 0
 
 
-def test_product_movements_paginate_newest_first_twenty_five_at_a_time():
-    """README §6's pagination shape over the ledger, newest first."""
+def test_product_movements_paginate_documents_newest_first_twenty_five_at_a_time():
+    """README §6's pagination shape over the ledger, one row per document, newest first."""
     actor = make_actor()
     product = make_product()
     for index in range(30):
@@ -486,7 +486,9 @@ def test_product_movements_paginate_newest_first_twenty_five_at_a_time():
     assert first["page_size"] == 25
     assert first["pages"] == 2
     assert len(first["results"]) == 25
-    assert first["results"][0].id > first["results"][-1].id  # newest first
+    # Each opening-stock movement has no source_id, so it is a document of its own.
+    assert all(row.source_id is None and len(row.movements) == 1 for row in first["results"])
+    assert first["results"][0].at >= first["results"][-1].at  # newest first
     assert len(second["results"]) == 5
     with pytest.raises(ValidationError):
         services.product_movements(product.pk, 0)
