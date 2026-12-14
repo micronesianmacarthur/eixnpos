@@ -1,14 +1,23 @@
 /**
- * `/opening-stock` — the manual migration path (inventory PRD §5, spec §6).
+ * `/opening-stock` — the two migration paths (inventory PRD §5, spec §6, §8).
  *
- * One batch on an **existing active stocked** product: `POST /api/products/{id}/opening-stock`
- * writes one `OPENING_STOCK` FIFO layer at the entered cost, its movement and the on-hand
- * increment, under the product's row lock. It creates no catalogue row and refuses an archived
- * or non-stock product — both are the server's refusals, bound here to the field or shown beside
- * the form.
+ * **Add a batch** is the manual path: one batch on an **existing active stocked** product.
+ * `POST /api/products/{id}/opening-stock` writes one `OPENING_STOCK` FIFO layer at the entered
+ * cost, its movement and the on-hand increment, under the product's row lock. It creates no
+ * catalogue row and refuses an archived or non-stock product — both are the server's refusals,
+ * bound here to the field or shown beside the form.
  *
- * The bulk path is an **ops command**, not a screen (PRD §5: CSV import is create-only): the
- * footnote names the command and its columns, and v1 has no upload widget.
+ * **Import from CSV** is the bulk path, and it is a screen, not a command (PRD §5). The client
+ * parses nothing: choosing a file posts it to `?dry_run=1`, and the table below is the server's
+ * own per-row verdict — row number, the cells as typed, and the column that failed. **Commit**
+ * posts the same file to the same route and is disabled while any row has an error, so a file
+ * that previewed clean is the only one that can be committed. A refused commit answers with the
+ * same rows, so the preview survives it.
+ *
+ * The **Download CSV template** link is a plain `<a download>` to the server's template — the
+ * header generated from the parser's own column list, never a file this screen builds. The
+ * required columns and one example line are stated beside it as text: an example row *inside*
+ * the template would import a fake product the first time somebody filled the file in.
  */
 
 import Alert from "@mui/material/Alert";
@@ -17,6 +26,11 @@ import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
+import Table from "@mui/material/Table";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -32,9 +46,39 @@ import { formatQuantity, isQuantityString, toQuantitySubmission } from "../quant
 import { formatShopDateTime } from "../time/time";
 import { StockedProductSearch } from "./StockedProductSearch";
 import type { Product } from "./api";
-import { addOpeningStock, type OpeningStockResult } from "./stockApi";
+import {
+  OPENING_STOCK_TEMPLATE_URL,
+  addOpeningStock,
+  commitOpeningStockCsv,
+  previewOpeningStockCsv,
+  refusedOpeningStockPreview,
+  type OpeningStockCommit,
+  type OpeningStockPreview,
+  type OpeningStockResult,
+  type OpeningStockRowVerdict,
+} from "./stockApi";
 
 export function OpeningStockScreen() {
+  return (
+    <Stack spacing={2}>
+      <Stack spacing={0.5}>
+        <Typography variant="h4" component="h1">
+          Opening stock
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          Opening balance for stock that was on the shelf before the app. It is reported
+          separately from supplier receiving.
+        </Typography>
+      </Stack>
+
+      <ManualBatch />
+
+      <ImportFromCsv />
+    </Stack>
+  );
+}
+
+function ManualBatch() {
   const queryClient = useQueryClient();
   const intent = useIntentKey("inventory.opening_stock");
 
@@ -75,112 +119,312 @@ export function OpeningStockScreen() {
   const fieldError = (name: string): string | undefined => fields[name];
 
   return (
-    <Stack spacing={2}>
-      <Stack spacing={0.5}>
-        <Typography variant="h4" component="h1">
-          Opening stock
+    <Paper sx={{ p: 2 }} data-testid="opening-stock-form">
+      <Stack spacing={2} sx={{ maxWidth: 720 }}>
+        <Typography variant="h6" component="h2">
+          Add a batch
+        </Typography>
+
+        {result ? (
+          <Alert severity="success" data-testid="opening-stock-result">
+            Opening stock added — {formatQuantity(result.layer.qty)} of {result.product.name} at{" "}
+            <Money amount={result.layer.unit_cost} /> · layer #{result.layer.id} · on hand now{" "}
+            {formatQuantity(result.product.on_hand_qty)} · {formatShopDateTime(result.layer.at)}
+          </Alert>
+        ) : null}
+
+        {item === null ? (
+          <StockedProductSearch label="Product" onPick={setItem} />
+        ) : (
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <Chip label={`${item.sku} ${item.name}`} data-testid="opening-stock-product" />
+            <Typography variant="body2" color="text.secondary">
+              On hand: {formatQuantity(item.on_hand_qty)}
+            </Typography>
+            <Button size="small" onClick={() => setItem(null)} data-testid="change-opening-product">
+              Change
+            </Button>
+          </Stack>
+        )}
+
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+          <TextField
+            label="Quantity"
+            size="small"
+            type="text"
+            inputMode="decimal"
+            value={qty}
+            onChange={(event) => setQty(event.target.value)}
+            error={Boolean(fieldError("qty"))}
+            helperText={fieldError("qty") ?? "Three decimals."}
+            data-testid="opening-qty"
+          />
+          <TextField
+            label="Unit cost"
+            size="small"
+            type="text"
+            inputMode="decimal"
+            value={cost}
+            onChange={(event) => setCost(event.target.value)}
+            error={Boolean(fieldError("unit_cost"))}
+            helperText={fieldError("unit_cost") ?? "The cost the opening FIFO layer carries."}
+            data-testid="opening-cost"
+          />
+        </Stack>
+
+        <UppercaseTextField
+          name="note"
+          label="Note"
+          size="small"
+          value={note}
+          onValueChange={setNote}
+          slotProps={{ htmlInput: { maxLength: 200 } }}
+          error={Boolean(fieldError("note"))}
+          helperText={fieldError("note") ?? "Optional, up to 200 characters; carried on the movement."}
+          data-testid="opening-note"
+        />
+
+        {presented && presented.surface !== "fields" ? <ErrorPanel error={post.error} /> : null}
+        {/* A 422 carries the field map; a state refusal (archived, non-stock) has none, so the
+            message is what the form shows while every typed value stays where it is (§4). */}
+        {presented?.surface === "fields" ? <ErrorSurface presented={presented} /> : null}
+
+        <Box>
+          <Button
+            variant="contained"
+            onClick={() => post.mutate()}
+            disabled={item === null || post.isPending}
+            data-testid="add-opening-stock"
+          >
+            Add opening stock
+          </Button>
+        </Box>
+      </Stack>
+    </Paper>
+  );
+}
+
+function ImportFromCsv() {
+  const queryClient = useQueryClient();
+  const intent = useIntentKey("inventory.opening_stock");
+
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<OpeningStockPreview | null>(null);
+  const [result, setResult] = useState<OpeningStockCommit | null>(null);
+
+  const dryRun = useMutation({
+    mutationFn: (chosen: File) => previewOpeningStockCsv(chosen),
+    onSuccess: (answer) => {
+      setPreview(answer);
+      setResult(null);
+    },
+    onError: () => setPreview(null),
+  });
+
+  const commit = useMutation({
+    mutationFn: (chosen: File) => commitOpeningStockCsv(chosen, intent.key()),
+    onSuccess: (answer) => {
+      intent.end();
+      setResult(answer);
+      setPreview({
+        rows: answer.rows,
+        ok_count: answer.ok_count,
+        error_count: answer.error_count,
+      });
+      void invalidateResources(queryClient, "products", "product", "valuation", "productSearch");
+    },
+    onError: (error) => {
+      // A refused commit carries the same verdicts the preview showed; keep them, so the operator
+      // fixes the file rather than losing the table. Any other failure goes through the §4 table.
+      const refused = refusedOpeningStockPreview(error);
+      if (refused !== null) {
+        setPreview(refused);
+        intent.end();
+      }
+    },
+  });
+
+  const choose = (chosen: File | null): void => {
+    setFile(chosen);
+    setPreview(null);
+    setResult(null);
+    // A new file is a new intent: drop the refusal and the key the old one held.
+    dryRun.reset();
+    commit.reset();
+    intent.end();
+    if (chosen !== null) {
+      dryRun.mutate(chosen);
+    }
+  };
+
+  const commitRefusal = commit.error !== null ? refusedOpeningStockPreview(commit.error) : null;
+  const dryRunPresented = dryRun.error !== null ? presentApiError(dryRun.error) : null;
+  // A header the parser refuses is a field error on the file: show the server's own sentence,
+  // not the table's generic "Some values need fixing." (§4's `fields` surface, §7's 400).
+  const fileError =
+    dryRunPresented?.surface === "fields" ? dryRunPresented.fields["file"] : undefined;
+  const blocked = preview === null || preview.error_count > 0;
+
+  return (
+    <Paper sx={{ p: 2 }} data-testid="opening-stock-import">
+      <Stack spacing={2}>
+        <Typography variant="h6" component="h2">
+          Import from CSV
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          Opening balance for a product already in the catalogue. It is reported separately from
-          supplier receiving.
+          Each row creates a new stocked product and its opening layer, all in one batch. A file
+          with one bad row commits nothing.
         </Typography>
-      </Stack>
 
-      {result ? (
-        <Alert severity="success" data-testid="opening-stock-result">
-          Opening stock added — {formatQuantity(result.layer.qty)} of {result.product.name} at{" "}
-          <Money amount={result.layer.unit_cost} /> · layer #{result.layer.id} · on hand now{" "}
-          {formatQuantity(result.product.on_hand_qty)} ·{" "}
-          {formatShopDateTime(result.layer.at)}
-        </Alert>
-      ) : null}
-
-      <Paper sx={{ p: 2 }} data-testid="opening-stock-form">
-        <Stack spacing={2} sx={{ maxWidth: 720 }}>
-          <Typography variant="h6" component="h2">
-            Add a batch
+        <Stack
+          direction={{ xs: "column", sm: "row" }}
+          spacing={2}
+          sx={{ alignItems: { xs: "flex-start", sm: "center" } }}
+        >
+          <Button component="label" variant="outlined" size="small">
+            Choose CSV file
+            <input
+              type="file"
+              hidden
+              accept=".csv,text/csv"
+              onChange={(event) => {
+                const input = event.currentTarget;
+                const chosen = input.files?.[0] ?? null;
+                // Clearing the input lets the operator re-pick the same file after fixing it.
+                input.value = "";
+                choose(chosen);
+              }}
+              data-testid="opening-import-file"
+            />
+          </Button>
+          <Typography variant="body2" color="text.secondary">
+            {file === null ? "No file chosen" : file.name}
           </Typography>
+        </Stack>
 
-          {item === null ? (
-            <StockedProductSearch label="Product" onPick={setItem} />
-          ) : (
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-              <Chip label={`${item.sku} ${item.name}`} data-testid="opening-stock-product" />
-              <Typography variant="body2" color="text.secondary">
-                On hand: {formatQuantity(item.on_hand_qty)}
-              </Typography>
-              <Button size="small" onClick={() => setItem(null)} data-testid="change-opening-product">
-                Change
-              </Button>
-            </Stack>
-          )}
-
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <TextField
-              label="Quantity"
-              size="small"
-              type="text"
-              inputMode="decimal"
-              value={qty}
-              onChange={(event) => setQty(event.target.value)}
-              error={Boolean(fieldError("qty"))}
-              helperText={fieldError("qty") ?? "Three decimals."}
-              data-testid="opening-qty"
-            />
-            <TextField
-              label="Unit cost"
-              size="small"
-              type="text"
-              inputMode="decimal"
-              value={cost}
-              onChange={(event) => setCost(event.target.value)}
-              error={Boolean(fieldError("unit_cost"))}
-              helperText={fieldError("unit_cost") ?? "The cost the opening FIFO layer carries."}
-              data-testid="opening-cost"
-            />
-          </Stack>
-
-          <UppercaseTextField
-            name="note"
-            label="Note"
-            size="small"
-            value={note}
-            onValueChange={setNote}
-            slotProps={{ htmlInput: { maxLength: 200 } }}
-            error={Boolean(fieldError("note"))}
-            helperText={fieldError("note") ?? "Optional, up to 200 characters; carried on the movement."}
-            data-testid="opening-note"
-          />
-
-          {presented && presented.surface !== "fields" ? <ErrorPanel error={post.error} /> : null}
-          {/* A 422 carries the field map; a state refusal (archived, non-stock) has none, so the
-              message is what the form shows while every typed value stays where it is (§4). */}
-          {presented?.surface === "fields" ? <ErrorSurface presented={presented} /> : null}
-
+        <Stack spacing={0.5} data-testid="opening-import-template-help">
+          <Typography variant="body2">
+            Required columns, in this order:{" "}
+            <code>name, category, cost, qty, price, min_stock</code>
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            One line looks like <code>Green Tea,BEVERAGES,1.20,10,2.00,3</code> — the category must
+            already exist.
+          </Typography>
           <Box>
-            <Button
-              variant="contained"
-              onClick={() => post.mutate()}
-              disabled={item === null || post.isPending}
-              data-testid="add-opening-stock"
-            >
-              Add opening stock
-            </Button>
+            {/* A plain download link: the header comes from the importer's own column list, so the
+                template and the parser cannot drift apart (spec §8). */}
+            <a href={OPENING_STOCK_TEMPLATE_URL} download data-testid="opening-import-template">
+              Download CSV template
+            </a>
           </Box>
         </Stack>
-      </Paper>
 
-      <Paper sx={{ p: 2 }} data-testid="opening-stock-footnote">
-        <Typography variant="subtitle2" component="h2" gutterBottom>
-          Bulk migration
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          A whole catalogue is loaded by the ops command, not by this screen (there is no upload
-          widget in v1): <code>uv run python manage.py import_opening_stock --csv &lt;file&gt; --operator &lt;username&gt;</code>.
-          Its columns are <code>name,category,cost,qty,price,min_stock</code>; each row creates a
-          new stocked product and its opening layer, and a bad row commits nothing.
-        </Typography>
-      </Paper>
+        {dryRun.isPending ? (
+          <Typography variant="body2" color="text.secondary" data-testid="opening-import-checking">
+            Checking the file…
+          </Typography>
+        ) : null}
+
+        {preview !== null ? <PreviewTable preview={preview} testId="opening-import-preview" /> : null}
+
+        {commitRefusal !== null ? (
+          <Alert severity="error" data-testid="opening-import-refused">
+            {commit.error instanceof Error ? commit.error.message : "The import was refused."}
+          </Alert>
+        ) : null}
+        {commit.error !== null && commitRefusal === null ? <ErrorPanel error={commit.error} /> : null}
+        {fileError !== undefined ? (
+          <Alert severity="error" data-testid="opening-import-file-error">
+            {fileError}
+          </Alert>
+        ) : null}
+        {dryRunPresented !== null && dryRunPresented.surface !== "fields" ? (
+          <ErrorPanel error={dryRun.error} />
+        ) : null}
+
+        {result !== null ? (
+          <Alert
+            severity={result.replayed ? "info" : "success"}
+            data-testid="opening-import-result"
+          >
+            {result.replayed ? (
+              "This file was already imported — nothing was changed."
+            ) : (
+              <>
+                Imported {result.line_count} {result.line_count === 1 ? "product" : "products"} and
+                their opening layers — total cost <Money amount={result.total_cost} />.
+              </>
+            )}
+          </Alert>
+        ) : null}
+
+        <Box>
+          <Button
+            variant="contained"
+            onClick={() => {
+              if (file !== null) {
+                commit.mutate(file);
+              }
+            }}
+            disabled={blocked || file === null || commit.isPending}
+            data-testid="opening-import-commit"
+          >
+            Commit
+          </Button>
+        </Box>
+      </Stack>
+    </Paper>
+  );
+}
+
+/**
+ * The dry run's table: row, the file's own cells and the verdict (spec §8).
+ *
+ * Quantity and cost are the cells as typed, printed as text — the server has not accepted them
+ * yet, so they are not money the shop earned or spent and `<Money>` would be a claim the preview
+ * cannot make. A refused row names the column at fault, never colour alone.
+ */
+function PreviewTable({ preview, testId }: { preview: OpeningStockPreview; testId: string }) {
+  return (
+    <Stack spacing={1}>
+      <Typography variant="body2" data-testid={`${testId}-summary`}>
+        {preview.ok_count} ready · {preview.error_count} to fix
+      </Typography>
+      <Table size="small" data-testid={testId}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Row</TableCell>
+            <TableCell>Name</TableCell>
+            <TableCell>Category</TableCell>
+            <TableCell>Quantity</TableCell>
+            <TableCell>Cost</TableCell>
+            <TableCell>Verdict</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {preview.rows.map((row) => (
+            <TableRow key={row.line} data-testid={`${testId}-row-${row.line}`}>
+              <TableCell>{row.line}</TableCell>
+              <TableCell>{row.values.name || "—"}</TableCell>
+              <TableCell>{row.values.category || "—"}</TableCell>
+              <TableCell>{row.values.qty || "—"}</TableCell>
+              <TableCell>{row.values.cost || "—"}</TableCell>
+              <TableCell>{verdict(row)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </Stack>
   );
+}
+
+/** "Ready", or every refusal on the row with the column it belongs to named first. */
+function verdict(row: OpeningStockRowVerdict): string {
+  if (row.errors.length === 0) {
+    return "Ready";
+  }
+  return row.errors
+    .map((error) => (error.field === null ? error.message : `${error.field}: ${error.message}`))
+    .join(" ");
 }

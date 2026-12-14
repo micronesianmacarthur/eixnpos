@@ -309,6 +309,7 @@ CAUSE_REQUIRED = "cause_required"
 CAUSE_DIRECTION = "cause_direction"
 COST_REQUIRED = "cost_required"
 OPENING_STOCK_REQUIRED = "opening_stock_required"
+OPENING_STOCK_INVALID = "opening_stock_invalid"
 ADJUSTMENT_BLOCKED = "adjustment_blocked"
 
 
@@ -408,6 +409,46 @@ def opening_stock_required(product: Any) -> BusinessRule:
     )
 
 
+class OpeningStockInvalid(BusinessRule):
+    """422: the file has rows the import refuses, so nothing was written (PRD §5, decision I4).
+
+    Carries the preview itself — `rows`, `ok_count`, `error_count` — so the screen keeps the table
+    it showed instead of losing it to a bare refusal, and `manage.py` can name the first bad row
+    without validating the file a second time.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]], ok_count: int, error_count: int) -> None:
+        self.rows = list(rows)
+        self.ok_count = ok_count
+        self.error_count = error_count
+        super().__init__(
+            OPENING_STOCK_INVALID,
+            f"{error_count} of {len(self.rows)} rows cannot be imported; nothing was written.",
+            fields={"rows": self.rows, "ok_count": ok_count, "error_count": error_count},
+        )
+
+    def first_refusal(self) -> tuple[int, str | None, str]:
+        """The first refused row as ``(line, field, message)`` — the terminal's one-line summary."""
+        for row in self.rows:
+            if row["errors"]:
+                first = row["errors"][0]
+                return row["line"], first["field"], first["message"]
+        raise RuntimeError("an opening-stock refusal without a refused row")
+
+
+def opening_stock_invalid(
+    rows: list[dict[str, Any]], ok_count: int, error_count: int
+) -> BusinessRule:
+    """422: at least one CSV row cannot be imported, so the file commits nothing (PRD §5, I4).
+
+    `rows` is the same per-row verdict the dry run answers — row number, the columns as typed
+    and the failing field of each error — so the screen keeps the preview it already showed
+    instead of losing it to a bare refusal. The preview and this refusal come from one
+    validation pass, which is why the commit cannot fail for a reason the preview left out.
+    """
+    return OpeningStockInvalid(rows, ok_count, error_count)
+
+
 def adjustment_blocked(blockers: list[dict[str, Any]]) -> BusinessRule:
     """422: every blocker the post found, collected before any write (§4 step 5).
 
@@ -437,6 +478,15 @@ class OpeningStockImportError(ValueError):
         super().__init__(f"row {row}: {message}")
 
 
+class OpeningStockCsvError(ValueError):
+    """The file as a whole is unusable: not UTF-8, wrong header, ragged rows, no data.
+
+    A row-level refusal is `OpeningStockImportError`; this one has no row to name, because the
+    fault is the file's shape. The command renders it as a `CommandError` and the import route
+    answers ``400`` on its `file` field — the same detail either way.
+    """
+
+
 __all__ = [
     "ADJUSTMENT_BLOCKED",
     "CATEGORY_ALREADY_ARCHIVED",
@@ -448,6 +498,7 @@ __all__ = [
     "INSUFFICIENT_STOCK",
     "NOTHING_COUNTED",
     "NOT_OPEN",
+    "OPENING_STOCK_INVALID",
     "OPENING_STOCK_REQUIRED",
     "OPEN_ADJUSTMENT_EXISTS",
     "PASS_THROUGH_REQUIRES_NON_STOCK",
@@ -466,7 +517,9 @@ __all__ = [
     "SKU_CONFLICT",
     "UNKNOWN_TAX_CATEGORY",
     "VERSION_CONFLICT",
+    "OpeningStockCsvError",
     "OpeningStockImportError",
+    "OpeningStockInvalid",
     "StockBelowZero",
     "adjustment_blocked",
     "adjustment_line_not_found",
@@ -481,6 +534,7 @@ __all__ = [
     "not_open",
     "nothing_counted",
     "open_adjustment_exists",
+    "opening_stock_invalid",
     "opening_stock_required",
     "pass_through_requires_non_stock",
     "product_already_archived",

@@ -34,6 +34,9 @@ Two things the spec's shorthand leaves to this implementation, both stated where
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -1893,6 +1896,221 @@ def _add_opening_stock(
         return _stock_in(product, qty, cost, (Source.OPENING_STOCK, None), actor, note=note)
 
 
+@dataclass(frozen=True, slots=True)
+class OpeningStockRowError:
+    """One column of one CSV row that the import refuses, as the preview names it (PRD §5)."""
+
+    field: str | None
+    message: str
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {"field": self.field, "message": self.message}
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningStockRowVerdict:
+    """One data row of the CSV: what it says, and every reason it cannot be imported.
+
+    `line` is the 1-based data row — the header is line 1 — the number the operator finds in a
+    spreadsheet. `values` is the six cells as typed, so the preview shows the file's own figures
+    beside the verdict; `plan` is the cleaned plan entry and is present only on a clean row, which
+    is what lets the commit reuse the preview's work instead of validating a second time.
+    """
+
+    line: int
+    values: dict[str, str]
+    errors: tuple[OpeningStockRowError, ...] = ()
+    plan: _OpeningRow | None = None
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def refused(self, error: OpeningStockRowError) -> OpeningStockRowVerdict:
+        """This row with one more refusal — the duplicate checks run after its fields pass."""
+        return OpeningStockRowVerdict(self.line, self.values, (*self.errors, error))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "line": self.line,
+            "values": dict(self.values),
+            "errors": [error.as_dict() for error in self.errors],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningStockLine:
+    """One row of a committed batch: the product it created and the figures it stored."""
+
+    product_id: int
+    sku: str
+    name: str
+    qty: Decimal
+    unit_cost: Decimal
+    line_cost: Decimal
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.product_id,
+            "sku": self.sku,
+            "name": self.name,
+            "qty": str(quantize_quantity(self.qty)),
+            "cost": str(quantize_money(self.unit_cost)),
+            "line_cost": str(quantize_money(self.line_cost)),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningStockImport:
+    """What one pass over an opening-stock CSV found, and what a commit wrote (PRD §5).
+
+    `dry_run` answers with the rows and nothing else; a commit answers with them too, so a screen
+    that commits trusts exactly the verdicts it previewed. `lines` is empty on a dry run and on a
+    replay: a replay changed nothing, and the batch it would describe was never written now.
+    """
+
+    rows: tuple[OpeningStockRowVerdict, ...]
+    lines: tuple[OpeningStockLine, ...] = ()
+    replayed: bool = False
+
+    @property
+    def ok_count(self) -> int:
+        return sum(1 for row in self.rows if row.ok)
+
+    @property
+    def error_count(self) -> int:
+        return len(self.rows) - self.ok_count
+
+    @property
+    def total_cost(self) -> Decimal:
+        return quantize_money(sum((line.line_cost for line in self.lines), Decimal("0.00")))
+
+
+def parse_opening_stock_csv(content: bytes) -> tuple[list[dict[str, str]], str]:
+    """Parse the file into stripped column mappings and its SHA-256 (PRD §5, spec §6).
+
+    The digest covers the bytes as written, so the default idempotency key is the file's identity
+    rather than the moment it ran. A completely blank line is skipped; a short or long row is
+    refused with its physical line number, because silently shifting columns would create the
+    wrong products. `errors.OpeningStockCsvError` means the file itself is unusable; a bad *row*
+    is `validate_opening_stock_rows`' business and does not stop the parse.
+    """
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise errors.OpeningStockCsvError(f"the file is not UTF-8 text: {exc}") from None
+
+    reader = csv.DictReader(io.StringIO(text))
+    fieldnames = list(reader.fieldnames or [])
+    expected = list(OPENING_STOCK_COLUMNS)
+    if len(fieldnames) != len(expected) or set(fieldnames) != set(expected):
+        raise errors.OpeningStockCsvError(
+            f"the file must have exactly the columns {','.join(expected)}; found "
+            f"{','.join(fieldnames) or 'no header'}"
+        )
+
+    rows: list[dict[str, str]] = []
+    for raw in reader:
+        extra = raw.pop(None, None)
+        if extra and any(cell.strip() for cell in extra if cell):
+            raise errors.OpeningStockCsvError(
+                f"line {reader.line_num}: expected {len(expected)} columns, found more"
+            )
+        row = {name: (raw.get(name) or "").strip() for name in expected}
+        if not any(row.values()):
+            continue
+        rows.append(row)
+
+    if not rows:
+        raise errors.OpeningStockCsvError("the file has no data rows")
+    return rows, hashlib.sha256(content).hexdigest()
+
+
+def validate_opening_stock_rows(
+    rows: Iterable[Mapping[str, Any]],
+) -> list[OpeningStockRowVerdict]:
+    """Judge every row of the file without writing, one verdict per row (PRD §5, §9).
+
+    This is the one validator: the CSV screen's dry run, its commit and `manage.py
+    import_opening_stock` all read its answer, so a file cannot preview clean and fail on commit
+    for a reason the preview had the information to show. Unlike the commit, it never stops at the
+    first bad row — the operator is looking at a whole spreadsheet, not one form.
+    """
+    if isinstance(rows, (str, bytes, Mapping)) or not isinstance(rows, Iterable):
+        raise TypeError("rows must be an iterable of column mappings")
+
+    verdicts: list[OpeningStockRowVerdict] = []
+    seen: dict[tuple[int, str], int] = {}
+    known_names: dict[int, set[str]] = {}
+    categories: dict[str, Category | None] = {}
+
+    for index, raw in enumerate(rows, start=1):
+        verdict = _opening_verdict(index, raw, categories)
+        plan = verdict.plan
+        if plan is not None:
+            verdict = _check_opening_duplicate(verdict, plan, seen, known_names)
+        verdicts.append(verdict)
+    return verdicts
+
+
+def opening_stock_import(
+    actor: Any,
+    content: bytes,
+    *,
+    dry_run: bool = False,
+    idempotency_key: str | None = None,
+) -> OpeningStockImport:
+    """Import an opening-stock CSV — the one parser behind the command and the screen (§6, §7).
+
+    `dry_run` answers the per-row verdicts and writes nothing; a plain call commits the same file
+    all-or-nothing in one transaction, and a file with any refused row writes nothing and raises
+    `errors.opening_stock_invalid` carrying those same verdicts.
+
+    The run is idempotent under `inventory.opening_stock`. Without `idempotency_key` the key is the
+    file's SHA-256, so re-submitting the same file replays the first run instead of duplicating
+    it (`replayed=True`, no lines); the caller may pass its own key instead. The key is claimed
+    before the rows are judged, because a retry of a file that already committed would otherwise
+    be refused for the duplicates that same commit created.
+    """
+    rows, digest = parse_opening_stock_csv(content)
+    if dry_run:
+        return OpeningStockImport(tuple(validate_opening_stock_rows(rows)))
+
+    key = idempotency_key or f"opening-stock-{digest}"
+    proof = idempotency.fingerprint(actor=actor, payload={"sha256": digest})
+    with idempotency.guard(OPENING_STOCK_SCOPE, str(key), fingerprint=proof) as claim:
+        if claim.replayed:
+            return OpeningStockImport((), replayed=True)
+
+        verdicts = validate_opening_stock_rows(rows)
+        result = OpeningStockImport(tuple(verdicts))
+        if result.error_count:
+            raise errors.opening_stock_invalid(
+                [verdict.as_dict() for verdict in verdicts],
+                result.ok_count,
+                result.error_count,
+            )
+
+        plan = [cast(_OpeningRow, verdict.plan) for verdict in verdicts]
+        products = _commit_plan(actor, plan)
+        claim.complete(products[0])
+
+    return OpeningStockImport(
+        tuple(verdicts),
+        tuple(
+            OpeningStockLine(
+                product_id=product.pk,
+                sku=product.sku,
+                name=product.name,
+                qty=row.qty,
+                unit_cost=row.cost,
+                line_cost=quantize_money(row.qty * row.cost),
+            )
+            for row, product in zip(plan, products, strict=True)
+        ),
+    )
+
+
 def import_opening_stock_rows(actor: Any, rows: Iterable[Mapping[str, Any]]) -> list[Product]:
     """Create one stocked product and its opening layer per CSV row, all or nothing (§6).
 
@@ -1907,7 +2125,11 @@ def import_opening_stock_rows(actor: Any, rows: Iterable[Mapping[str, Any]]) -> 
     from code gets the same detail. The command claims `inventory.opening_stock` around this call
     (its default key is the file's digest); a direct caller owns its own guard.
     """
-    plan = _plan_opening_rows(rows)
+    return _commit_plan(actor, _plan_opening_rows(rows))
+
+
+def _commit_plan(actor: Any, plan: list[_OpeningRow]) -> list[Product]:
+    """Write a validated plan: one product, layer and movement per row, in one transaction."""
     posted_at = timezone.now()
     products: list[Product] = []
     with transaction.atomic():
@@ -1936,91 +2158,143 @@ def import_opening_stock_rows(actor: Any, rows: Iterable[Mapping[str, Any]]) -> 
 
 
 def _plan_opening_rows(rows: Iterable[Mapping[str, Any]]) -> list[_OpeningRow]:
-    """Validate every row and refuse duplicates before a single product is written (§6)."""
-    if isinstance(rows, (str, bytes, Mapping)) or not isinstance(rows, Iterable):
-        raise TypeError("rows must be an iterable of column mappings")
+    """Validate every row and refuse the first bad one before a single product is written (§6).
 
+    The verdicts come from `validate_opening_stock_rows` — the same pass the CSV screen's preview
+    renders — so the command and the route cannot disagree about a file, and the row and column
+    the command names are the ones the preview names.
+    """
+    verdicts = validate_opening_stock_rows(rows)
     plan: list[_OpeningRow] = []
-    seen: dict[tuple[int, str], int] = {}
-    known_names: dict[int, set[str]] = {}
-    categories: dict[str, Category | None] = {}
-
-    for index, raw in enumerate(rows, start=1):
-        value = _opening_row(index, raw, categories)
-        key = (value.category.pk, normalise_name(value.name))
-        first = seen.get(key)
-        if first is not None:
-            raise errors.OpeningStockImportError(
-                index,
-                f"{value.name} already appears on row {first} in category {value.category.name}.",
-                "name",
-            )
-        names = known_names.get(value.category.pk)
-        if names is None:
-            names = {
-                normalise_name(product.name)
-                for product in Product.objects.filter(category=value.category).only("name")
-            }
-            known_names[value.category.pk] = names
-        if key[1] in names:
-            raise errors.OpeningStockImportError(
-                index,
-                f"{value.name} already exists in category {value.category.name}; "
-                "the import is create-only.",
-                "name",
-            )
-        seen[key] = index
-        names.add(key[1])
-        plan.append(value)
+    for verdict in verdicts:
+        if verdict.errors:
+            first = verdict.errors[0]
+            raise errors.OpeningStockImportError(verdict.line, first.message, first.field)
+        plan.append(cast(_OpeningRow, verdict.plan))
 
     if not plan:
         raise ValueError("the opening-stock import has no rows")
     return plan
 
 
-def _opening_row(
+def _check_opening_duplicate(
+    verdict: OpeningStockRowVerdict,
+    plan: _OpeningRow,
+    seen: dict[tuple[int, str], int],
+    known_names: dict[int, set[str]],
+) -> OpeningStockRowVerdict:
+    """Refuse a name that repeats in the file or already exists in that category (PRD §5).
+
+    Create-only means no silent merge: a match against the catalogue — archived rows included —
+    is an error, not an update.
+    """
+    key = (plan.category.pk, normalise_name(plan.name))
+    first = seen.get(key)
+    if first is not None:
+        return verdict.refused(
+            OpeningStockRowError(
+                "name",
+                f"{plan.name} already appears on row {first} in category {plan.category.name}.",
+            )
+        )
+    names = known_names.get(plan.category.pk)
+    if names is None:
+        names = {
+            normalise_name(product.name)
+            for product in Product.objects.filter(category=plan.category).only("name")
+        }
+        known_names[plan.category.pk] = names
+    if key[1] in names:
+        return verdict.refused(
+            OpeningStockRowError(
+                "name",
+                f"{plan.name} already exists in category {plan.category.name}; "
+                "the import is create-only.",
+            )
+        )
+    seen[key] = verdict.line
+    names.add(key[1])
+    return verdict
+
+
+def _opening_verdict(
     index: int, raw: Mapping[str, Any], categories: dict[str, Category | None]
-) -> _OpeningRow:
-    """Clean one CSV row, re-keying every refusal with the row number the operator can find."""
+) -> OpeningStockRowVerdict:
+    """Clean one CSV row, keeping **every** field error it produced (PRD §5's preview)."""
     if not isinstance(raw, Mapping):
-        raise errors.OpeningStockImportError(index, "the row is not a mapping")
-
-    try:
-        name = validation.clean_name(raw.get("name"))
-        category_name = validation.clean_category_name(raw.get("category"))
-        cost = validation.clean_money(raw.get("cost"), "cost", required=True)
-        qty = validation.clean_positive_quantity(raw.get("qty"))
-        price = validation.clean_money(raw.get("price"), "price", required=True)
-        min_stock = validation.clean_quantity(raw.get("min_stock"), "min_stock", required=True)
-    except ValidationError as exc:
-        raise _opening_row_error(index, exc) from None
-
-    key = category_name.upper()
-    if key not in categories:
-        categories[key] = Category.objects.filter(name__iexact=category_name).first()
-    category = categories[key]
-    if category is None:
-        raise errors.OpeningStockImportError(
-            index,
-            f"the category {category_name} does not exist; create it first.",
-            "category",
-        )
-    if category.is_archived:
-        raise errors.OpeningStockImportError(
-            index,
-            f"the category {category.name} is archived; choose an active one.",
-            "category",
+        return OpeningStockRowVerdict(
+            index, {}, (OpeningStockRowError(None, "the row is not a mapping"),)
         )
 
-    return _OpeningRow(
-        row=index,
-        name=name,
-        category=category,
-        cost=cast(Decimal, cost),
-        qty=qty,
-        price=cast(Decimal, price),
-        min_stock=cast(Decimal, min_stock),
+    values = {
+        column: ("" if raw.get(column) is None else str(raw.get(column)).strip())
+        for column in OPENING_STOCK_COLUMNS
+    }
+    found: list[OpeningStockRowError] = []
+
+    name = _opening_field(found, "name", lambda: validation.clean_name(raw.get("name")))
+    category_name = _opening_field(
+        found, "category", lambda: validation.clean_category_name(raw.get("category"))
     )
+    cost = _opening_field(
+        found, "cost", lambda: validation.clean_money(raw.get("cost"), "cost", required=True)
+    )
+    qty = _opening_field(found, "qty", lambda: validation.clean_positive_quantity(raw.get("qty")))
+    price = _opening_field(
+        found, "price", lambda: validation.clean_money(raw.get("price"), "price", required=True)
+    )
+    min_stock = _opening_field(
+        found,
+        "min_stock",
+        lambda: validation.clean_quantity(raw.get("min_stock"), "min_stock", required=True),
+    )
+
+    category: Category | None = None
+    if category_name is not None:
+        key = category_name.upper()
+        if key not in categories:
+            categories[key] = Category.objects.filter(name__iexact=category_name).first()
+        category = categories[key]
+        if category is None:
+            found.append(
+                OpeningStockRowError(
+                    "category", f"the category {category_name} does not exist; create it first."
+                )
+            )
+        elif category.is_archived:
+            found.append(
+                OpeningStockRowError(
+                    "category",
+                    f"the category {category.name} is archived; choose an active one.",
+                )
+            )
+
+    if found:
+        return OpeningStockRowVerdict(index, values, tuple(found))
+
+    return OpeningStockRowVerdict(
+        index,
+        values,
+        (),
+        _OpeningRow(
+            row=index,
+            name=cast(str, name),
+            category=cast(Category, category),
+            cost=cast(Decimal, cost),
+            qty=cast(Decimal, qty),
+            price=cast(Decimal, price),
+            min_stock=cast(Decimal, min_stock),
+        ),
+    )
+
+
+def _opening_field(found: list[OpeningStockRowError], column: str, clean: Callable[[], Any]) -> Any:
+    """Run one column's clean helper, recording its refusal under the CSV's own column name."""
+    try:
+        return clean()
+    except ValidationError as exc:
+        found.append(OpeningStockRowError(column, _validation_message(exc)))
+        return None
 
 
 def normalise_name(name: str) -> str:
@@ -3321,22 +3595,19 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def _opening_row_error(index: int, exc: ValidationError) -> errors.OpeningStockImportError:
-    """Turn a helper's field refusal into the row-and-column error the CSV operator can act on."""
+def _validation_message(exc: ValidationError) -> str:
+    """The one message a helper's field refusal carries, for the CSV preview's verdict."""
     detail = exc.detail
-    field: str | None = None
     if isinstance(detail, dict):
         field = next(iter(detail), None)
         messages = detail.get(field) if field is not None else None
     else:
         messages = detail
     if isinstance(messages, (list, tuple)) and messages:
-        message = messages[0]
-    elif messages is None:
-        message = "Enter a valid value."
-    else:
-        message = messages
-    return errors.OpeningStockImportError(index, str(message), field)
+        return str(messages[0])
+    if messages is None:
+        return "Enter a valid value."
+    return str(messages)
 
 
 def _assert_fields(data: Mapping[str, Any], allowed: frozenset[str]) -> None:
@@ -3461,6 +3732,10 @@ __all__ = [
     "MappingSide",
     "MovementDTO",
     "MovementDocumentDTO",
+    "OpeningStockImport",
+    "OpeningStockLine",
+    "OpeningStockRowError",
+    "OpeningStockRowVerdict",
     "OwnerContributionDTO",
     "OwnerSettlementDTO",
     "ProductDTO",
@@ -3497,11 +3772,13 @@ __all__ = [
     "low_stock_page",
     "mapping_page",
     "normalise_name",
+    "opening_stock_import",
     "out_of_stock",
     "out_of_stock_count",
     "out_of_stock_queryset",
     "owner_contributions",
     "owner_settlements",
+    "parse_opening_stock_csv",
     "post_receiving",
     "preview_repack",
     "product_movements",
@@ -3522,5 +3799,6 @@ __all__ = [
     "sku",
     "stock_status",
     "update_product",
+    "validate_opening_stock_rows",
     "valuation_page",
 ]

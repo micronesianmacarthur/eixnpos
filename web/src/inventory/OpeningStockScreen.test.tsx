@@ -1,22 +1,35 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { apiUrl, apiRefusal, errorEnvelope, server } from "../test/msw";
 import { page } from "../test/inventory";
-import { BOTTLE, CARTON, OPENING_RESULT } from "../test/stock";
+import {
+  BOTTLE,
+  CARTON,
+  OPENING_COMMIT,
+  OPENING_PREVIEW,
+  OPENING_PREVIEW_DIRTY,
+  OPENING_RESULT,
+} from "../test/stock";
 import { renderApp } from "../test/render";
 
 /**
- * `/opening-stock` — the manual migration path (PRD §5, spec §6).
+ * `/opening-stock` — the manual batch and the CSV screen (PRD §5, spec §6, §8).
  *
- * One batch on an existing active stocked product, and the bulk path named as an ops command
- * rather than rendered as an upload widget (the card's v1 rule). The request's body is the
- * assertion: the quantity at 3dp, the cost as typed, and the note only when there is one.
+ * The manual path posts the quantity at 3dp, the cost as typed and the note only when there is
+ * one. The bulk path's assertion is the request: choosing a file posts multipart to
+ * `?dry_run=1`, and Commit posts the *same* bytes to the same route under an `Idempotency-Key`.
+ * The table under the file input is the server's own verdict — the client parses nothing — so
+ * these tests range over an `error_count` the server decided, never over a CSV string.
  */
 
-let posts: { id: string; body: any; key: string | null }[] = [];
+let posts: { url: string; upload: string | null; body: any; key: string | null }[] = [];
+
+function csvFile(name = "opening-stock.csv"): File {
+  return new File(["name,category,cost,qty,price,min_stock\n"], name, { type: "text/csv" });
+}
 
 beforeEach(() => {
   posts = [];
@@ -28,7 +41,8 @@ beforeEach(() => {
   server.use(
     http.post(apiUrl("/products/:id/opening-stock"), async ({ request, params }) => {
       posts.push({
-        id: String(params.id),
+        url: `/products/${params.id}/opening-stock`,
+        upload: null,
         body: await request.json(),
         key: request.headers.get("Idempotency-Key"),
       });
@@ -42,7 +56,12 @@ async function chooseBottle(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByTestId("opening-stock-product");
 }
 
-describe("the opening-stock screen", () => {
+/** Choosing a file is `fireEvent.change`: the input is hidden inside its label (the repo's pattern). */
+function chooseFile(file: File) {
+  fireEvent.change(screen.getByTestId("opening-import-file"), { target: { files: [file] } });
+}
+
+describe("the opening-stock screen's manual path", () => {
   it("posts the manual batch for an existing stocked product and reports the layer", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/opening-stock" });
@@ -54,7 +73,7 @@ describe("the opening-stock screen", () => {
     await user.click(screen.getByTestId("add-opening-stock"));
 
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]?.id).toBe("42");
+    expect(posts[0]?.url).toBe("/products/42/opening-stock");
     expect(posts[0]?.body).toEqual({
       qty: "12.000",
       unit_cost: "1.20",
@@ -118,18 +137,190 @@ describe("the opening-stock screen", () => {
 
     expect(await screen.findByText(/not a stocked product/)).toBeInTheDocument();
   });
+});
 
-  it("names the CSV import as an ops command and renders no upload widget", async () => {
+describe("the opening-stock screen's CSV import", () => {
+  it("previews the chosen file with the server's verdicts and enables Commit", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), async ({ request }) => {
+        // `request.formData()` trips over jsdom's `File` not being undici's; the multipart head
+        // is enough to prove which file the browser attached.
+        const body = await request.text();
+        posts.push({
+          url: request.url,
+          upload: body,
+          body: null,
+          key: request.headers.get("Idempotency-Key"),
+        });
+        return HttpResponse.json(OPENING_PREVIEW);
+      }),
+    );
     renderApp({ route: "/opening-stock" });
 
-    const footnote = await screen.findByTestId("opening-stock-footnote");
-    expect(footnote).toHaveTextContent("import_opening_stock --csv");
-    expect(footnote).toHaveTextContent("name,category,cost,qty,price,min_stock");
-    expect(footnote).toHaveTextContent("no upload widget in v1");
+    chooseFile(csvFile("our-stock.csv"));
 
-    // v1 has no file input and no upload control anywhere on the screen.
-    expect(document.querySelector('input[type="file"]')).toBeNull();
-    expect(screen.queryByRole("button", { name: /upload/i })).not.toBeInTheDocument();
-    expect(within(screen.getByTestId("opening-stock-form")).queryByText(/upload/i)).not.toBeInTheDocument();
+    const preview = await screen.findByTestId("opening-import-preview");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.url).toContain("dry_run=1");
+    // The multipart body proves the file input's chosen bytes were attached as `file`; the
+    // screen names the chosen file, and the server (not this test) reads the CSV itself.
+    expect(posts[0]?.upload).toContain('name="file"');
+    expect(posts[0]?.key).toBeNull();
+
+    expect(within(preview).getByTestId("opening-import-preview-row-1")).toHaveTextContent(
+      "Green Tea",
+    );
+    expect(within(preview).getByTestId("opening-import-preview-row-1")).toHaveTextContent(
+      "BEVERAGES",
+    );
+    expect(within(preview).getByTestId("opening-import-preview-row-1")).toHaveTextContent("10");
+    expect(within(preview).getByTestId("opening-import-preview-row-1")).toHaveTextContent("1.20");
+    expect(within(preview).getByTestId("opening-import-preview-row-1")).toHaveTextContent("Ready");
+    expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent("2 ready");
+    expect(screen.getByTestId("opening-import-commit")).toBeEnabled();
+    expect(screen.getByText("our-stock.csv")).toBeInTheDocument();
+  });
+
+  it("names the bad row and its field and keeps Commit disabled", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), () => HttpResponse.json(OPENING_PREVIEW_DIRTY)),
+    );
+    renderApp({ route: "/opening-stock" });
+
+    chooseFile(csvFile());
+
+    const bad = await screen.findByTestId("opening-import-preview-row-2");
+    expect(bad).toHaveTextContent("Mystery Item");
+    expect(bad).toHaveTextContent("NOWHERE");
+    expect(bad).toHaveTextContent("category: the category NOWHERE does not exist");
+    expect(screen.getByTestId("opening-import-preview-row-1")).toHaveTextContent("Ready");
+    expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent(
+      "1 ready · 1 to fix",
+    );
+    expect(screen.getByTestId("opening-import-commit")).toBeDisabled();
+  });
+
+  it("commits the previewed file under an idempotency key and reports the batch", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), async ({ request }) => {
+        const dryRun = new URL(request.url).searchParams.get("dry_run") === "1";
+        const body = await request.text();
+        posts.push({
+          url: request.url,
+          upload: body,
+          body: null,
+          key: request.headers.get("Idempotency-Key"),
+        });
+        return HttpResponse.json(dryRun ? OPENING_PREVIEW : OPENING_COMMIT);
+      }),
+    );
+    renderApp({ route: "/opening-stock" });
+    chooseFile(csvFile("stock.csv"));
+    await screen.findByTestId("opening-import-preview");
+
+    await userEvent.setup().click(screen.getByTestId("opening-import-commit"));
+
+    const result = await screen.findByTestId("opening-import-result");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.url).not.toContain("dry_run=1");
+    expect(posts[1]?.upload).toContain('name="file"');
+    expect(posts[1]?.key).toBeTruthy();
+    expect(result).toHaveTextContent("Imported 2 products");
+    await waitFor(() => expect(result).toHaveTextContent("$15.00"));
+    // The preview stays on screen: the screen still shows what it wrote.
+    expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent("2 ready");
+  });
+
+  it("keeps the preview when the commit is refused, naming the row and field", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), async ({ request }) => {
+        const dryRun = new URL(request.url).searchParams.get("dry_run") === "1";
+        if (dryRun) {
+          return HttpResponse.json(OPENING_PREVIEW);
+        }
+        // The world moved between preview and commit: a colleague created one of the names.
+        return HttpResponse.json(
+          errorEnvelope(
+            "opening_stock_invalid",
+            "1 of 2 rows cannot be imported; nothing was written.",
+            {
+              rows: [
+                OPENING_PREVIEW.rows[0]!,
+                {
+                  ...OPENING_PREVIEW.rows[1]!,
+                  errors: [
+                    {
+                      field: "name",
+                      message:
+                        "Crisps already exists in category BEVERAGES; the import is create-only.",
+                    },
+                  ],
+                },
+              ],
+              ok_count: 1,
+              error_count: 1,
+            } as unknown as Record<string, string>,
+          ),
+          { status: 422 },
+        );
+      }),
+    );
+    renderApp({ route: "/opening-stock" });
+    chooseFile(csvFile());
+    await screen.findByTestId("opening-import-preview");
+
+    await userEvent.setup().click(screen.getByTestId("opening-import-commit"));
+
+    expect(await screen.findByTestId("opening-import-refused")).toHaveTextContent(
+      "1 of 2 rows cannot be imported",
+    );
+    expect(screen.getByTestId("opening-import-preview-row-2")).toHaveTextContent(
+      "name: Crisps already exists",
+    );
+    expect(screen.getByTestId("opening-import-commit")).toBeDisabled();
+  });
+
+  it("shows the server's own sentence when the file's header is wrong", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), () =>
+        apiRefusal(400, "validation_error", "The request is invalid.", {
+          file:
+            "the file must have exactly the columns name,category,cost,qty,price,min_stock; " +
+            "found name,category,cost",
+        }),
+      ),
+    );
+    renderApp({ route: "/opening-stock" });
+
+    chooseFile(csvFile("wrong-header.csv"));
+
+    const alert = await screen.findByTestId("opening-import-file-error");
+    expect(alert).toHaveTextContent("must have exactly the columns");
+    expect(screen.queryByTestId("opening-import-preview")).not.toBeInTheDocument();
+    expect(screen.getByTestId("opening-import-commit")).toBeDisabled();
+  });
+
+  it("downloads the server's template from a plain link and states the columns beside it", async () => {
+    renderApp({ route: "/opening-stock" });
+
+    const link = await screen.findByTestId("opening-import-template");
+    expect(link.tagName).toBe("A");
+    expect(link).toHaveAttribute("href", "/api/opening-stock/template");
+    expect(link).toHaveAttribute("download");
+    expect(link).toHaveTextContent("Download CSV template");
+
+    // The columns and one example line are text beside the link — never a row in the template.
+    const help = screen.getByTestId("opening-import-template-help");
+    expect(help).toHaveTextContent("name, category, cost, qty, price, min_stock");
+    expect(help).toHaveTextContent("Green Tea,BEVERAGES,1.20,10,2.00,3");
+  });
+
+  it("shows the empty state until a file is chosen and nothing is committed", async () => {
+    renderApp({ route: "/opening-stock" });
+
+    expect(screen.queryByTestId("opening-import-preview")).not.toBeInTheDocument();
+    expect(screen.getByTestId("opening-import-commit")).toBeDisabled();
+    expect(screen.getByText("No file chosen")).toBeInTheDocument();
+    expect(posts).toHaveLength(0);
   });
 });
