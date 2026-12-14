@@ -52,9 +52,10 @@ this order:
 3. `inventory.services.assert_stockable` for every stocked line — the batch is aggregated per
    product, so two lines of one product are one claim — so an oversell anywhere refuses before a
    row is written. `consume_fifo` re-locks the product and its layers and stays the arbiter.
-4. Evaluate overrides: price override, line discount and credit override each need either role
-   permission or a recorded `Approval` (approver ≠ actor, verified through
-   `users.services.verify_approver`, which refuses a sale with nothing written when the PIN fails).
+4. Evaluate overrides: price override and line discount each need either role permission or a
+   recorded `Approval` (approver ≠ actor, verified through `users.services.verify_approver`, which
+   refuses a sale with nothing written when the PIN fails). An On Account tender is **not** an
+   override and needs no approval (decision S6).
 5. Insert `Sale` with `next_number('sale')`, consume each stocked line with
    `consume_fifo(product, qty, source=('SALE', sale))` — the header's id is what the ledger names,
    which is why it exists first — then write the `SaleLine`s, `TenderLine`s and `Approval`s. A
@@ -166,6 +167,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | Immutability | any write to a sale in a `POSTED` session raises |
 | Idempotency | replay of complete/void/return returns the first result |
 | Coupling | `import sales.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+| On account | a cashier completes an on-account sale inside the customer's available credit with no approval and no `Approval` row; an amount above it is refused for every role (decision S6) |
 
 ## 9. Decisions where the PRD is silent
 
@@ -176,7 +178,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | S3 | Return refunds default to pro-rata, overrides explicit | mirrors the PRD's default without hiding the operator's change |
 | S4 | `409` for state conflicts, `422` for business rules | a retry with the same body can succeed for neither, but the UI differs |
 | S5 | `SaleLine.unit_cost` is the **weighted average of the layers consumed**, half-up 2dp | the column holds one cost per line and a void or return restores at it; recording a single layer's cost would restore the wrong money on a line that took two, and the layers it took may be consumed downstream before the reversal lands |
-| S6 | A cashier's On Account tender **is** the "credit override" of users PRD §4.1 | extending credit is a manager capability (glossary "Manager") and the modal is not used where the role already permits the action — and the customer's limit stays the hard ceiling (customers PRD §2.4), so the approval authorises taking credit, never raising it |
+| S6 | An On Account tender is **not** an approval action | the till sells to the customer's available credit and `charge_account` holds the ceiling (customers PRD §2.4), so there is nothing to authorise — a cashier charges the account and the limit refuses the rest. The earlier reading, that every cashier on-account tender was users §4.1's "credit override", contradicted the users capability matrix ("Pay on account: Yes" for a cashier) and put a manager's PIN in front of every credit sale |
 | S7 | A store with recorded sessions and none `OPEN` answers `session_posted`, not `no_open_session` | the batch was closed under the cart; a store that never opened a session has nothing to sell into (PRD §1.5, §7) |
 | S8 | A reversal restores stock under `Source.SALE_VOID` / `Source.RETURN`, and `RefundLine.note` carries the forced-cash explanation | the movement column is inventory's vocabulary — a sales-local `VOID` string would sit in the ledger as a fourth spelling nothing filters; and the explanation PRD §10.4 requires belongs on the one row that is about that money, not folded into the operator's reason |
 | S9 | A returned quantity is worth the **difference** of the line's pro-rata values before and after it, half-up 2dp | instalments then telescope to the line's `line_total`; pro-rating each document from zero loses up to a cent per instalment, and a fully returned sale must refund exactly what it took |
