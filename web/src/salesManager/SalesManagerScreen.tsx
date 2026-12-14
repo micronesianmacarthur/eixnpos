@@ -8,9 +8,11 @@
  *
  * Filter state lives in the URL (`?q=&session=&date=&date_from=&date_to=&payment=&state=&customer=&cashier=&type=&sort=&page=`),
  * so a view is bookmarkable and the back button works; a filter change returns to page 1, and the
- * single date and the range clear each other (spec §7, PRD §4, §6). The search box is debounced
- * 250 ms and its term is normalised to digits before the request, because a sale number is the only
- * thing the server matches (`RET-45` → `45`).
+ * single date and the range clear each other (spec §7, PRD §4, §6). The card is two-tiered: search,
+ * date, payment, state and type stay on the row, while session, the range, customer and cashier
+ * wait behind an **Advanced** disclosure that opens by itself when the URL carries one of them. The
+ * search box is debounced 250 ms and its term is normalised to digits before the request, because a
+ * sale number is the only thing the server matches (`RET-45` → `45`).
  *
  * The drawer is the detail (PRD §2): a sale with its lines, tenders, reversals and receipt, or a
  * return with its restock flags, refunds, reason, operator and approver. Both are read-only; the
@@ -21,6 +23,7 @@ import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
+import Collapse from "@mui/material/Collapse";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
 import Skeleton from "@mui/material/Skeleton";
@@ -58,6 +61,7 @@ import {
   STATE_OPTIONS,
   TYPE_OPTIONS,
   WALK_IN,
+  advancedFilterCount,
   filterChips,
   hasFilters,
   isNegativeMoney,
@@ -468,7 +472,20 @@ export function SalesManagerScreen() {
   );
 }
 
-/** The filter bar: every filter of PRD §6, each writing one URL parameter (spec §7). */
+/** The id the **Advanced** button points at, so `aria-controls` names a real region (spec §7). */
+const ADVANCED_FILTERS_ID = "sales-manager-advanced-filters";
+
+/**
+ * The filter card: every filter of PRD §6, each writing one URL parameter (spec §7).
+ *
+ * Two tiers, because the daily filters must not be buried under the rare ones. The primary row
+ * holds search, the single date, payment, state and type. Session, the date range, customer name
+ * and cashier sit behind a labelled **Advanced** button that opens a plain block — no dialog, so
+ * the tab order walks straight into it. The button says how many advanced filters are narrowing
+ * the list, and the region starts open when the URL already carries one, so a bookmarked view
+ * cannot hide the filter that defines it. Collapsing hides the inputs and clears nothing: each
+ * one reads its value from the URL, so reopening shows the same filter again.
+ */
 function FilterBar({
   searchRef,
   term,
@@ -492,6 +509,10 @@ function FilterBar({
   customerHits: { id: number; name: string }[];
   onApply: (key: LedgerFilterKey, value: string | null) => void;
 }) {
+  // The first render only: after that the toggle belongs to the operator (spec §7).
+  const [advancedOpen, setAdvancedOpen] = useState(() => advancedFilterCount(filters) > 0);
+  const advancedCount = advancedFilterCount(filters);
+
   return (
     <Paper sx={{ p: 2 }} data-testid="filter-bar">
       <Stack spacing={2}>
@@ -509,23 +530,6 @@ function FilterBar({
           />
 
           <TextField
-            select
-            label="Session"
-            size="small"
-            value={filters.session}
-            onChange={(event) => onApply("session", event.target.value)}
-            sx={{ minWidth: 280 }}
-            data-testid="session-filter"
-          >
-            <MenuItem value="">All sessions</MenuItem>
-            {sessionOptions.map((option) => (
-              <MenuItem key={option.id} value={String(option.id)}>
-                {sessionOptionLabel(option)}
-              </MenuItem>
-            ))}
-          </TextField>
-
-          <TextField
             label="Date"
             type="date"
             size="small"
@@ -533,26 +537,6 @@ function FilterBar({
             onChange={(event) => onApply("date", event.target.value)}
             slotProps={{ inputLabel: { shrink: true } }}
             data-testid="date-filter"
-          />
-
-          <TextField
-            label="From"
-            type="date"
-            size="small"
-            value={filters.dateFrom}
-            onChange={(event) => onApply("date_from", event.target.value)}
-            slotProps={{ inputLabel: { shrink: true } }}
-            data-testid="date-from-filter"
-          />
-
-          <TextField
-            label="To"
-            type="date"
-            size="small"
-            value={filters.dateTo}
-            onChange={(event) => onApply("date_to", event.target.value)}
-            slotProps={{ inputLabel: { shrink: true } }}
-            data-testid="date-to-filter"
           />
 
           <TextField
@@ -603,55 +587,110 @@ function FilterBar({
               </MenuItem>
             ))}
           </TextField>
+        </Stack>
 
-          <TextField
-            select
-            label="Cashier"
+        <Box>
+          <Button
             size="small"
-            value={filters.cashier}
-            onChange={(event) => onApply("cashier", event.target.value)}
-            sx={{ minWidth: 180 }}
-            data-testid="cashier-filter"
+            onClick={() => setAdvancedOpen((open) => !open)}
+            aria-expanded={advancedOpen}
+            aria-controls={ADVANCED_FILTERS_ID}
+            data-testid="advanced-toggle"
           >
-            <MenuItem value="">Any cashier</MenuItem>
-            {staffOptions.map((option) => (
-              <MenuItem key={option.id} value={String(option.id)}>
-                {option.name}
-              </MenuItem>
-            ))}
-          </TextField>
-        </Stack>
+            {advancedCount === 0 ? "Advanced" : `Advanced (${advancedCount})`}
+          </Button>
+        </Box>
 
-        <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ alignItems: { md: "center" } }}>
-          <UppercaseTextField
-            name="customer"
-            label="Customer name"
-            size="small"
-            value={customerTerm}
-            onValueChange={onCustomerTermChange}
-            sx={{ minWidth: 220 }}
-            data-testid="customer-filter"
-          />
-          <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
-            {customerHits.map((hit) => (
-              <Chip
-                key={hit.id}
-                label={hit.name}
+        <Collapse in={advancedOpen} unmountOnExit>
+          <Stack id={ADVANCED_FILTERS_ID} spacing={2} data-testid="advanced-filters">
+            <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ flexWrap: "wrap", rowGap: 2 }}>
+              <TextField
+                select
+                label="Session"
                 size="small"
-                variant="outlined"
-                onClick={() => onApply("customer", String(hit.id))}
-                data-testid={`customer-hit-${hit.id}`}
+                value={filters.session}
+                onChange={(event) => onApply("session", event.target.value)}
+                sx={{ minWidth: 280 }}
+                data-testid="session-filter"
+              >
+                <MenuItem value="">All sessions</MenuItem>
+                {sessionOptions.map((option) => (
+                  <MenuItem key={option.id} value={String(option.id)}>
+                    {sessionOptionLabel(option)}
+                  </MenuItem>
+                ))}
+              </TextField>
+
+              <TextField
+                label="From"
+                type="date"
+                size="small"
+                value={filters.dateFrom}
+                onChange={(event) => onApply("date_from", event.target.value)}
+                slotProps={{ inputLabel: { shrink: true } }}
+                data-testid="date-from-filter"
               />
-            ))}
-            <Chip
-              label="Walk-in"
-              size="small"
-              variant="outlined"
-              onClick={() => onApply("customer", WALK_IN)}
-              data-testid="customer-walk-in"
-            />
+
+              <TextField
+                label="To"
+                type="date"
+                size="small"
+                value={filters.dateTo}
+                onChange={(event) => onApply("date_to", event.target.value)}
+                slotProps={{ inputLabel: { shrink: true } }}
+                data-testid="date-to-filter"
+              />
+
+              <TextField
+                select
+                label="Cashier"
+                size="small"
+                value={filters.cashier}
+                onChange={(event) => onApply("cashier", event.target.value)}
+                sx={{ minWidth: 180 }}
+                data-testid="cashier-filter"
+              >
+                <MenuItem value="">Any cashier</MenuItem>
+                {staffOptions.map((option) => (
+                  <MenuItem key={option.id} value={String(option.id)}>
+                    {option.name}
+                  </MenuItem>
+                ))}
+              </TextField>
+            </Stack>
+
+            <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ alignItems: { md: "center" } }}>
+              <UppercaseTextField
+                name="customer"
+                label="Customer name"
+                size="small"
+                value={customerTerm}
+                onValueChange={onCustomerTermChange}
+                sx={{ minWidth: 220 }}
+                data-testid="customer-filter"
+              />
+              <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+                {customerHits.map((hit) => (
+                  <Chip
+                    key={hit.id}
+                    label={hit.name}
+                    size="small"
+                    variant="outlined"
+                    onClick={() => onApply("customer", String(hit.id))}
+                    data-testid={`customer-hit-${hit.id}`}
+                  />
+                ))}
+                <Chip
+                  label="Walk-in"
+                  size="small"
+                  variant="outlined"
+                  onClick={() => onApply("customer", WALK_IN)}
+                  data-testid="customer-walk-in"
+                />
+              </Stack>
+            </Stack>
           </Stack>
-        </Stack>
+        </Collapse>
       </Stack>
     </Paper>
   );
