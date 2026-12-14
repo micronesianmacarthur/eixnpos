@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { apiRefusal, apiUrl, server } from "../test/msw";
 import { cashier, renderApp, signedIn } from "../test/render";
-import { customer, OPEN_SESSION, page, product, RECEIPT, SALE } from "../test/sales";
+import { customer, OPEN_SESSION, page, product, receipt, RECEIPT, SALE } from "../test/sales";
 
 /**
  * `/sale` (sales PRD §1-§8, §11; frontend.md §2-§7).
@@ -237,6 +237,10 @@ describe("the till's completion", () => {
     // Ctrl+Enter is the keyboard's complete (PRD §11), and it replays the same key.
     fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
 
+    // A cash sale stops at the change due dialog before its receipt (PRD §7).
+    const change = await screen.findByRole("dialog", { name: "Change due" });
+    await user.click(within(change).getByRole("button", { name: "Done" }));
+
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
     );
@@ -414,6 +418,9 @@ describe("the till's tender split", () => {
     ]);
     // The split the till posted settles exactly the total the server's receipt states.
     expect(settledBy(body!)).toBe(RECEIPT.total);
+    // A cash line means the acknowledgement comes before the receipt (PRD §7).
+    const change = await screen.findByRole("dialog", { name: "Change due" });
+    await user.click(within(change).getByRole("button", { name: "Done" }));
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
     );
@@ -705,5 +712,147 @@ describe("the till's approvals", () => {
     await user.click(screen.getByRole("button", { name: /Complete sale/ }));
     approval = await screen.findByRole("dialog", { name: "Manager approval — Price override" });
     expect(within(approval).getByLabelText("Supervisor username")).toHaveValue("");
+  });
+});
+
+describe("the till's change due", () => {
+  /** One completed sale answering with the given receipt, and the receipt read behind it. */
+  function serveCompletion(answer: typeof RECEIPT) {
+    server.use(
+      http.post(apiUrl("/sales/complete"), () =>
+        HttpResponse.json({ sale: SALE, receipt: answer }, { status: 201 }),
+      ),
+      http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(answer)),
+    );
+  }
+
+  it("stops a cash sale at its change and Enter moves on to the receipt", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    serveCompletion(RECEIPT);
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+    await user.type(screen.getByLabelText("Cash received"), "20.00");
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Change due" });
+    expect(within(dialog).getByTestId("change-due-amount")).toHaveTextContent("$10.00");
+    // The sale is complete but the operator is not: the receipt waits behind the acknowledgement.
+    expect(screen.getByTestId("location")).toHaveTextContent("/sale");
+    // Done takes focus the moment the dialog opens, which is what makes Enter native (PRD §7).
+    expect(within(dialog).getByRole("button", { name: "Done" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "RECEIPT" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Change due" })).not.toBeInTheDocument();
+  });
+
+  it("opens for a cash sale with no change, and Escape closes it", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    // Exact change is a real case: the drawer is checked, not a figure read (PRD §7).
+    serveCompletion(
+      receipt({
+        change_due: "0.00",
+        tenders: [{ method: "CASH", label: "Cash", amount: "5.00", change_due: null }],
+      }),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+    await user.type(screen.getByLabelText("Cash received"), "5.00");
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Change due" });
+    expect(within(dialog).getByTestId("change-due-amount")).toHaveTextContent("$0.00");
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+  });
+
+  it("never shows for a card-only sale, which lands on its receipt at once", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    serveCompletion(
+      receipt({
+        change_due: "0.00",
+        tenders: [{ method: "CARD", label: "Card", amount: "5.00", change_due: null }],
+      }),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+
+    const tenders = await openTenders();
+    await user.type(within(tenders).getByLabelText("Card amount"), "5.00");
+    await user.click(within(tenders).getByRole("button", { name: /Complete sale/ }));
+
+    // No cash, so nothing to acknowledge: the receipt is the first thing after the sale (PRD §7).
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+    expect(screen.queryByRole("dialog", { name: "Change due" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "RECEIPT" })).toBeInTheDocument();
+  });
+
+  it("ignores a zero-value cash line: no money in the drawer, no dialog", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    // A card sale the server also recorded a `0.00` cash line on. Nothing went in the drawer, so
+    // there is nothing to acknowledge (PRD §7: the trigger is a cash tender above zero).
+    serveCompletion(
+      receipt({
+        change_due: "0.00",
+        tenders: [
+          { method: "CASH", label: "Cash", amount: "0.00", change_due: null },
+          { method: "CARD", label: "Card", amount: "5.00", change_due: null },
+        ],
+      }),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+
+    const tenders = await openTenders();
+    await user.type(within(tenders).getByLabelText("Card amount"), "5.00");
+    await user.click(within(tenders).getByRole("button", { name: /Complete sale/ }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/receipt/000123"),
+    );
+    expect(screen.queryByRole("dialog", { name: "Change due" })).not.toBeInTheDocument();
+  });
+
+  it("states the server's change, not the settlement the till computed", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    // The drawer's note and the recorded sale disagree: the modal states what was recorded.
+    serveCompletion(
+      receipt({
+        change_due: "3.75",
+        tenders: [{ method: "CASH", label: "Cash", amount: "50.00", change_due: "3.75" }],
+      }),
+    );
+
+    renderApp({ route: "/sale", withProbe: true });
+    await addCoffee(user);
+    await user.type(screen.getByLabelText("Cash received"), "50.00");
+    // The footer's hint is the client's arithmetic: $50.00 against a $5.00 sale.
+    expect(screen.getByTestId("change-due")).toHaveTextContent("$45.00");
+
+    await user.click(screen.getByRole("button", { name: /Complete sale/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Change due" });
+    const amount = within(dialog).getByTestId("change-due-amount");
+    expect(amount).toHaveTextContent("$3.75");
+    expect(amount).not.toHaveTextContent("$45.00");
   });
 });
