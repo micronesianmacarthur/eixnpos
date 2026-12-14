@@ -77,6 +77,8 @@ Uniqueness of PIN among active accounts: a generated column `active_pin = IF(is_
 
 `/sign-in` (single card, username + secret, generic failure text), `/change-password` (blocking screen when the flag is set), `/users` list + `/users/:id` detail, `/account` (password + PIN). The sign-in screen shows the business name and logo from settings and nothing else.
 
+The top bar's user menu is the only door to `/account` and to sign-out: the display name is the trigger, and the menu holds the identity block (display name, username, role), **My account**, **App Settings** for manager/admin only, and **Sign out** — nothing else. It is an MUI `Menu` on a `Button` with `aria-haspopup="menu"` and `aria-expanded`; `Enter`/`Space`/`↓` open it, `Esc` closes it and returns focus to the trigger, and the sign-out error stays in the existing snackbar. The theme toggle stays outside the menu.
+
 ## 7. Tests
 
 | Invariant | Test |
@@ -94,6 +96,7 @@ Uniqueness of PIN among active accounts: a generated column `active_pin = IF(is_
 | Archive | archived user's live session is dead on the next request; username still reserved |
 | Authority | manager cannot create/promote to admin; admin untouchable by manager |
 | Coupling | `import users.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
+| User menu | the display name opens the menu with the identity block, My account, App Settings only for manager/admin and Sign out; `Esc` closes and focus returns to the trigger; a cashier has no App Settings item |
 
 ## 8. Decisions where the PRD is silent
 

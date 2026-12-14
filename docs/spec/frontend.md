@@ -24,6 +24,7 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 | `/inventory/adjustments`, `/:id`, `/report` | counts, documents, variance | see [`inventory-adjustments.md`](../prd/inventory-adjustments.md) | that PRD |
 | `/suppliers`, `/customers`, `/customers/:id` | records | signed in (writes gated) | suppliers, customers |
 | `/users` | staff | manager/admin | users §5 |
+| `/account` | my account | signed in | users §5.3 |
 | `/settings` | App Settings tabs | manager/admin | [`../prd/app-settings.md`](../prd/app-settings.md) |
 | `/close` | three-step close | signed in | [`../prd/close.md`](../prd/close.md) |
 | `/receipt/:number` | on-screen receipt | signed in | sales §7 |
