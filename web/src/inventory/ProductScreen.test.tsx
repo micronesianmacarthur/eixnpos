@@ -15,6 +15,7 @@ import {
   VALUATION,
   VALUATION_EMPTY,
   movement,
+  movementLine,
   page,
   product,
 } from "../test/inventory";
@@ -78,6 +79,51 @@ async function showsText(testId: string, text: string): Promise<void> {
   await waitFor(() => expect(screen.getByTestId(testId)).toHaveTextContent(text));
 }
 
+/**
+ * A sale that drew on four FIFO layers — four movements written, one document read (PRD §3.4).
+ *
+ * The response is already folded: `qty_delta` is `-4` and `on_hand_after` is the last layer's,
+ * while the four layers sit nested oldest first for the row's expansion.
+ */
+function fourLayerSale(): Movement {
+  return movement({
+    at: "2026-12-11T09:05:00+11:00",
+    qty_delta: "-4.000",
+    source_type: "SALE",
+    source_id: 88,
+    on_hand_after: "18.000",
+    operator_id: 3,
+    operator_name: "Carl Cashier",
+    note: "SALE 000124",
+    movements: [
+      movementLine({ id: 701, at: "2026-12-11T09:05:00+11:00", qty_delta: "-1.000", on_hand_after: "21.000" }),
+      movementLine({ id: 702, at: "2026-12-11T09:05:00+11:00", qty_delta: "-1.000", on_hand_after: "20.000" }),
+      movementLine({ id: 703, at: "2026-12-11T09:05:00+11:00", qty_delta: "-1.000", on_hand_after: "19.000" }),
+      movementLine({ id: 704, at: "2026-12-11T09:05:00+11:00", qty_delta: "-1.000", on_hand_after: "18.000" }),
+    ],
+  });
+}
+
+/** The void of that sale: its own document, its own `+4` line, never merged with the sale. */
+function saleVoid(): Movement {
+  return movement({
+    at: "2026-12-11T09:20:00+11:00",
+    qty_delta: "4.000",
+    source_type: "SALE_VOID",
+    source_id: 88,
+    on_hand_after: "22.000",
+    operator_id: 2,
+    operator_name: "Mary Manager",
+    note: "VOID OF SALE 000124",
+    movements: [
+      movementLine({ id: 711, at: "2026-12-11T09:20:00+11:00", qty_delta: "1.000", on_hand_after: "19.000" }),
+      movementLine({ id: 712, at: "2026-12-11T09:20:00+11:00", qty_delta: "1.000", on_hand_after: "20.000" }),
+      movementLine({ id: 713, at: "2026-12-11T09:20:00+11:00", qty_delta: "1.000", on_hand_after: "21.000" }),
+      movementLine({ id: 714, at: "2026-12-11T09:20:00+11:00", qty_delta: "1.000", on_hand_after: "22.000" }),
+    ],
+  });
+}
+
 beforeEach(() => {
   movementRequests = [];
   patchBodies = [];
@@ -119,13 +165,15 @@ describe("the product page", () => {
     await showsText("valuation-qty", "24");
     await showsText("valuation-value", "$28.80");
 
-    const newest = await screen.findByTestId("movement-901");
+    // One line per document: the receive and the sale, newest first (PRD §3.4).
+    const rows = await screen.findAllByTestId("movement-row");
+    expect(rows).toHaveLength(2);
+    const [newest, sale] = rows as [HTMLElement, HTMLElement];
     expect(within(newest).getByText("Mary Manager")).toBeInTheDocument();
     expect(within(newest).getByText("Receive")).toBeInTheDocument();
-    expect(within(newest).getByTestId("movement-delta-901")).toHaveTextContent("+10");
-    const sale = screen.getByTestId("movement-900");
+    expect(within(newest).getByTestId("movement-delta")).toHaveTextContent("+10");
     expect(within(sale).getByText("Carl Cashier")).toBeInTheDocument();
-    expect(within(sale).getByTestId("movement-delta-900")).toHaveTextContent("-2");
+    expect(within(sale).getByTestId("movement-delta")).toHaveTextContent("-2");
     expect(screen.getByTestId("movements-position")).toHaveTextContent("Rows 1–10 of 12");
     expect(screen.getByTestId("movements-position")).toHaveTextContent("Page 1 of 2");
   });
@@ -135,7 +183,7 @@ describe("the product page", () => {
     serveDetail(STOCKED, {
       movements: (url) =>
         url.searchParams.get("page") === "2"
-          ? page([movement({ id: 898, note: "PAGE TWO" })], {
+          ? page([movement({ source_id: 77, note: "PAGE TWO" })], {
               count: 12,
               page: 2,
               pages: 2,
@@ -143,11 +191,120 @@ describe("the product page", () => {
           : MOVEMENT_PAGE,
     });
     renderApp({ route: "/inventory/products/42" });
-    await screen.findByTestId("movement-901");
+    await screen.findAllByTestId("movement-row");
 
     await user.click(screen.getByTestId("movements-next"));
     await waitFor(() => expect(movementRequests.at(-1)?.searchParams.get("page")).toBe("2"));
-    expect(await screen.findByTestId("movement-898")).toHaveTextContent("PAGE TWO");
+    // A page is documents: page two's only document is one row.
+    const secondPage = await screen.findAllByTestId("movement-row");
+    expect(secondPage).toHaveLength(1);
+    expect(within(secondPage[0] as HTMLElement).getByText("PAGE TWO")).toBeInTheDocument();
+  });
+
+  /**
+   * A sale that consumed four layers is one line at `-4`; the four movements are the expansion's
+   * rows (PRD §3.4, spec §9 "Movement grouping").
+   */
+  it("reads a sale over four layers as one line at -4, its layers behind an expansion", async () => {
+    const user = userEvent.setup();
+    serveDetail(STOCKED, { movements: () => page([fourLayerSale()]) });
+    renderApp({ route: "/inventory/products/42" });
+
+    const rows = await screen.findAllByTestId("movement-row");
+    expect(rows).toHaveLength(1);
+    const row = rows[0] as HTMLElement;
+    // The summed change is the response's `qty_delta`, not four lines the client added up.
+    expect(within(row).getByTestId("movement-delta")).toHaveTextContent("-4");
+    expect(within(row).getByTestId("movement-cost")).toHaveTextContent("$1.20");
+    expect(screen.queryByTestId("movement-layers")).not.toBeInTheDocument();
+
+    const expand = within(row).getByRole("button", { name: "Show 4 layers" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    await user.click(expand);
+
+    expect(expand).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("movement-layers")).toBeInTheDocument();
+    const layers = screen.getAllByTestId("movement-layer");
+    expect(layers).toHaveLength(4);
+    // Every layer keeps its own time, change, cost and resulting on-hand.
+    const first = layers[0] as HTMLElement;
+    expect(within(first).getByText("11 Dec 2026, 09:05")).toBeInTheDocument();
+    expect(within(first).getByText("-1")).toBeInTheDocument();
+    expect(within(first).getByText("$1.20")).toBeInTheDocument();
+    expect(within(first).getByText("21")).toBeInTheDocument();
+    expect(within(layers[3] as HTMLElement).getByText("18")).toBeInTheDocument();
+
+    // The control closes again, and the layers leave with it.
+    await user.click(expand);
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("movement-layers")).not.toBeInTheDocument();
+  });
+
+  it("keeps the void that reverses the sale as its own +4 line", async () => {
+    serveDetail(STOCKED, { movements: () => page([saleVoid(), fourLayerSale()]) });
+    renderApp({ route: "/inventory/products/42" });
+
+    const rows = await screen.findAllByTestId("movement-row");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => within(row).getByTestId("movement-delta").textContent)).toEqual([
+      "+4",
+      "-4",
+    ]);
+    expect(within(rows[0] as HTMLElement).getByText("Sale void")).toBeInTheDocument();
+    expect(within(rows[1] as HTMLElement).getByText("Sale")).toBeInTheDocument();
+    // Neither document swallowed the other: each carries its own four layers.
+    expect(
+      within(rows[0] as HTMLElement).getByRole("button", { name: "Show 4 layers" }),
+    ).toBeInTheDocument();
+    expect(
+      within(rows[1] as HTMLElement).getByRole("button", { name: "Show 4 layers" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says mixed when a document's layers disagree on cost, and — when it has none", async () => {
+    const mixed = movement({
+      at: "2026-12-10T16:00:00+11:00",
+      qty_delta: "-2.000",
+      source_type: "ADJUSTMENT",
+      source_id: 31,
+      unit_cost: null,
+      on_hand_after: "13.000",
+      movements: [
+        movementLine({ id: 801, at: "2026-12-10T16:00:00+11:00", qty_delta: "-1.000", unit_cost: "1.20", on_hand_after: "14.000" }),
+        movementLine({ id: 802, at: "2026-12-10T16:00:00+11:00", qty_delta: "-1.000", unit_cost: "1.35", on_hand_after: "13.000" }),
+      ],
+    });
+    const noCost = movement({
+      at: "2026-12-09T08:00:00+11:00",
+      qty_delta: "5.000",
+      source_type: "OPENING_STOCK",
+      source_id: null,
+      unit_cost: null,
+      on_hand_after: "30.000",
+      movements: [
+        movementLine({ id: 811, at: "2026-12-09T08:00:00+11:00", qty_delta: "5.000", unit_cost: null, on_hand_after: "30.000" }),
+      ],
+    });
+    serveDetail(STOCKED, { movements: () => page([mixed, noCost]) });
+    renderApp({ route: "/inventory/products/42" });
+
+    const rows = await screen.findAllByTestId("movement-row");
+    expect(rows).toHaveLength(2);
+    // Never an average: two different costs read as "mixed", not (1.20 + 1.35) / 2.
+    expect(within(rows[0] as HTMLElement).getByTestId("movement-cost")).toHaveTextContent("mixed");
+    expect(within(rows[1] as HTMLElement).getByTestId("movement-cost")).toHaveTextContent("—");
+  });
+
+  it("offers no expansion on a document written as a single movement", async () => {
+    serveDetail(STOCKED);
+    renderApp({ route: "/inventory/products/42" });
+
+    const rows = await screen.findAllByTestId("movement-row");
+    const receive = rows[0] as HTMLElement;
+    // Nothing behind the row, so nothing to open — and no control to suggest otherwise.
+    expect(within(receive).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(receive).queryByTestId("movement-expand")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("movement-layers")).not.toBeInTheDocument();
   });
 
   it("shows a non-stock product without stock figures, valuation or ledger", async () => {

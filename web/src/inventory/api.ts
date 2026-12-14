@@ -166,9 +166,25 @@ export function restoreProduct(
   });
 }
 
-/** One ledger line: why stock moved, by how much and by whom (PRD §3.4). */
-export type Movement = {
+/** One FIFO layer behind a ledger document, as the expansion lists it (spec §7). */
+export type MovementLine = {
   id: number;
+  at: string;
+  qty_delta: string;
+  unit_cost: string | null;
+  on_hand_after: string;
+};
+
+/**
+ * One ledger line: why stock moved, by how much and by whom (PRD §3.4).
+ *
+ * The ledger is written per FIFO layer and read per document, so this row is a source document:
+ * `qty_delta` is its summed change (a sale over four layers reads `-4`), `on_hand_after` the
+ * quantity its last layer left behind, and `unit_cost` is `null` when its layers disagree — the
+ * screen prints "mixed" rather than averaging. `movements` carries the layers themselves, oldest
+ * first, for the row's expansion.
+ */
+export type Movement = {
   at: string;
   qty_delta: string;
   source_type: string;
@@ -178,9 +194,14 @@ export type Movement = {
   operator_id: number;
   operator_name: string;
   note: string | null;
+  movements: MovementLine[];
 };
 
-/** `GET /api/products/{id}/movements` — the product's ledger, newest first, paginated (§7). */
+/**
+ * `GET /api/products/{id}/movements` — the product's ledger, newest document first (§7).
+ *
+ * A page counts documents, not layers: a sale that drew on four layers is one row on one page.
+ */
 export function fetchMovements(id: number, page: number): Promise<Page<Movement>> {
   return apiFetch<Page<Movement>>(`/products/${id}/movements?page=${page}`);
 }
