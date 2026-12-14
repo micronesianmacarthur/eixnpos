@@ -151,6 +151,8 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 
 `/sale` (three-zone layout: session bar, cart, search/tender), `/sale?mode=void|return&sale=…` for the two reversal modes, `/receipt/:number`. No route persistence: a refresh loses the cart and says so.
 
+`/receipt/:number` renders the shared `ReceiptDocument` plus one **Close** action above it, aligned right (PRD §8.3). Close is a labelled `Button`, the screen's only action, and it goes back one history entry (`navigate(-1)`); when the receipt is the session's first entry — `location.key === "default"`, which is what a refresh, a bookmark or a pasted URL produces — it navigates to `/dashboard` with `replace` instead, because there is nothing to go back to. The document stays read-only and the Sales manager's drawer keeps rendering `ReceiptDocument` without the action.
+
 ## 8. Tests
 
 | Invariant | Test |
@@ -168,6 +170,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | Idempotency | replay of complete/void/return returns the first result |
 | Coupling | `import sales.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 | On account | a cashier completes an on-account sale inside the customer's available credit with no approval and no `Approval` row; an amount above it is refused for every role (decision S6) |
+| Receipt close | Close returns one entry back — to the till, the reversal flow or the sales manager — and a receipt that is the session's first entry goes to the dashboard; nothing is posted and no document changes |
 
 ## 9. Decisions where the PRD is silent
 
