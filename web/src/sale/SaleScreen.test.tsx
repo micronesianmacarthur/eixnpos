@@ -489,10 +489,12 @@ describe("the till's tender split", () => {
     ).toBeInTheDocument();
   });
 
-  it("takes an On Account tender against the attached customer's available credit", async () => {
+  it("completes a cashier's On Account sale inside the limit with no approval", async () => {
     const user = userEvent.setup();
     serveTill([product()]);
-    let body: { tenders: { method: string; amount: string }[] } | null = null;
+    let body:
+      | { tenders: { method: string; amount: string }[]; approvals?: unknown[] }
+      | null = null;
     server.use(
       http.get(apiUrl("/customers/search"), () => HttpResponse.json([customer()])),
       http.post(apiUrl("/sales/complete"), async ({ request }) => {
@@ -502,7 +504,8 @@ describe("the till's tender split", () => {
       http.get(apiUrl("/sales/000123/receipt"), () => HttpResponse.json(RECEIPT)),
     );
 
-    renderApp({ route: "/sale" });
+    // Paying on account is a cashier capability, not a credit override (users PRD §4.1).
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
     await addTwoCoffees(user);
 
     // Attach the credit customer (F2), then split the payment with their account.
@@ -518,6 +521,7 @@ describe("the till's tender split", () => {
 
     const onAccount = within(dialog).getByLabelText("On account amount");
     await user.type(onAccount, "100.00");
+    // The ceiling is the available credit, shown inline — it is not an approval prompt.
     expect(
       within(dialog).getByText("Only $80.00 of credit is available."),
     ).toBeInTheDocument();
@@ -529,6 +533,44 @@ describe("the till's tender split", () => {
 
     await waitFor(() => expect(body).not.toBeNull());
     expect(body!.tenders).toEqual([{ method: "ON_ACCOUNT", amount: "10.00" }]);
+    // No manager's PIN stands between a cashier and a credit sale (sales spec §9 S6).
+    expect(body).not.toHaveProperty("approvals");
+    expect(screen.queryByRole("dialog", { name: /Manager approval/ })).not.toBeInTheDocument();
+  });
+
+  it("renders the server's credit refusal inline, never an approval prompt", async () => {
+    const user = userEvent.setup();
+    serveTill([product()]);
+    // The client's figure is a hint: the account moves under the loaded customer, so the server's
+    // `charge_account` refusal is what decides (customers PRD §2.4).
+    server.use(
+      http.get(apiUrl("/customers/search"), () => HttpResponse.json([customer()])),
+      http.post(apiUrl("/sales/complete"), () =>
+        apiRefusal(
+          422,
+          "credit_limit_exceeded",
+          "ANA KEPA has 5.00 of available credit; 10.00 requested.",
+          { customer_id: "4", amount: "10.00", available_credit: "5.00" },
+        ),
+      ),
+    );
+
+    renderApp({ route: "/sale", session: signedIn(cashier()) });
+    await addTwoCoffees(user);
+
+    fireEvent.keyDown(window, { key: "F2" });
+    const picker = await screen.findByRole("dialog", { name: "Attach a customer" });
+    await user.type(within(picker).getByLabelText("Search customers"), "ana");
+    await user.click(await screen.findByTestId("customer-hit-4"));
+
+    const dialog = await openTenders();
+    await user.type(within(dialog).getByLabelText("On account amount"), "10.00");
+    await user.click(within(dialog).getByRole("button", { name: /Complete sale/ }));
+
+    expect(
+      await screen.findByText("ANA KEPA has 5.00 of available credit; 10.00 requested."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Manager approval/ })).not.toBeInTheDocument();
   });
 });
 
