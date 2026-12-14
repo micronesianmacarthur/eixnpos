@@ -184,7 +184,7 @@ export function DashboardScreen() {
           >
             <TopFiveCard top5={data.top5} period={period} onPeriodChange={setPeriod} />
             <RevenueChart chart={data.chart} />
-            <LowStockCard count={data.low_stock.count} />
+            <StockAlertsCard stock={data.stock} />
             <BackupCard
               backup={data.backup}
               running={backingUp.isPending}
@@ -436,28 +436,93 @@ function TopFiveCard({
   );
 }
 
-function LowStockCard({ count }: { count: number }) {
+/**
+ * One figure of the Stock alerts card: its label, and the server's count or a neutral "None".
+ *
+ * The count is the link — the server's number, never one computed here — and its accessible name
+ * carries the state, so a screen reader hears "Out of stock, 1" rather than a bare "1" (PRD
+ * "Screen-reader labels on every figure").
+ */
+function StockFigure({
+  label,
+  count,
+  to,
+  tone,
+  testId,
+}: {
+  label: string;
+  count: number;
+  to: string;
+  tone: "error.main" | "warning.main";
+  testId: string;
+}) {
   return (
-    <Card component="section" aria-labelledby="low-stock-title">
+    <Box sx={{ display: "flex", gap: 2, alignItems: "baseline", justifyContent: "space-between" }}>
+      <Typography component="dt" variant="body1">
+        {label}
+      </Typography>
+      <Typography
+        component="dd"
+        variant="h4"
+        sx={{
+          m: 0,
+          color: count === 0 ? "text.secondary" : tone,
+          fontVariantNumeric: "tabular-nums",
+        }}
+        data-testid={testId}
+      >
+        {count === 0 ? (
+          "None"
+        ) : (
+          <Link to={to} aria-label={`${label}, ${count}`}>
+            {count}
+          </Link>
+        )}
+      </Typography>
+    </Box>
+  );
+}
+
+/**
+ * One card, two figures (PRD §5): out leads because it is the one that stops a sale.
+ *
+ * Both numbers are Inventory's, carried by the payload as `stock.out` and `stock.low`, and each
+ * links to the catalogue filtered to that state — the client counts nothing. Both zero is not a
+ * pair of zeroes but the calm success line; when only one is zero its label stays, spelled
+ * "None", and the other is the card's only number.
+ */
+function StockAlertsCard({ stock }: { stock: Dashboard["stock"] }) {
+  const calm = stock.out === 0 && stock.low === 0;
+
+  return (
+    <Card component="section" aria-labelledby="stock-alerts-title" data-testid="stock-alerts-card">
       <CardContent>
         <Stack spacing={1}>
-          <Typography id="low-stock-title" variant="h6" component="h2">
-            Low stock
+          <Typography id="stock-alerts-title" variant="h6" component="h2">
+            Stock alerts
           </Typography>
-          {count === 0 ? (
-            <Typography variant="body1" data-testid="low-stock-count">
-              No low-stock products
+          {calm ? (
+            <Typography variant="body1" sx={{ color: "success.main" }} data-testid="stock-calm">
+              Everything is above its minimum
             </Typography>
           ) : (
-            <Typography variant="h4" component="p" color="warning.main" data-testid="low-stock-count">
-              {count}
-            </Typography>
+            <Box component="dl" sx={{ display: "grid", gap: 1, m: 0 }}>
+              <StockFigure
+                label="Out of stock"
+                count={stock.out}
+                to="/inventory?stock=out"
+                tone="error.main"
+                testId="stock-out"
+              />
+              <StockFigure
+                label="Low stock"
+                count={stock.low}
+                to="/inventory?stock=low"
+                tone="warning.main"
+                testId="stock-low"
+              />
+            </Box>
           )}
-          <Box>
-            <Button component={Link} to="/inventory?low_stock=true" size="small">
-              View the low-stock list
-            </Button>
-          </Box>
         </Stack>
       </CardContent>
     </Card>

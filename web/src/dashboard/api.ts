@@ -76,6 +76,14 @@ export type BackupState = {
   status: string;
 };
 
+/** The Stock alerts card's two figures, each Inventory's own count (spec §5, PRD §5). */
+export type StockCounts = {
+  /** Active, stocked products at `on_hand_qty <= 0`, whatever the minimum. */
+  out: number;
+  /** Active, stocked products with a positive minimum at or below it, excluding what is out. */
+  low: number;
+};
+
 /** `GET /api/dashboard` — every card in one read (spec §1, decision D1). */
 export type Dashboard = {
   as_of: string;
@@ -83,7 +91,7 @@ export type Dashboard = {
   last_session: LastSession | null;
   top5: Record<TopPeriod, TopProduct[]>;
   chart: DashboardChart;
-  low_stock: { count: number };
+  stock: StockCounts;
   backup: BackupState | null;
 };
 

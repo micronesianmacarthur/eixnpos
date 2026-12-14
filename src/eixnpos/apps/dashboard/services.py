@@ -1,7 +1,7 @@
 """The dashboard app: the landing screen's one read endpoint. It owns no tables (spec §2.1).
 
 `GET /api/dashboard` assembles every card from the apps that own the data — sales for the
-session figures and both calendar reads, inventory for the low-stock count, close for the
+session figures and both calendar reads, inventory for the stock counts, close for the
 newest backup and the last posted session, app_settings for what a shop-local day is. This
 module calls those services and reshapes their DTOs; it runs no query of its own.
 
@@ -109,6 +109,19 @@ class BackupState:
 
 
 @dataclass(frozen=True, slots=True)
+class StockCounts:
+    """§5's two figures: what is out and what is low, each Inventory's own count.
+
+    The definitions are Inventory's, never a second copy here: `out` counts an active stocked
+    product at `on_hand_qty <= 0` whatever its minimum, and `low` is the minimum rule with what is
+    out excluded (dashboard PRD "Definitions", inventory spec §7).
+    """
+
+    out: int
+    low: int
+
+
+@dataclass(frozen=True, slots=True)
 class Dashboard:
     """The whole payload; `top5` holds the sales app's own `TopProduct` rows per period."""
 
@@ -117,7 +130,7 @@ class Dashboard:
     last_session: LastSession | None
     top5: dict[str, tuple[Any, ...]]
     chart: Chart
-    low_stock: int
+    stock: StockCounts
     backup: BackupState | None
 
 
@@ -137,7 +150,7 @@ def build(now: datetime | None = None) -> Dashboard:
         last_session=_last_session(),
         top5={period: _top_products(period, today) for period in PERIODS},
         chart=_chart(today),
-        low_stock=_low_stock_count(),
+        stock=_stock_counts(),
         backup=_backup(moment),
     )
 
@@ -270,11 +283,14 @@ def _shop_tz() -> Any:
 # --------------------------------------------------------------------- the count and the backup
 
 
-def _low_stock_count() -> int:
-    """The PRD's low-stock count, from Inventory's one definition (§5)."""
+def _stock_counts() -> StockCounts:
+    """§5's two figures, each from Inventory's one definition — never a second predicate."""
     from eixnpos.apps.inventory import services as inventory_services
 
-    return inventory_services.low_stock_count()
+    return StockCounts(
+        out=inventory_services.out_of_stock_count(),
+        low=inventory_services.low_stock_count(),
+    )
 
 
 def _backup(moment: datetime) -> BackupState | None:
