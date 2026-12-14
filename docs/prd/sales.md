@@ -298,6 +298,7 @@ Each line captures product, SKU, name, qty (3dp), unit price (2dp), line total (
 | F2 | Focus customer search (modal) |
 | F3 | Focus cart (first line), selecting its quantity so typing replaces it |
 | F4 | Open tender panel |
+| F5 | Focus the till's **Cash received** field; a dialog that is open keeps the focus it has (a modal owns it) |
 | Enter | Confirm / add focused result / confirm qty edit |
 | Esc | Cancel current edit, close modal, or leave void/return mode (with confirm) |
 | Alt+N | Add line |

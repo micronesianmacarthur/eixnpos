@@ -155,7 +155,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 
 **Change due** is a dialog on the till, not on the receipt (PRD §7). `ChangeDueDialog` (`web/src/sale/ChangeDueDialog.tsx`) is an MUI `Dialog` holding the sale's `change_due` in a `Money` at display size (a `data-testid="change-due-amount"`), a labelled **Done** button that is `autoFocus`ed so `Enter` dismisses it natively, `Escape` through `onClose`, and `backdropClick` ignored. `SaleScreen`'s completion `onSuccess` decides: if the completed sale's tenders include a `CASH` line **with an amount above zero**, open the dialog and navigate to `/receipt/{number}` only when it closes; otherwise — no cash line, a `0.00` cash line, or any other tender mix — navigate immediately as it does today. The figure comes from `result.receipt.change_due`, never from the client's live settlement, so it is the amount the server recorded.
 
-**Shortcuts** are PRD §11's table, bound once in `SaleScreen` by a window listener that ignores keys pressed inside a text field (a `Delete` in a quantity deletes a character, not a line). `F3` focuses the first line's quantity input and **selects its text** (`focus()` then `select()`), so typing replaces the number instead of appending to it; the help dialog's line for `F3` states the same behaviour.
+**Shortcuts** are PRD §11's table, bound once in `SaleScreen` by a window listener that ignores keys pressed inside a text field (a `Delete` in a quantity deletes a character, not a line). `F3` focuses the first line's quantity input and **selects its text** (`focus()` then `select()`), so typing replaces the number instead of appending to it; the help dialog's line for `F3` states the same behaviour. `F5` focuses the till's inline **Cash received** field (`id="cash-received"` in `CartPanel`) — the field takes the amount without opening the tender panel — and is ignored while a dialog is open, because a modal owns the focus.
 
 ## 8. Tests
 
@@ -176,6 +176,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | On account | a cashier completes an on-account sale inside the customer's available credit with no approval and no `Approval` row; an amount above it is refused for every role (decision S6) |
 | Receipt close | Close returns one entry back — to the till, the reversal flow or the sales manager — and a receipt that is the session's first entry goes to the dashboard; nothing is posted and no document changes |
 | Change due | a cash sale opens the dialog with the server's `change_due` and `Enter` closes it into the receipt; a `0.00`-change cash sale opens it too; a `0.00` cash tender line and a card-only sale do not; the amount is never recomputed in the client |
+| Shortcuts | `F3` focuses and selects the first line's quantity; `F5` focuses **Cash received** with no panel opened; both are ignored while a dialog owns the focus; the help dialog lists every binding in PRD §11's order |
 
 ## 9. Decisions where the PRD is silent
 
