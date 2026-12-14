@@ -147,6 +147,7 @@ Terms already defined elsewhere are linked, not restated: **sale number**, **tra
 
 - Active filters render as removable chips above the list, with a **Clear all** action.
 - Filter state is preserved in the URL so a view can be bookmarked and shared.
+- **Two tiers.** The card shows the filters reached for daily — search, the single date, payment type, state and type — and keeps **session, the date range, customer name and cashier** behind an **Advanced** control that expands the same card. Expanding is presentation only: collapsing hides those inputs and never clears a filter, an active advanced filter still renders as a chip, and **Clear all** still reaches it. A view whose URL carries an advanced filter opens with the section expanded, so a bookmarked session or date range is never hidden from whoever follows the link.
 
 ### 7. Hand-off to the till
 
@@ -224,6 +225,7 @@ Terms already defined elsewhere are linked, not restated: **sale number**, **tra
 12. **Race**: if the session posts between load and click, the void is rejected with a message naming Return, and the row re-renders accordingly.
 13. **Read-only**: no action on this screen modifies a sale, a line, a tender or a reversal.
 14. **State badges**: colour is never the only signal; every badge carries text.
+15. **Filter tiers**: session, the date range, customer and cashier sit behind an **Advanced** control that expands the filter card; collapsing hides the inputs without clearing them, an active advanced filter still shows as a chip, and a view whose URL carries one opens expanded.
 
 ## Open questions
 

@@ -177,6 +177,7 @@ Implemented with `require_role` at the view, plus a serializer that omits the Re
 - Route `/sales-manager`; filter state lives in the URL (`?session=&q=&date=&payment=&state=&customer=&cashier=&sort=&page=`), so a view is bookmarkable and the back button works.
 - **Table** (MUI `Table` with a sticky header): columns as the PRD; state badges are text + colour; money right-aligned, tabular numerals; negative totals render with the app's negative style.
 - **Filter bar** above the table with removable chips and **Clear all**; `date` and `date_from/date_to` clear each other.
+- **Two tiers**: the primary row holds Search, Date, Payment, State and Type; an **Advanced** `Button` (`aria-expanded`, `aria-controls`) reveals a second region holding Session, From, To, Customer name and Cashier. The region starts open when any of those five is present in the URL, and the button carries the active count (`Advanced (2)`) so a collapsed card never hides that the list is narrowed. Collapsing clears nothing — the URL, the chips and the request stay exactly as they were.
 - **Search** field debounced 250 ms, digits normalised before the request (`RET-45` → `45`).
 - **Footer** under the table: `142 sales · $4,310.25 · 6 returns · −$210.00`, from `totals` — never summed client-side.
 - **Pagination** 25/page with page position; any filter change resets to page 1.
@@ -209,6 +210,7 @@ Implemented with `require_role` at the view, plus a serializer that omits the Re
 | 12 Race | session posted between calls ⇒ 409 with the "use Return" message |
 | 13 Read-only | no `POST/PATCH/DELETE` route exists on the surface |
 | 14 Badges | text present on every state badge (snapshot test) |
+| 15 Filter tiers | the five advanced inputs are not rendered until Advanced is pressed; pressing it shows them; collapsing keeps an applied session filter (chip, count, request) intact; a URL carrying `session=` renders expanded; the chips and **Clear all** still clear an advanced filter |
 
 Plus: a union/pagination regression test (page 1 + page 2 have no duplicates and no gaps with ties on `occurred_at`), and a timezone test — a sale at 23:40 local must be returned by `date=<that day>` and excluded from the next day.
 
