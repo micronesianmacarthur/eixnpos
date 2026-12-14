@@ -203,6 +203,9 @@ Each line captures product, SKU, name, qty (3dp), unit price (2dp), line total (
 - Zero-total sales are blocked.
 - Double-submit is protected by a server-side idempotency key; a retry returns the same sale rather than creating a second.
 - If the session is posted between opening the tender panel and completing, the completion fails with "The session was just posted — this sale was not completed."
+- **Change due is acknowledged, not just printed.** Every completed sale that took cash opens a **Change Due** dialog before the receipt — including when the change is `0.00`, because "hand back nothing" is still the moment the drawer is checked. The figure is the sale's own change from the server, never recomputed in the browser, and it is the largest thing on the screen.
+- A labelled **Done** button closes the dialog; `Enter` does the same, because the button takes focus the moment the dialog opens; `Esc` also closes it, and a click on the backdrop does not. Closing moves on to the receipt (§8), which is where the sale was headed anyway.
+- A sale with no cash tender — card, cheque or on-account only — goes straight to its receipt with no dialog.
 
 ### 8. Receipt
 
