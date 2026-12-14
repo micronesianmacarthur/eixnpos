@@ -217,6 +217,13 @@ Each line captures product, SKU, name, qty (3dp), unit price (2dp), line total (
 
 - No print action and no printer integration in v1; the receipt is displayed. Re-display of a past receipt belongs to [`sales-manager.md`](sales-manager.md).
 
+**8.3 Leaving the receipt**
+
+- The receipt screen carries a **Close** action, visible without scrolling, labelled in words and reachable by keyboard. It is the only action on the screen.
+- Closing returns the operator to the screen they were on when they opened the receipt — the till after completing a sale, the void or return flow, a customer's purchase history, or the sales manager. One step back, so their place is not lost.
+- When the receipt is the first page of the session — a refresh, a bookmark, a link pasted from another machine — there is nothing to go back to, and Close goes to the Dashboard instead.
+- The receipt is read-only: Close posts nothing, changes no document and prints nothing (§8.2).
+
 ### 9. Void
 
 #### 9.1 Entry

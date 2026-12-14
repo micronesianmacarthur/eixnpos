@@ -26,7 +26,7 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 | `/users` | staff | manager/admin | users §5 |
 | `/settings` | App Settings tabs | manager/admin | [`../prd/app-settings.md`](../prd/app-settings.md) |
 | `/close` | three-step close | signed in | [`../prd/close.md`](../prd/close.md) |
-| `/receipt/:number` | on-screen receipt | signed in | sales §11 |
+| `/receipt/:number` | on-screen receipt | signed in | sales §7 |
 | `/403`, `*` | forbidden, not found | — | [`../base.md`](../base.md) "Navigation" |
 
 Every area is addressable by URL; a deep link into an area the role cannot see renders `/403`, never a silent redirect. The menu is the flat list in [`../base.md`](../base.md) "Navigation" — no sub-menus, no new top-level items.
