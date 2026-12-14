@@ -31,7 +31,9 @@ export function SidebarNav({ collapsed, mode }: { collapsed: boolean; mode: Them
       {...colors}
     >
       <BrandMark collapsed={collapsed} mode={mode} />
-      <Menu subHeading="Areas">
+      {/* The library's Menu always renders its subheading, defaulting to "menu"; an empty string
+          keeps the row (and the rail's "…") without printing a label nobody asked for. */}
+      <Menu subHeading="">
         {entries.map((entry) => (
           <MenuLink
             key={entry.path}
