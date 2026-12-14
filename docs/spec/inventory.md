@@ -78,6 +78,7 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
 | `POST` | `/api/products/{id}/opening-stock` | manual opening stock for an existing active stocked product; one `OPENING_STOCK` layer, movement and on-hand increment under the product lock (PRD §5, spec §6) |
 | `POST` | `/api/opening-stock/import` | the CSV screen's one route, two modes: `?dry_run=1` answers the per-row verdicts without writing; a plain POST commits the same file all-or-nothing (PRD §5) |
+| `GET` | `/api/opening-stock/template` | the template download: `text/csv`, `opening-stock-template.csv`, header row built from the importer's own column list so it cannot drift from what the parser accepts |
 | `GET/POST` | `/api/categories` | list + inline create; a duplicate name is `409 category_exists` carrying `{existing: {id, name}}`, so the calling dialog can offer it (PRD §1.6) |
 | `GET` | `/api/categories/lookup` | `?name=`; the live duplicate check behind **+ Category**: `{exists, id?, name?}`, name trimmed and uppercased before the comparison |
 | `GET/POST` | `/api/receivings` | list + post (the receive screen) |
@@ -105,7 +106,7 @@ The picker keeps a selected mapping id, never "the item's mapping": `GET /api/re
 
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
 
-**Opening stock** (`/opening-stock`, manager/admin): the manual form plus **Import from CSV** — a file input, the server's dry-run preview as a table (row, name, category, quantity, cost and the row's verdict), a template download, then **Commit**. The screen never parses the file itself; a failed commit leaves the preview and its errors in place (PRD §5).
+**Opening stock** (`/opening-stock`, manager/admin): the manual form plus **Import from CSV** — a file input, the server's dry-run preview as a table (row, name, category, quantity, cost and the row's verdict), a **Download CSV template** link, then **Commit**. The screen never parses the file itself; a failed commit leaves the preview and its errors in place (PRD §5). The template link is a plain `<a href="/api/opening-stock/template" download>` — a browser download, no client-generated file — and the header it carries is the parser's `COLUMNS` list rendered as CSV, so the template and the importer cannot disagree.
 
 The product list's **status column carries the stock level**, not the lifecycle: `OUT` (error), `LOW` (warning) and `OK` (success) as text chips from the row's `stock_status`, and "—" for `NA`. The on-hand figure stays in the Stock column with its own badge removed — the level is stated once, in one column. An archived row (only visible under the archived filter) renders all of its text muted and carries an **Archived** chip beside the product name, so lifecycle and stock level never compete for the same cell.
 
@@ -144,6 +145,7 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Stock level | an active stocked product at 0 with no minimum reads `OUT`; one at its minimum reads `LOW`; one above it reads `OK`; an archived or non-stock row reads `NA`; `stock=` filters each state and `low_stock=true` returns low plus out |
 | Archived rows | under `status=archived` the row's text is muted and an **Archived** chip sits beside the name; the status column still reads `NA`, never a lifecycle chip |
 | CSV screen | the dry run reports each row's verdict; committing the same file creates every row in one batch; a file with one bad row commits nothing and the preview names the row and the field |
+| CSV template | `GET /api/opening-stock/template` answers `text/csv` as `opening-stock-template.csv` whose header equals the importer's own column list; a file made from that header plus rows previews clean and commits unchanged |
 | Movement grouping | a sale that consumed four FIFO layers reads as one ledger line at `−4` with four nested movements; a void above it stays its own `+4` line; a null-`source_id` movement is never merged, and pagination counts lines, not layers |
 
 ## 10. Decisions where the PRD is silent
