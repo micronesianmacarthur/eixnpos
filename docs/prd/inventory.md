@@ -308,6 +308,9 @@ Repack converts stock between a bulk/parent product and a sellable/child product
   - **Link existing child** — links an active existing child product. Linking is non-destructive: it shall not change the child's existing stock, cost, or history.
 - A child linked to an existing product shall be active and, in v1, shall not already be mapped to another parent.
 - Chains are allowed (a child may be a parent in another mapping), but the system shall enforce: **each product has at most one parent mapping** and **no cycles**.
+- **A product in the middle of a chain is a normal state, not a conflict.** `1 DORAL CARTON = 10 DORAL PACK` and `1 DORAL PACK = 20 DORAL PIECE` are two mappings of one chain; defining the second shall not require deleting, replacing or re-creating the first, and the screen shall keep both.
+- A product may be the parent of more than one mapping (the same carton sold in two pack sizes). The rule bounds how many parents a product has, not how many children.
+- A mapping is one edge: parent, child and ratio. Nothing about an edge is inferred from another edge, so an operator may work with any one of them.
 - A parent product may not be repacked unless it is mapped to a child product.
 
 #### 4.3 Forward repack
@@ -346,7 +349,7 @@ One page, two columns above 1024 px and stacked below it. The left column is wha
 **Left — the action**
 
 1. **Item** — a searchable select of active stocked products. Directly above it, a two-option control that names the direction and the ratio in words: **Open a pack — 1 PACK = 20 PIECES**, **Assemble packs — 20 PIECES = 1 PACK**.
-2. **Mapping** — if the chosen item already has one, it is shown read-only in both directions (`1 pack = 20 pieces` / `20 pieces = 1 pack`) with a **Change mapping** link. If it has none, an inline form appears: child product (searchable), the ratio's numerator and denominator, and both directions rendered as they are typed, so an ambiguous ratio cannot be saved. Defining or editing a mapping is manager/admin only (§4.5); executing is not.
+2. **Mapping** — every mapping the chosen item belongs to is listed as its own edge, in both directions (`1 carton = 10 packs` / `10 packs = 1 carton`), whether the item is the parent or the child of it. The operator selects the edge to work with, and that edge's role for the item names the direction in words. An item that is only a child — the middle of a chain, or the end of it — still gets an inline form to define **what it becomes**: child product (searchable), the ratio's numerator and denominator, and both directions rendered as they are typed, so an ambiguous ratio cannot be saved. **Add another mapping** stays available for an item that already has one, so a chain can be extended and a carton can be broken into two pack sizes. Defining or editing a mapping is manager/admin only (§4.5); executing is not.
 3. **Quantity** — a single 3dp input labelled by direction ("Packs to open" / "Packs to assemble"), with the resulting amount beside it ("= 12 packs · 240 pieces").
 4. **Note** — optional, ≤ 200 characters, carried into the audit record.
 
