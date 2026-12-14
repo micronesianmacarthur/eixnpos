@@ -72,7 +72,7 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| `GET/POST` | `/api/products` · `/api/products/{id}` | list with search/filters (category, supplier, kind, status, low-stock); create/edit with optimistic locking |
+| `GET/POST` | `/api/products` · `/api/products/{id}` | list with search/filters (category, supplier, kind, status, `stock=out\|low\|ok`); each row carries `stock_status` (`OUT`/`LOW`/`OK`/`NA`, `NA` for archived and non-stock); `low_stock=true` remains an alias for `stock=low\|out`; create/edit with optimistic locking |
 | `GET` | `/api/products/search` | the receive screen's server search: two characters minimum, at most 15 active hits, name order (PRD §2.6) |
 | `GET` | `/api/products/retail-prefill` | `cost` → the suggested retail from the default margin; a prefill only, never stored (PRD §2.6, spec §4) |
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
@@ -102,6 +102,10 @@ The picker keeps a selected mapping id, never "the item's mapping": `GET /api/re
 
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
 
+The product list's **status column carries the stock level**, not the lifecycle: `OUT` (error), `LOW` (warning) and `OK` (success) as text chips from the row's `stock_status`, and "—" for `NA`. The on-hand figure stays in the Stock column with its own badge removed — the level is stated once, in one column. An archived row (only visible under the archived filter) renders all of its text muted and carries an **Archived** chip beside the product name, so lifecycle and stock level never compete for the same cell.
+
+The list's links (SKU and name) are text-coloured like the rest of the row and turn the theme's primary colour with an underline on hover and on keyboard focus; no visited colour (frontend §7).
+
 The product detail's stock-movement card renders one line per **document** (PRD §3.4): the time, the summed `qty_delta`, the source, the operator and the resulting on-hand, with the per-layer movements behind an expand control (their own cost column). The client sums nothing — the API already returns the document row and its layers — and a single-layer document opens no expansion. A document whose layers carry different costs shows its unit cost as "mixed" rather than an average.
 
 Responsive: cards stack below 1024 px without clipping controls; the till target is 1366 × 768 and nothing in either screen may need horizontal scrolling at 1024 px.
@@ -129,6 +133,8 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Repack chain | an item in the middle of a chain (`CARTON → PACK`, `PACK → PIECE`) lists both edges; a third edge is created with the middle product as parent, and neither the first edge nor its stock changes |
 | Repack edges | the picker never treats a product's first edge as "the" mapping: selecting an edge changes both direction labels, and preview/execute carry that edge's id |
 | Money input forms | `.1`, `.10`, `0.1` and `0.10` are accepted wherever cost, retail or tender is typed, and submit as `0.10`; no screen rejects an omitted leading zero (base.md "Money conventions") |
+| Stock level | an active stocked product at 0 with no minimum reads `OUT`; one at its minimum reads `LOW`; one above it reads `OK`; an archived or non-stock row reads `NA`; `stock=` filters each state and `low_stock=true` returns low plus out |
+| Archived rows | under `status=archived` the row's text is muted and an **Archived** chip sits beside the name; the status column still reads `NA`, never a lifecycle chip |
 | Movement grouping | a sale that consumed four FIFO layers reads as one ledger line at `−4` with four nested movements; a void above it stays its own `+4` line; a null-`source_id` movement is never merged, and pagination counts lines, not layers |
 
 ## 10. Decisions where the PRD is silent

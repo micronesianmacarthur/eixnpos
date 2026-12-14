@@ -139,11 +139,14 @@ A product shall have, at minimum:
 - A category created this way is an ordinary category: the same naming rule, the same rename/archive behaviour, and the next product minted from it takes its letters for the SKU.
 - Category changes shall not retroactively rewrite existing product SKUs.
 
-#### 1.7 Product list and low-stock visibility
+#### 1.7 Product list and stock visibility
 
-- The Inventory product list shall support search by name/SKU and filters for category, supplier, stocked/non-stock, active/archived, and low-stock.
-- Low-stock means `stocked product AND min_stock_level > 0 AND on_hand_qty <= min_stock_level`. Non-stock products are excluded.
-- The Dashboard surfaces the low-stock count ([`dashboard.md`](dashboard.md)); Inventory remains the authoritative low-stock list behind it.
+- The Inventory product list shall support search by name/SKU and filters for category, supplier, stocked/non-stock, active/archived, and **stock level**.
+- **Stock level** has three states, and they do not overlap: **Out** — an active stocked product at `on_hand_qty <= 0`; **Low** — `on_hand_qty > 0` and `min_stock_level > 0` and `on_hand_qty <= min_stock_level`; **OK** — every other active stocked product, including one with no minimum. A product with no minimum never reads Low, but at zero it reads Out.
+- Archived and non-stock products have no stock level; the column shows "—" for them.
+- The list's **status column shows the stock level as text, never colour alone**: `OUT` in the error colour, `LOW` in the warning colour, `OK` in the success colour. The on-hand figure stays in the Stock column and no longer carries its own badge.
+- Archived rows keep their identity when a filter shows them: the row's text is muted and an **Archived** chip sits beside the product name, so the state is never signalled by colour alone.
+- The Dashboard surfaces the out-of-stock and low-stock counts ([`dashboard.md`](dashboard.md)); Inventory remains the authoritative list behind them.
 
 ### 2. Receiving
 
