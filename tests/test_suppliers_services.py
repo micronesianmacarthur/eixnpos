@@ -486,6 +486,25 @@ def test_a_rename_invalidates_the_options_cache():
     assert services.options() == [(acme.pk, "ACME SUPPLIES")]
 
 
+def test_a_create_invalidates_the_options_cache():
+    """Spec §8 "Quick-create visibility": the very next read includes the new supplier."""
+    actor = make_actor()
+    acme = services.create(actor, {"name": "ACME"})
+    assert services.options() == [(acme.pk, "ACME")]
+
+    # A direct ORM insert bypasses the service, so only the cache explains the stale list.
+    direct = make_supplier("DIRECT")
+    assert services.options() == [(acme.pk, "ACME")], "the 30 s cache still answers"
+
+    fresh = services.create(actor, {"name": "FRESH"})
+
+    assert services.options() == [
+        (acme.pk, "ACME"),
+        (direct.pk, "DIRECT"),
+        (fresh.pk, "FRESH"),
+    ], "create invalidates the cache"
+
+
 def test_assert_active_returns_an_active_supplier_and_refuses_an_archived_one():
     """README §2.1: inventory's `assert_active` edge returns the DTO or a stable refusal."""
     actor = make_actor()

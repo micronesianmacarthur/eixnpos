@@ -416,8 +416,10 @@ export function ReceiveScreen() {
         open={quickOpen}
         onClose={() => setQuickOpen(false)}
         onCreated={(supplier) => {
+          // Select it in the header and re-read the picker's options so the new supplier is
+          // offered, not merely displayed (suppliers spec §8 "Quick-create visibility").
           setHeader((current) => ({ ...current, supplier: supplier.id }));
-          void suppliers.refetch();
+          void invalidateResources(queryClient, "supplierOptions");
         }}
       />
 

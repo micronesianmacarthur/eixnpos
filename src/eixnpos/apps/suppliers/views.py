@@ -192,7 +192,8 @@ class SupplierQuickCreateView(APIView):
 class SupplierOptionsView(APIView):
     """GET `/api/suppliers/options` — active suppliers for selectors (spec §6, decision P4).
 
-    The service caches the pair list for 30 s and invalidates it on archive, restore and rename.
+    The service caches the pair list for 30 s and invalidates it on create, archive, restore and
+    a rename.
     Archived suppliers never appear (PRD §1.4, §8 "Archived selection").
     """
 
