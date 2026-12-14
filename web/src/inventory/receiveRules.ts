@@ -15,7 +15,7 @@
 
 import Big from "big.js";
 
-import { isMoneyString } from "../money/money";
+import { isMoneyString, parseMoney } from "../money/money";
 import { isQuantityString, toQuantitySubmission } from "../quantity/quantity";
 import type { Product } from "./api";
 import type { ReceivingLinePayload, ReceivingPayload } from "./stockApi";
@@ -101,6 +101,16 @@ function wireQuantity(value: string): string {
 }
 
 /**
+ * A line amount as the wire wants it: its 2dp form when it is one, otherwise as typed (the server
+ * judges). `.10` and `1.2` are amounts, so they leave as `0.10` and `1.20` (base.md "Money
+ * conventions"); junk is left as typed for the server to refuse.
+ */
+function wireMoney(value: string): string {
+  const trimmed = value.trim();
+  return isMoneyString(trimmed) ? parseMoney(trimmed).toFixed(2) : trimmed;
+}
+
+/**
  * One row as the server's `_clean_line` reads it: an existing product OR a new one's fields.
  *
  * The two modes are exclusive on the wire as well — an existing-product line sends no `category`
@@ -111,8 +121,8 @@ function wireQuantity(value: string): string {
 export function linePayload(line: ReceiveLine): ReceivingLinePayload {
   const shared = {
     qty: wireQuantity(line.qty),
-    unit_cost: line.unit_cost.trim(),
-    retail_price: line.retail_price.trim(),
+    unit_cost: wireMoney(line.unit_cost),
+    retail_price: wireMoney(line.retail_price),
     update_master: line.update_master,
     ...(line.min_stock_level.trim() === "" ? {} : { min_stock_level: line.min_stock_level.trim() }),
   };

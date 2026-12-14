@@ -46,10 +46,17 @@ describe("the receiving payload", () => {
     expect(linePayload(row)).toEqual({
       product: 42,
       qty: "2.100",
-      unit_cost: "1.2",
-      retail_price: "2",
+      unit_cost: "1.20",
+      retail_price: "2.00",
       update_master: true,
     });
+  });
+
+  it("normalises a line's amounts to 2dp, an omitted leading zero included", () => {
+    // base.md "Money conventions": `.10` is `0.10` and the wire carries the canonical form.
+    const row = line({ product: STOCKED, qty: "1", unit_cost: ".10", retail_price: ".1" });
+
+    expect(linePayload(row)).toMatchObject({ unit_cost: "0.10", retail_price: "0.10" });
   });
 
   it("sends a new-product line with its name and category, and establishes the master", () => {
