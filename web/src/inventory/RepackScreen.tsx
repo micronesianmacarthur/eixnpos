@@ -7,9 +7,13 @@
  * resulting on-hand are read back, never computed here. A blocker disables Confirm and says why;
  * the operator confirms or cancels, and nothing else edits the numbers.
  *
- * Defining a mapping is manager/admin work and happens inline when the chosen item has none
- * (PRD §4.2, §4.7). Executing is the same screen, and the audit id the execution answers is what
- * the confirmation reports (PRD §4.5).
+ * The item is not "mapped": it is named by some number of edges, and a product in the middle of a
+ * chain sits on both sides of two of them (PRD §4.2). `MappingPicker` lists every edge the item is
+ * named by, the screen holds a **selected mapping id**, and the item's role in that edge names the
+ * direction — parent ⇒ forward "open", child ⇒ reverse "assemble" (§4.7 item 2). Defining a mapping
+ * is manager/admin work and stays available for an item that already parents one, so a chain is
+ * extended without editing what is there (§4.2, §4.7). Executing is the same screen, and the audit
+ * id the execution answers is what the confirmation reports (PRD §4.5).
  */
 
 import Alert from "@mui/material/Alert";
@@ -20,8 +24,11 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
+import FormControlLabel from "@mui/material/FormControlLabel";
 import MenuItem from "@mui/material/MenuItem";
 import Paper from "@mui/material/Paper";
+import Radio from "@mui/material/Radio";
+import RadioGroup from "@mui/material/RadioGroup";
 import Stack from "@mui/material/Stack";
 import Table from "@mui/material/Table";
 import TableBody from "@mui/material/TableBody";
@@ -35,8 +42,8 @@ import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { ErrorPanel } from "../api/ErrorPanel";
-import { presentApiError } from "../api/errors";
+import { ErrorPanel, ErrorSurface } from "../api/ErrorPanel";
+import { presentApiError, type PresentedError } from "../api/errors";
 import { newIntentKey, useIntentKey } from "../api/idempotency";
 import { invalidateResources, useResourceQuery } from "../api/query";
 import { UppercaseTextField } from "../input/UppercaseTextField";
@@ -52,12 +59,16 @@ import {
   fetchRepackMappings,
   previewRepack,
   type RepackExecution,
+  type RepackMapping,
   type RepackMappingPayload,
   type RepackPlan,
 } from "./stockApi";
 import {
   DIRECTIONS,
+  directionForRole,
+  directionLabel,
   directionOptionText,
+  edgeRole,
   emptyMappingDraft,
   mappingPayload,
   movementLines,
@@ -67,6 +78,7 @@ import {
   showsRemainder,
   typedDirections,
   type Direction,
+  type EdgeRole,
   type MappingDraft,
 } from "./repackRules";
 
@@ -76,6 +88,8 @@ export function RepackScreen() {
 
   const [direction, setDirection] = useState<Direction>("FORWARD");
   const [item, setItem] = useState<Product | null>(null);
+  /** The edge the operator is working, by id — never "the item's mapping" (spec §8). */
+  const [selectedMappingId, setSelectedMappingId] = useState<number | null>(null);
   const [qty, setQty] = useState("");
   const [staged, setStaged] = useState(false);
   const [execution, setExecution] = useState<RepackExecution | null>(null);
@@ -95,7 +109,22 @@ export function RepackScreen() {
     { product: item?.id ?? null },
     { enabled: item !== null },
   );
-  const mapping = mappings.data?.results[0] ?? null;
+  const edges: readonly RepackMapping[] = mappings.data?.results ?? [];
+  const mapping = edges.find((edge) => edge.id === selectedMappingId) ?? null;
+
+  // One edge is always selected: the server's first for the item, once the item's edges land.
+  // A selection that is already made is never overridden — the operator's click and the edge a
+  // create just answered are both selections this effect must leave alone.
+  useEffect(() => {
+    const rows = mappings.data?.results ?? [];
+    if (rows.length === 0) {
+      setSelectedMappingId(null);
+      return;
+    }
+    if (selectedMappingId === null) {
+      setSelectedMappingId(rows[0]?.id ?? null);
+    }
+  }, [mappings.data, selectedMappingId]);
 
   const debouncedQty = useDebouncedValue(qty.trim(), 300);
   const preview = useResourceQuery(
@@ -115,21 +144,22 @@ export function RepackScreen() {
   );
   const plan = preview.data ?? null;
 
-  // An item that is the mapping's child is the reverse direction's subject; name it that way
-  // once, so "Packs to assemble" is what the operator sees without a second click.
-  const flipped = useRef<number | null>(null);
+  // The item's role in the selected edge is what the two directions mean for it: the parent's
+  // edge is opened forward, the child's is assembled in reverse (PRD §4.7 item 2). A new edge
+  // re-names the direction; flipping the toggle afterwards is the operator's call.
+  const role: EdgeRole | null =
+    item === null || mapping === null ? null : edgeRole(mapping, item.id);
+  const directedEdge = useRef<number | null>(null);
   useEffect(() => {
-    if (item === null || mapping === null) {
+    if (mapping === null) {
       return;
     }
-    if (flipped.current === mapping.id) {
+    if (directedEdge.current === mapping.id) {
       return;
     }
-    flipped.current = mapping.id;
-    if (mapping.child.id === item.id && mapping.parent.id !== item.id) {
-      setDirection("REVERSE");
-    }
-  }, [item, mapping]);
+    directedEdge.current = mapping.id;
+    setDirection(directionForRole(role));
+  }, [mapping, role]);
 
   const execute = useMutation({
     mutationFn: () => {
@@ -161,12 +191,15 @@ export function RepackScreen() {
   const create = useMutation({
     mutationFn: (payload: RepackMappingPayload) =>
       createRepackMapping(payload, mappingKey.current ?? newIntentKey()),
-    onSuccess: () => {
+    onSuccess: (created) => {
       mappingKey.current = null;
       setCreating(false);
       setDraft(emptyMappingDraft());
       setDraftErrors({});
       create.reset();
+      // The new edge is what the operator just defined: select it rather than leaving the edge
+      // that was there before. Nothing about that one was edited (PRD §4.2).
+      setSelectedMappingId(created.id);
       void invalidateResources(queryClient, "repackMappings", "products", "product");
     },
   });
@@ -183,7 +216,8 @@ export function RepackScreen() {
     setDraftErrors({});
     setQty("");
     setExecution(null);
-    flipped.current = null;
+    setSelectedMappingId(null);
+    directedEdge.current = null;
   }
 
   function clearItem(): void {
@@ -191,6 +225,8 @@ export function RepackScreen() {
     setCreating(false);
     setDraft(emptyMappingDraft());
     setQty("");
+    setSelectedMappingId(null);
+    directedEdge.current = null;
   }
 
   function openMappingForm(): void {
@@ -223,14 +259,11 @@ export function RepackScreen() {
   const blocked = plan === null || plan.blockers.length > 0;
   /** A blocker that names the quantity belongs beside the quantity input, not only in the list. */
   const qtyBlocker = plan?.blockers.find((blocker) => blocker.field === "qty");
-  const childName =
-    mapping !== null
-      ? mapping.child.name
-      : draft.new_child.name.trim() !== ""
-        ? draft.new_child.name.trim()
-        : "child";
-  const typed =
-    item === null ? null : typedDirections(item.name, childName, draft.ratio);
+  // The inline create's own draft names the child it is about to link, whether or not an edge is
+  // already selected above it (a chain is extended from an item that parents one).
+  const draftChildName =
+    draft.new_child.name.trim() !== "" ? draft.new_child.name.trim() : "child";
+  const typed = item === null ? null : typedDirections(item.name, draftChildName, draft.ratio);
 
   return (
     <Stack spacing={2}>
@@ -296,47 +329,61 @@ export function RepackScreen() {
               )}
             </Stack>
 
-            {item === null ? null : mapping !== null ? (
-              <Stack spacing={1} data-testid="mapping-readonly">
-                <Typography variant="subtitle2" component="h3">
-                  Mapping
-                </Typography>
-                <Typography variant="body2">{mapping.forward_label}</Typography>
-                <Typography variant="body2">{mapping.reverse_label}</Typography>
-                <Box>
-                  <Button size="small" onClick={clearItem} data-testid="change-mapping">
-                    Change mapping
-                  </Button>
-                </Box>
-                <Typography variant="caption" color="text.secondary">
-                  Choose another item to see its mapping; a product is mapped to one child.
-                </Typography>
-              </Stack>
-            ) : creating ? (
-              <MappingForm
-                parent={item}
-                draft={draft}
-                onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
-                typed={typed}
-                errorFor={draftErrorFor}
-                onCancel={() => {
-                  setCreating(false);
-                  setDraft(emptyMappingDraft());
-                  setDraftErrors({});
-                  create.reset();
-                }}
-                onSave={saveMapping}
-                saving={create.isPending}
-              />
-            ) : (
-              <Stack spacing={1} data-testid="no-mapping">
-                <Typography variant="body2">{item.name} has no mapping yet.</Typography>
-                <Box>
-                  <Button variant="outlined" size="small" onClick={openMappingForm} data-testid="define-mapping">
-                    Define mapping
-                  </Button>
-                </Box>
-                {mappings.error ? <ErrorPanel error={mappings.error} /> : null}
+            {item === null ? null : (
+              <Stack spacing={1.5}>
+                {edges.length > 0 ? (
+                  <MappingPicker
+                    edges={edges}
+                    itemId={item.id}
+                    selectedId={mapping?.id ?? null}
+                    onSelect={setSelectedMappingId}
+                  />
+                ) : null}
+
+                {creating ? (
+                  <MappingForm
+                    parent={item}
+                    draft={draft}
+                    onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+                    typed={typed}
+                    errorFor={draftErrorFor}
+                    error={createError}
+                    onCancel={() => {
+                      setCreating(false);
+                      setDraft(emptyMappingDraft());
+                      setDraftErrors({});
+                      create.reset();
+                    }}
+                    onSave={saveMapping}
+                    saving={create.isPending}
+                  />
+                ) : edges.length > 0 ? (
+                  <Box>
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      onClick={openMappingForm}
+                      data-testid="add-mapping"
+                    >
+                      Add another mapping
+                    </Button>
+                  </Box>
+                ) : (
+                  <Stack spacing={1} data-testid="no-mapping">
+                    <Typography variant="body2">{item.name} has no mapping yet.</Typography>
+                    <Box>
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        onClick={openMappingForm}
+                        data-testid="define-mapping"
+                      >
+                        Define mapping
+                      </Button>
+                    </Box>
+                    {mappings.error ? <ErrorPanel error={mappings.error} /> : null}
+                  </Stack>
+                )}
               </Stack>
             )}
 
@@ -448,6 +495,70 @@ export function RepackScreen() {
           </Button>
         </DialogActions>
       </Dialog>
+    </Stack>
+  );
+}
+
+/**
+ * The item's edges, one selectable row each (inventory spec §8, PRD §4.7 item 2).
+ *
+ * Every mapping the server names the item on **either side** of is here, with both readings of
+ * its one ratio, so a product in the middle of a chain sees the edge it is the child of and the
+ * edge it is the parent of. The operator selects the edge to work with — the screen holds a
+ * mapping id, never "the item's mapping" — and the item's role in that edge is what the direction
+ * toggle says out loud: parent ⇒ open, child ⇒ assemble.
+ */
+function MappingPicker({
+  edges,
+  itemId,
+  selectedId,
+  onSelect,
+}: {
+  edges: readonly RepackMapping[];
+  itemId: number;
+  selectedId: number | null;
+  onSelect: (mappingId: number) => void;
+}) {
+  return (
+    <Stack spacing={1} data-testid="mapping-picker">
+      <Typography variant="subtitle2" component="h3">
+        Mapping
+      </Typography>
+      <RadioGroup
+        value={selectedId === null ? "" : String(selectedId)}
+        onChange={(event) => onSelect(Number(event.target.value))}
+        aria-label="Mapping"
+      >
+        {edges.map((edge) => {
+          const role = edgeRole(edge, itemId);
+          return (
+            <FormControlLabel
+              key={edge.id}
+              value={String(edge.id)}
+              data-testid={`mapping-edge-${edge.id}`}
+              control={<Radio />}
+              sx={{ alignItems: "flex-start" }}
+              label={
+                <Stack spacing={0.25} sx={{ py: 0.75 }}>
+                  <Typography variant="body2">{edge.forward_label}</Typography>
+                  <Typography variant="body2">{edge.reverse_label}</Typography>
+                  {role === null ? null : (
+                    <Typography variant="caption" color="text.secondary">
+                      {role === "parent"
+                        ? `This item is the parent — ${directionLabel("FORWARD").toLowerCase()}`
+                        : `This item is the child — ${directionLabel("REVERSE").toLowerCase()}`}
+                    </Typography>
+                  )}
+                </Stack>
+              }
+            />
+          );
+        })}
+      </RadioGroup>
+      <Typography variant="caption" color="text.secondary">
+        Every edge the item belongs to is listed; select the one to work with. A product may be
+        the child of one edge and the parent of another.
+      </Typography>
     </Stack>
   );
 }
@@ -636,6 +747,7 @@ function MappingForm({
   onChange,
   typed,
   errorFor,
+  error,
   onCancel,
   onSave,
   saving,
@@ -645,6 +757,8 @@ function MappingForm({
   onChange: (patch: Partial<MappingDraft>) => void;
   typed: { forward: string; reverse: string } | null;
   errorFor: (field: string) => string | undefined;
+  /** The create's last refusal, shown as the server wrote it rather than swallowed. */
+  error: PresentedError | null;
   onCancel: () => void;
   onSave: () => void;
   saving: boolean;
@@ -652,6 +766,13 @@ function MappingForm({
   const categories = useResourceQuery("categories", () => fetchCategories("active"), {
     status: "active",
   });
+  // A product has at most one parent, so the child picker does not offer one that is already a
+  // child of another edge (PRD §4.2). The rule is the server's; this read is what keeps the
+  // operator from meeting it, and a stale list still gets the server's own refusal below.
+  const allMappings = useResourceQuery("repackMappings", () => fetchRepackMappings(null), {
+    product: "all",
+  });
+  const mappedChildren = (allMappings.data?.results ?? []).map((edge) => edge.child.id);
   const [newChild, setNewChild] = useState(false);
 
   return (
@@ -659,6 +780,8 @@ function MappingForm({
       <Typography variant="subtitle2" component="h3">
         Define the mapping
       </Typography>
+
+      {error === null ? null : <ErrorSurface presented={error} />}
 
       <Stack direction="row" spacing={1}>
         <Chip
@@ -734,6 +857,7 @@ function MappingForm({
           <StockedProductSearch
             label="Child product"
             excludeId={parent.id}
+            excludeIds={mappedChildren}
             onPick={(product) =>
               onChange({
                 child_id: product.id,

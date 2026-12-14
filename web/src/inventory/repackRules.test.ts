@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { BLOCKED_PLAN, MAPPING, PLAN, REVERSE_PLAN } from "../test/stock";
 import {
+  BLOCKED_PLAN,
+  CARTON_PACK,
+  MAPPING,
+  PACK_PIECE,
+  PLAN,
+  REVERSE_PLAN,
+} from "../test/stock";
+import {
+  directionForRole,
   directionLabel,
   directionOptionText,
+  edgeRole,
   emptyMappingDraft,
   mappingPayload,
   movementLines,
@@ -17,8 +26,26 @@ import {
 /**
  * The repack screen's wording and request shaping (PRD §4.6, §4.7). The numbers themselves are
  * the server's; what these tests pin is that the screen names both directions from one ratio,
- * labels the quantity by direction, and sends exactly one of the two child shapes.
+ * labels the quantity by direction, reads the item's role off the edge rather than off the item,
+ * and sends exactly one of the two child shapes.
  */
+
+describe("the item's role in an edge", () => {
+  it("is the side of the edge the item is on, for an item on either side", () => {
+    // The pack is the child above and the parent below — one item, two roles (PRD §4.2).
+    expect(edgeRole(CARTON_PACK, 51)).toBe("child");
+    expect(edgeRole(PACK_PIECE, 51)).toBe("parent");
+    expect(edgeRole(MAPPING, 50)).toBe("parent");
+    expect(edgeRole(MAPPING, 42)).toBe("child");
+    // An edge that does not name the item at all names no role.
+    expect(edgeRole(MAPPING, 99)).toBeNull();
+  });
+
+  it("starts the direction from that role: the parent opens, the child assembles", () => {
+    expect(directionForRole("parent")).toBe("FORWARD");
+    expect(directionForRole("child")).toBe("REVERSE");
+  });
+});
 
 describe("the direction in words", () => {
   it("names the two directions and shows the ratio in each direction's order once mapped", () => {

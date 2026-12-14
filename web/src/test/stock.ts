@@ -47,6 +47,71 @@ export const MAPPING: RepackMapping = {
   reverse_label: "20 BOTTLED WATER = 1 CARTON OF WATER",
 };
 
+/** The middle of a chain: the pack a carton opens into, and the parent of the pieces. */
+export const PACK: Product = product({
+  id: 51,
+  sku: "pck-0051",
+  name: "PACK OF WATER",
+  cost_price: "2.40",
+  retail_price: "3.60",
+  min_stock_level: "4.000",
+  on_hand_qty: "40.000",
+  version: 2,
+});
+
+/** The end of that chain. */
+export const PIECE: Product = product({
+  id: 52,
+  sku: "pce-0052",
+  name: "PIECE OF WATER",
+  cost_price: "0.12",
+  retail_price: "0.20",
+  min_stock_level: null,
+  on_hand_qty: "800.000",
+  version: 1,
+});
+
+/** A second pack size the same carton is broken into (PRD §4.2: a parent may have many children). */
+export const PACK_OF_SIX: Product = product({
+  id: 53,
+  sku: "pck-0053",
+  name: "PACK OF SIX",
+  cost_price: "5.00",
+  retail_price: "7.50",
+  on_hand_qty: "0.000",
+  version: 1,
+});
+
+/** `CARTON → PACK`: the edge above a middle product (PRD §4.2's chain). */
+export const CARTON_PACK: RepackMapping = {
+  id: 70,
+  parent: { id: 50, sku: "pck-0050", name: "CARTON OF WATER" },
+  child: { id: 51, sku: "pck-0051", name: "PACK OF WATER" },
+  ratio: "10.000",
+  forward_label: "1 CARTON OF WATER = 10 PACK OF WATER",
+  reverse_label: "10 PACK OF WATER = 1 CARTON OF WATER",
+};
+
+/** `PACK → PIECE`: the edge below it — the same pack is now the parent. */
+export const PACK_PIECE: RepackMapping = {
+  id: 71,
+  parent: { id: 51, sku: "pck-0051", name: "PACK OF WATER" },
+  child: { id: 52, sku: "pce-0052", name: "PIECE OF WATER" },
+  ratio: "20.000",
+  forward_label: "1 PACK OF WATER = 20 PIECE OF WATER",
+  reverse_label: "20 PIECE OF WATER = 1 PACK OF WATER",
+};
+
+/** The edge a chain is extended with: the middle product as the parent of a second pack size. */
+export const PACK_SIX: RepackMapping = {
+  id: 72,
+  parent: { id: 51, sku: "pck-0051", name: "PACK OF WATER" },
+  child: { id: 53, sku: "pck-0053", name: "PACK OF SIX" },
+  ratio: "6.000",
+  forward_label: "1 PACK OF WATER = 6 PACK OF SIX",
+  reverse_label: "6 PACK OF SIX = 1 PACK OF WATER",
+};
+
 /** A clean forward preview: 12 cartons out, 240 bottles in. */
 export const PLAN: RepackPlan = {
   direction: "FORWARD",
