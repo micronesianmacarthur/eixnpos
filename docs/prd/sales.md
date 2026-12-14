@@ -296,7 +296,7 @@ Each line captures product, SKU, name, qty (3dp), unit price (2dp), line total (
 | --- | --- |
 | F1 | Focus product search |
 | F2 | Focus customer search (modal) |
-| F3 | Focus cart (first line) |
+| F3 | Focus cart (first line), selecting its quantity so typing replaces it |
 | F4 | Open tender panel |
 | Enter | Confirm / add focused result / confirm qty edit |
 | Esc | Cancel current edit, close modal, or leave void/return mode (with confirm) |

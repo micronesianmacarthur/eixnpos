@@ -155,6 +155,8 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 
 **Change due** is a dialog on the till, not on the receipt (PRD §7). `ChangeDueDialog` (`web/src/sale/ChangeDueDialog.tsx`) is an MUI `Dialog` holding the sale's `change_due` in a `Money` at display size (a `data-testid="change-due-amount"`), a labelled **Done** button that is `autoFocus`ed so `Enter` dismisses it natively, `Escape` through `onClose`, and `backdropClick` ignored. `SaleScreen`'s completion `onSuccess` decides: if the completed sale's tenders include a `CASH` line **with an amount above zero**, open the dialog and navigate to `/receipt/{number}` only when it closes; otherwise — no cash line, a `0.00` cash line, or any other tender mix — navigate immediately as it does today. The figure comes from `result.receipt.change_due`, never from the client's live settlement, so it is the amount the server recorded.
 
+**Shortcuts** are PRD §11's table, bound once in `SaleScreen` by a window listener that ignores keys pressed inside a text field (a `Delete` in a quantity deletes a character, not a line). `F3` focuses the first line's quantity input and **selects its text** (`focus()` then `select()`), so typing replaces the number instead of appending to it; the help dialog's line for `F3` states the same behaviour.
+
 ## 8. Tests
 
 | Invariant | Test |
