@@ -283,6 +283,9 @@ There is no purchase-order field in v1.
 - Minimum movement sources in v1: receive, opening stock, forward repack consume/create, reverse repack consume/create, sale FIFO consume, sale-void restore, return restore, stock adjustment. Counts and adjustments post through this same ledger, with source `ADJUSTMENT` — never a parallel record ([`inventory-adjustments.md`](inventory-adjustments.md)).
 - Each movement shall capture at least: timestamp, product, qty delta (+/-), before/after qty or enough data to derive it, unit cost/cost impact where applicable, source type, source id, operator/user, and optional note/reference.
 - FIFO layer consumption/creation records must be linkable to the movement/source that caused them.
+- **The ledger is written per layer and read per document.** A sale that drew on four FIFO layers writes four movements — each layer's cost is part of the audit — but the product screen shows one line for the sale, with the summed change (`−4`) and the four layer movements behind it on expansion. Every source behaves the same way: a receiving record, a repack execution, an opening-stock batch and an adjustment are each one line.
+- A void or a return is its own document and therefore its own line (`+4`), even when it reverses the sale directly above it.
+- A movement with no document id — the opening-stock import writes those — is never merged with another; each stays its own line.
 - The movement ledger is the authoritative audit trail for “why is stock this value?”; on-hand qty on the product is a denormalized current state that must agree with committed movements.
 
 #### 3.5 Negative-stock policy
