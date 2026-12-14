@@ -180,6 +180,40 @@ describe("the top bar's user menu", () => {
     expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
   });
 
+  it("offers My account to every role, above App Settings", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(manager()) });
+
+    await user.click(screen.getByRole("button", { name: "Mary Manager" }));
+
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent?.trim());
+    expect(items).toEqual(["My account", "App Settings", "Sign out"]);
+    expect(screen.getByRole("menuitem", { name: "My account" })).toHaveAttribute(
+      "href",
+      "/account",
+    );
+  });
+
+  it("lands a cashier on /account, with no App Settings above it", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(cashier()), withProbe: true });
+
+    await user.click(screen.getByRole("button", { name: "Carl Cashier" }));
+
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent?.trim());
+    expect(items).toEqual(["My account", "Sign out"]);
+
+    await user.click(screen.getByRole("menuitem", { name: "My account" }));
+
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/account"));
+    expect(screen.getByRole("heading", { level: 1, name: "My account" })).toBeInTheDocument();
+    expect(screen.getByText("carl.cashier")).toBeInTheDocument();
+  });
+
   it("closes on Escape and returns focus to the trigger", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/dashboard", session: signedIn(manager()) });
@@ -219,6 +253,8 @@ describe("the route table", () => {
       // users spec §6 owns the detail screen (`/users` list + `/users/:id` detail); frontend §2
       // lists the area, and a deep link to one account must not be a 404.
       "/users/:id",
+      // The owner's own account (users spec §6): reached from the user menu, not the flat menu.
+      "/account",
       "/settings",
       "/close",
       "/receipt/:number",

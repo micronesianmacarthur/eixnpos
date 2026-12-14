@@ -45,6 +45,18 @@ export function changePassword(current: string, newPassword: string): Promise<Se
   });
 }
 
+/**
+ * `POST /api/auth/pin` — the owner's own PIN change (users §3.7). The confirmation is the account's
+ * *password*, not the PIN; the answer is the identity, exactly like the password change, and never
+ * the PIN itself.
+ */
+export function changePin(currentPassword: string, newPin: string): Promise<SessionUser> {
+  return apiFetch<SessionUser>("/auth/pin", {
+    method: "POST",
+    body: { current_password: currentPassword, new_pin: newPin },
+  });
+}
+
 export function signOut(): Promise<void> {
   return apiFetch<void>("/auth/logout", { method: "POST" });
 }
