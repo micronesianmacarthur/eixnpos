@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { apiUrl, apiRefusal, errorEnvelope, server } from "../test/msw";
-import { CATEGORIES, CATEGORY_PAGE, LOW, STOCKED, page } from "../test/inventory";
+import { CATEGORIES, LOW, STOCKED, page } from "../test/inventory";
 import { RECEIVING } from "../test/stock";
 import { cashier, manager, renderApp } from "../test/render";
 
@@ -20,9 +20,11 @@ import { cashier, manager, renderApp } from "../test/render";
 
 let receipts: { body: any; key: string | null }[] = [];
 let quickCreates: unknown[] = [];
+let categoryCreates: { body: { name?: string }; key: string | null }[] = [];
 let searchRequests: URL[] = [];
 let prefillRequests: URL[] = [];
 let createdSupplier: { id: number; name: string } | null = null;
+let createdCategory: { id: number; name: string; is_archived: boolean } | null = null;
 
 const SUPPLIERS = [
   { id: 4, name: "ACME SUPPLY" },
@@ -64,9 +66,11 @@ function serveSearch(): void {
 beforeEach(() => {
   receipts = [];
   quickCreates = [];
+  categoryCreates = [];
   searchRequests = [];
   prefillRequests = [];
   createdSupplier = null;
+  createdCategory = null;
 
   server.use(
     http.get(apiUrl("/suppliers/options"), () =>
@@ -76,14 +80,25 @@ beforeEach(() => {
   server.use(
     http.get(apiUrl("/categories"), ({ request }) => {
       const status = new URL(request.url).searchParams.get("status");
+      const all = createdCategory ? [...CATEGORIES, createdCategory] : CATEGORIES;
       return HttpResponse.json(
         status === "active"
           ? page(
-              CATEGORIES.filter((category) => !category.is_archived),
+              all.filter((category) => !category.is_archived),
               { page_size: 100 },
             )
-          : CATEGORY_PAGE,
+          : page(all, { page_size: 100 }),
       );
+    }),
+  );
+  server.use(
+    http.post(apiUrl("/categories"), async ({ request }) => {
+      categoryCreates.push({
+        body: (await request.json()) as { name?: string },
+        key: request.headers.get("Idempotency-Key"),
+      });
+      createdCategory = { id: 8, name: "FROZEN", is_archived: false };
+      return HttpResponse.json(createdCategory, { status: 201 });
     }),
   );
   server.use(
@@ -407,5 +422,159 @@ describe("the receive screen", () => {
 
     expect(await screen.findByText("You are not allowed to do that")).toBeInTheDocument();
     expect(screen.queryByTestId("receive-header")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * The **+ Category** quick action (spec §8, §9; PRD §1.6): a name-only create that selects the
+ * new row on its own line without touching the rest of the form, a duplicate that offers the
+ * existing id instead of creating, and a refusal that stays in the dialog on its field.
+ */
+describe("the category quick-create", () => {
+  /** Ticks **New product** on the line at `index` and returns its row. */
+  async function newProductLine(user: ReturnType<typeof userEvent.setup>, index: number) {
+    const row = screen.getByTestId(`receive-line-${index}`);
+    await user.click(within(row).getByTestId(`line-new-${index}`));
+    return row;
+  }
+
+  it("creates the category, selects it on that line and leaves the rest untouched", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/inventory/receive" });
+
+    // The header and one existing-product row are already filled in.
+    await user.click(screen.getByLabelText("Supplier"));
+    await user.click(await screen.findByRole("option", { name: "ACME SUPPLY" }));
+    await user.type(screen.getByLabelText("Supplier reference number"), "inv-77");
+    await user.click(await searchFor(user, "water", "bvr-0042"));
+    const first = screen.getByTestId("receive-line-0");
+    await user.type(within(first).getByLabelText("Quantity"), "12");
+
+    // A second, new-product row, with its name and a search term already typed.
+    await user.click(screen.getByTestId("add-line"));
+    const row = await newProductLine(user, 1);
+    await user.type(within(row).getByLabelText("Product name"), "ice pops");
+    await user.type(screen.getByLabelText("Search products"), "crack");
+
+    await user.click(within(row).getByTestId("line-category-quick-1"));
+    const dialog = await screen.findByRole("dialog", { name: "New category" });
+    const name = within(dialog).getByRole("textbox", { name: "Category name" });
+    await user.type(name, "frozen");
+    // Names are uppercased as typed (frontend.md §7).
+    expect(name).toHaveValue("FROZEN");
+    await user.click(within(dialog).getByTestId("category-quick-save"));
+
+    await waitFor(() =>
+      expect(categoryCreates.map((entry) => entry.body)).toEqual([{ name: "FROZEN" }]),
+    );
+    // One intent, one key: the request carries the idempotency header (frontend.md §4).
+    expect(categoryCreates[0]?.key).toBeTruthy();
+
+    // The dialog closes and the category is selected on the line that opened it.
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "New category" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(screen.getByTestId("line-category-1")).toHaveTextContent("FROZEN"));
+
+    // Every other piece of the form kept its state: the other row, the header and the search.
+    expect(screen.getByTestId("receive-line-0")).toHaveTextContent("bvr-0042 BOTTLED WATER");
+    expect(within(first).getByLabelText("Quantity")).toHaveValue("12");
+    expect(screen.getByLabelText("Supplier")).toHaveValue("ACME SUPPLY");
+    expect(screen.getByLabelText("Supplier reference number")).toHaveValue("INV-77");
+    expect(within(row).getByLabelText("Product name")).toHaveValue("ICE POPS");
+    expect(screen.getByLabelText("Search products")).toHaveValue("CRACK");
+    expect(screen.getByTestId("item-count")).toHaveTextContent("2 items");
+
+    // The select was re-read, so the category is offered and not merely displayed.
+    await user.click(within(row).getByRole("combobox", { name: "Category" }));
+    expect(await screen.findByRole("option", { name: "FROZEN" })).toBeInTheDocument();
+  });
+
+  it("offers the existing category on a duplicate and creates nothing", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post(apiUrl("/categories"), async ({ request }) => {
+        categoryCreates.push({
+          body: (await request.json()) as { name?: string },
+          key: request.headers.get("Idempotency-Key"),
+        });
+        return HttpResponse.json(
+          {
+            error: {
+              code: "category_exists",
+              message: "A category with this name already exists.",
+              fields: { existing: { id: 1, name: "BEVERAGES" } },
+            },
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    renderApp({ route: "/inventory/receive" });
+
+    const row = await newProductLine(user, 0);
+    await user.click(within(row).getByTestId("line-category-quick-0"));
+    const dialog = await screen.findByRole("dialog", { name: "New category" });
+    // Trimmed and uppercased before it leaves the dialog.
+    await user.type(within(dialog).getByRole("textbox", { name: "Category name" }), "beverages ");
+    await user.click(within(dialog).getByTestId("category-quick-save"));
+
+    expect(await within(dialog).findByText("BEVERAGES already exists.")).toBeInTheDocument();
+    expect(categoryCreates.map((entry) => entry.body)).toEqual([{ name: "BEVERAGES" }]);
+
+    await user.click(within(dialog).getByTestId("category-use-existing"));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "New category" })).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(screen.getByTestId("line-category-0")).toHaveTextContent("BEVERAGES"));
+    // **Use this category** selected the id the refusal named; nothing was created.
+    expect(categoryCreates).toHaveLength(1);
+    expect(createdCategory).toBeNull();
+  });
+
+  it("is absent on an existing-product line", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/inventory/receive" });
+
+    await user.click(await searchFor(user, "water", "bvr-0042"));
+    expect(
+      within(screen.getByTestId("receive-line-0")).queryByTestId("line-category-quick-0"),
+    ).not.toBeInTheDocument();
+
+    // A new-product line is where the button lives (PRD §1.6).
+    await user.click(screen.getByTestId("add-line"));
+    const row = await newProductLine(user, 1);
+    expect(within(row).getByTestId("line-category-quick-1")).toBeInTheDocument();
+  });
+
+  it("keeps the dialog open with a field error bound to the name", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post(apiUrl("/categories"), async ({ request }) => {
+        categoryCreates.push({
+          body: (await request.json()) as { name?: string },
+          key: request.headers.get("Idempotency-Key"),
+        });
+        return apiRefusal(422, "validation_error", "Some values need fixing.", {
+          name: "That name is reserved.",
+        });
+      }),
+    );
+    renderApp({ route: "/inventory/receive" });
+
+    const row = await newProductLine(user, 0);
+    await user.click(within(row).getByTestId("line-category-quick-0"));
+    const dialog = await screen.findByRole("dialog", { name: "New category" });
+    const name = within(dialog).getByRole("textbox", { name: "Category name" });
+    await user.type(name, "frozen");
+    await user.click(within(dialog).getByTestId("category-quick-save"));
+
+    expect(await within(dialog).findByText("That name is reserved.")).toBeInTheDocument();
+    // The dialog did not close, and the message is on the field rather than in a panel.
+    expect(screen.getByRole("dialog", { name: "New category" })).toBeInTheDocument();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveValue("FROZEN");
+    expect(categoryCreates).toHaveLength(1);
   });
 });

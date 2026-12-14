@@ -55,11 +55,13 @@ import { useDebouncedValue } from "../sale/useDebouncedValue";
 import { formatShopDateTime } from "../time/time";
 import { fetchSupplierOptions } from "../suppliers/api";
 import { SupplierQuickCreate } from "../suppliers/SupplierQuickCreate";
+import { CategoryQuickCreate } from "./CategoryQuickCreate";
 import {
   fetchCategories,
   searchProducts,
   fetchRetailPrefill,
   type Category,
+  type CategoryOption,
   type Product,
 } from "./api";
 import {
@@ -91,6 +93,8 @@ export function ReceiveScreen() {
   const [staged, setStaged] = useState<ReceivingSubmission | null>(null);
   const [summary, setSummary] = useState<ReceivingDetail | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
+  /** The client id of the new-product line whose **+ Category** dialog is open, if any. */
+  const [categoryFor, setCategoryFor] = useState<string | null>(null);
   /** The lines are a table at 1024 px and a stack of cards below it (PRD §2.6). */
   const wide = useMediaQuery("(min-width: 1024px)");
   /** The client ids of the last submission, in the order they were sent (spec §4's indexes). */
@@ -344,6 +348,7 @@ export function ReceiveScreen() {
                     canRemove={lines.length > 1}
                     onChange={(patch) => updateLine(line.key, patch)}
                     onMode={(isNew) => setLineMode(line, isNew)}
+                    onQuickCategory={() => setCategoryFor(line.key)}
                     onRemove={() => removeLine(line.key)}
                   />
                 ))}
@@ -362,6 +367,7 @@ export function ReceiveScreen() {
                   canRemove={lines.length > 1}
                   onChange={(patch) => updateLine(line.key, patch)}
                   onMode={(isNew) => setLineMode(line, isNew)}
+                  onQuickCategory={() => setCategoryFor(line.key)}
                   onRemove={() => removeLine(line.key)}
                 />
               ))}
@@ -412,6 +418,19 @@ export function ReceiveScreen() {
         onCreated={(supplier) => {
           setHeader((current) => ({ ...current, supplier: supplier.id }));
           void suppliers.refetch();
+        }}
+      />
+
+      <CategoryQuickCreate
+        open={categoryFor !== null}
+        onClose={() => setCategoryFor(null)}
+        onCreated={(category: CategoryOption) => {
+          // Select it on the line that opened the dialog, and re-read the select's options so
+          // every line offers the category from now on (spec §8).
+          if (categoryFor !== null) {
+            updateLine(categoryFor, { category: String(category.id) });
+          }
+          void invalidateResources(queryClient, "categories");
         }}
       />
 
@@ -554,6 +573,7 @@ function LineRow({
   wide,
   onChange,
   onMode,
+  onQuickCategory,
   onRemove,
 }: {
   line: ReceiveLine;
@@ -564,12 +584,23 @@ function LineRow({
   wide: boolean;
   onChange: (patch: Partial<ReceiveLine>) => void;
   onMode: (isNew: boolean) => void;
+  onQuickCategory: () => void;
   onRemove: () => void;
 }) {
   const errorFor = (field: string): string | undefined =>
     issues.find((issue) => issue.field === field)?.message;
 
-  const product = <ProductCell line={line} index={index} categories={categories} errorFor={errorFor} onChange={onChange} onMode={onMode} />;
+  const product = (
+    <ProductCell
+      line={line}
+      index={index}
+      categories={categories}
+      errorFor={errorFor}
+      onChange={onChange}
+      onMode={onMode}
+      onQuickCategory={onQuickCategory}
+    />
+  );
 
   const fields = {
     qty: (
@@ -694,6 +725,7 @@ function ProductCell({
   errorFor,
   onChange,
   onMode,
+  onQuickCategory,
 }: {
   line: ReceiveLine;
   index: number;
@@ -701,6 +733,7 @@ function ProductCell({
   errorFor: (field: string) => string | undefined;
   onChange: (patch: Partial<ReceiveLine>) => void;
   onMode: (isNew: boolean) => void;
+  onQuickCategory: () => void;
 }) {
   return (
     <Stack spacing={0.5}>
@@ -716,23 +749,34 @@ function ProductCell({
             helperText={errorFor("name")}
             data-testid={`line-name-${index}`}
           />
-          <TextField
-            select
-            label="Category"
-            size="small"
-            value={line.category}
-            onChange={(event) => onChange({ category: event.target.value })}
-            error={Boolean(errorFor("category"))}
-            helperText={errorFor("category")}
-            data-testid={`line-category-${index}`}
-          >
-            <MenuItem value="">No category</MenuItem>
-            {categories.map((category) => (
-              <MenuItem key={category.id} value={String(category.id)}>
-                {category.name}
-              </MenuItem>
-            ))}
-          </TextField>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
+            <TextField
+              select
+              label="Category"
+              size="small"
+              value={line.category}
+              onChange={(event) => onChange({ category: event.target.value })}
+              error={Boolean(errorFor("category"))}
+              helperText={errorFor("category")}
+              sx={{ flexGrow: 1, minWidth: 140 }}
+              data-testid={`line-category-${index}`}
+            >
+              <MenuItem value="">No category</MenuItem>
+              {categories.map((category) => (
+                <MenuItem key={category.id} value={String(category.id)}>
+                  {category.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            <Button
+              size="small"
+              onClick={onQuickCategory}
+              sx={{ flexShrink: 0, mt: 0.5 }}
+              data-testid={`line-category-quick-${index}`}
+            >
+              + Category
+            </Button>
+          </Stack>
         </>
       ) : line.product ? (
         <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>

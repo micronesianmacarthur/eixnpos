@@ -12,7 +12,7 @@
  * one and a create defaults to the seeded band on the server.
  */
 
-import { apiFetch } from "../api/client";
+import { apiFetch, ApiError } from "../api/client";
 
 /** The shared §6 page shape of every catalogue list. */
 export type Page<T> = {
@@ -226,6 +226,27 @@ export function createCategory(name: string, idempotencyKey: string): Promise<Ca
     body: { name },
     idempotencyKey,
   });
+}
+
+/** The id and name a category selector submits and shows — and what a duplicate names (§8). */
+export type CategoryOption = { id: number; name: string };
+
+/**
+ * The existing category a `409 category_exists` names, or `null`.
+ *
+ * The refusal carries the row in `error.fields.existing` because **Use this category** selects
+ * it without a second request (spec §8, §9). Like `duplicateSupplier`, this is the one documented
+ * object inside `fields`; the cast reads that exception and nothing else may put one there.
+ */
+export function duplicateCategory(error: unknown): CategoryOption | null {
+  if (!(error instanceof ApiError) || error.code !== "category_exists" || !error.fields) {
+    return null;
+  }
+  const existing = (error.fields as unknown as { existing?: Partial<CategoryOption> }).existing;
+  if (existing && typeof existing.id === "number" && typeof existing.name === "string") {
+    return { id: existing.id, name: existing.name };
+  }
+  return null;
 }
 
 /** `PATCH /api/categories/{id}` — rename; an existing SKU keeps the letters it was minted with. */
