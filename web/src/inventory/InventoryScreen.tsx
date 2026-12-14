@@ -384,7 +384,6 @@ export function InventoryScreen() {
                 <TableCell>Kind</TableCell>
                 <TableCell align="right">Stock</TableCell>
                 <TableCell align="right">Minimum</TableCell>
-                <TableCell align="right">Cost</TableCell>
                 <TableCell align="right">Retail</TableCell>
                 <TableCell>Status</TableCell>
                 {staff ? <TableCell align="right">Actions</TableCell> : null}
@@ -446,9 +445,6 @@ export function InventoryScreen() {
                     {showsStock(product) && product.min_stock_level !== null
                       ? formatQuantity(product.min_stock_level)
                       : "—"}
-                  </TableCell>
-                  <TableCell align="right">
-                    {product.cost_price === null ? "—" : <Money amount={product.cost_price} />}
                   </TableCell>
                   <TableCell align="right">
                     {product.retail_price === null ? "—" : <Money amount={product.retail_price} />}

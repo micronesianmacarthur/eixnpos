@@ -106,6 +106,8 @@ The product list's **status column carries the stock level**, not the lifecycle:
 
 The list's links (SKU and name) are text-coloured like the rest of the row and turn the theme's primary colour with an underline on hover and on keyboard focus; no visited colour (frontend §7).
 
+The table renders **no Cost column** (PRD §1.7). The row still carries `cost_price` in the payload for the screens that need it; the catalogue simply does not display it, and the header has no such cell.
+
 The product detail's stock-movement card renders one line per **document** (PRD §3.4): the time, the summed `qty_delta`, the source, the operator and the resulting on-hand, with the per-layer movements behind an expand control (their own cost column). The client sums nothing — the API already returns the document row and its layers — and a single-layer document opens no expansion. A document whose layers carry different costs shows its unit cost as "mixed" rather than an average.
 
 Responsive: cards stack below 1024 px without clipping controls; the till target is 1366 × 768 and nothing in either screen may need horizontal scrolling at 1024 px.
