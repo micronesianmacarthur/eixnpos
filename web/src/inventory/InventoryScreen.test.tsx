@@ -10,6 +10,7 @@ import {
   CATEGORY_PAGE,
   LOW,
   MOVEMENT_PAGE,
+  OUT,
   PRODUCT_PAGE,
   STOCKED,
   SUPPLIER_PAGE,
@@ -18,6 +19,7 @@ import {
   product,
 } from "../test/inventory";
 import { cashier, manager, renderApp } from "../test/render";
+import { buildTheme } from "../theme";
 import type { Page, Product } from "./api";
 
 /**
@@ -109,7 +111,7 @@ beforeEach(() => {
 });
 
 describe("the catalogue list", () => {
-  it("prints every PRD column, the server's low-stock flag and no stock figures for a service — and no cost", async () => {
+  it("states each row's stock level in the status column and leaves the on-hand figure bare", async () => {
     serveProducts();
     renderApp({ route: "/inventory" });
 
@@ -120,9 +122,8 @@ describe("the catalogue list", () => {
     expect(within(stocked).getByText("BOTTLED WATER")).toBeInTheDocument();
     expect(within(stocked).getByText("BEVERAGES")).toBeInTheDocument();
     expect(within(stocked).getByText("Stocked")).toBeInTheDocument();
-    expect(within(stocked).getByText("24")).toBeInTheDocument();
-    expect(within(stocked).getByText("6")).toBeInTheDocument();
-    expect(within(stocked).getByText("Active")).toBeInTheDocument();
+    // The Stock column is the number alone: the level is stated once, in the Status column.
+    expect(within(stocked).getByTestId("on-hand-bvr-0042")).toHaveTextContent("24");
     await showsText("product-bvr-0042", "$2.00");
 
     // Unit cost is a management figure: the catalogue never renders it, and the column is gone
@@ -130,30 +131,86 @@ describe("the catalogue list", () => {
     expect(within(stocked).queryByText("$1.20")).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Cost" })).not.toBeInTheDocument();
 
-    // The low row carries the server's badge; the predicate is not recomputed here.
-    const low = screen.getByTestId("product-sna-0043");
-    expect(within(low).getByTestId("low-badge-sna-0043")).toHaveTextContent("LOW");
+    // The Status column is the server's own level, in the colour that level owns — never colour
+    // alone, and never the lifecycle chip anymore.
+    const ok = within(stocked).getByTestId("stock-status-bvr-0042");
+    expect(ok).toHaveTextContent("OK");
+    expect(ok).toHaveClass("MuiChip-colorSuccess");
+    expect(within(stocked).queryByText("Active")).not.toBeInTheDocument();
 
-    // A non-stock product has no on-hand figure and no minimum; the pass-through flag is visible.
+    const low = screen.getByTestId("product-sna-0043");
+    const lowLevel = within(low).getByTestId("stock-status-sna-0043");
+    expect(lowLevel).toHaveTextContent("LOW");
+    expect(lowLevel).toHaveClass("MuiChip-colorWarning");
+
+    const out = screen.getByTestId("product-oil-0049");
+    const outLevel = within(out).getByTestId("stock-status-oil-0049");
+    expect(outLevel).toHaveTextContent("OUT");
+    expect(outLevel).toHaveClass("MuiChip-colorError");
+
+    // A non-stock product has no on-hand figure, no minimum and no level; the pass-through flag
+    // is visible in the Kind column.
     const service = screen.getByTestId("product-gen-0044");
     expect(within(service).queryByTestId("on-hand-gen-0044")).not.toBeInTheDocument();
     expect(within(service).getByText("Non-stock")).toBeInTheDocument();
+    const noLevel = within(service).getByTestId("stock-status-gen-0044");
+    expect(noLevel).toHaveTextContent("—");
+    expect(noLevel).not.toHaveClass("MuiChip-root");
 
     const token = screen.getByTestId("product-tok-0045");
     expect(within(token).getByTestId("pass-through-tok-0045")).toHaveTextContent("PASS-THROUGH");
     expect(within(token).queryByTestId("on-hand-tok-0045")).not.toBeInTheDocument();
   });
 
+  it("mutes an archived row and chips it beside the name, never in the status column", async () => {
+    serveProducts(() => page([ARCHIVED], { count: 1 }));
+    renderApp({ route: "/inventory?status=archived" });
+    await screen.findByTestId("catalogue");
+
+    const row = screen.getByTestId("product-bak-0046");
+    // Lifecycle is the small chip directly after the name ...
+    expect(within(row).getByTestId("archived-bak-0046")).toHaveTextContent("Archived");
+    // ... and the Status column still says the product has no level.
+    const level = within(row).getByTestId("stock-status-bak-0046");
+    expect(level).toHaveTextContent("—");
+    expect(level).not.toHaveClass("MuiChip-root");
+
+    // The whole row's text is muted, so the state is not carried by a colour alone (PRD §1.7).
+    const theme = buildTheme("light");
+    const colour = getComputedStyle(row.querySelector("td") as HTMLElement).color;
+    expect(colour).toBe(theme.palette.text.disabled);
+    expect(colour).not.toBe(theme.palette.text.primary);
+  });
+
   it("treats the dashboard's /inventory?low_stock=1 link as the same query, not a second list", async () => {
-    serveProducts(() => page([LOW], { count: 1 }));
+    serveProducts(() => page([LOW, OUT], { count: 2 }));
     renderApp({ route: "/inventory?low_stock=1" });
 
     await screen.findByTestId("catalogue");
+    // The alias reaches the server as the alias, which answers low plus out; no `stock=` is invented.
     await waitFor(() => expect(lastRequest().searchParams.get("low_stock")).toBe("true"));
+    expect(lastRequest().searchParams.get("stock")).toBeNull();
     // The one read is the catalogue route; there is no `/api/products/low-stock` call.
     expect(lastRequest().pathname).toBe("/api/products");
     expect(screen.getByTestId("product-sna-0043")).toBeInTheDocument();
-    expect(screen.getByLabelText("Stock level")).toBeInTheDocument();
+    expect(screen.getByTestId("product-oil-0049")).toBeInTheDocument();
+    // The select names the filter instead of dropping it.
+    expect(screen.getByLabelText("Stock level")).toHaveTextContent("Low or out");
+  });
+
+  it("writes the chosen stock level into the URL and the request", async () => {
+    const user = userEvent.setup();
+    serveProducts();
+    renderApp({ route: "/inventory", withProbe: true });
+    await screen.findByTestId("catalogue");
+
+    await user.click(screen.getByLabelText("Stock level"));
+    await user.click(await screen.findByRole("option", { name: "Out" }));
+
+    await waitFor(() => expect(lastRequest().searchParams.get("stock")).toBe("out"));
+    expect(lastRequest().searchParams.get("low_stock")).toBeNull();
+    // The screen's own URL says the same thing, so a reload keeps the filter.
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("stock=out"));
   });
 
   it("debounces the search and sends each filter by the server's own name", async () => {
@@ -183,8 +240,9 @@ describe("the catalogue list", () => {
     await waitFor(() => expect(lastRequest().searchParams.get("status")).toBe("archived"));
 
     await user.click(screen.getByLabelText("Stock level"));
-    await user.click(await screen.findByRole("option", { name: "Low stock only" }));
-    await waitFor(() => expect(lastRequest().searchParams.get("low_stock")).toBe("true"));
+    await user.click(await screen.findByRole("option", { name: "Low" }));
+    await waitFor(() => expect(lastRequest().searchParams.get("stock")).toBe("low"));
+    expect(lastRequest().searchParams.get("low_stock")).toBeNull();
     // Every one of those changes returned to page 1.
     expect(lastRequest().searchParams.get("page")).toBeNull();
   });

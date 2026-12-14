@@ -32,6 +32,7 @@ export function product(overrides: Partial<Product> = {}): Product {
     on_hand_qty: "24.000",
     is_active: true,
     status: "ACTIVE",
+    stock_status: "OK",
     is_low_stock: false,
     version: 3,
     ...overrides,
@@ -41,7 +42,7 @@ export function product(overrides: Partial<Product> = {}): Product {
 /** A stocked row with plenty on hand. */
 export const STOCKED = product();
 
-/** A stocked row at or below its minimum: the server's own `is_low_stock` is true. */
+/** A stocked row at or below its minimum: the server reads `LOW` (PRD §1.7). */
 export const LOW = product({
   id: 43,
   sku: "sna-0043",
@@ -51,11 +52,27 @@ export const LOW = product({
   retail_price: "3.50",
   min_stock_level: "5.000",
   on_hand_qty: "2.000",
+  stock_status: "LOW",
   is_low_stock: true,
   version: 1,
 });
 
-/** A service: no quantity, no layers, no minimum (PRD §1.1). */
+/** A stocked row at zero with a minimum: `OUT`, and never also "low" (PRD §1.7). */
+export const OUT = product({
+  id: 49,
+  sku: "oil-0049",
+  name: "COOKING OIL",
+  category: { id: 1, name: "GROCERY" },
+  cost_price: "4.00",
+  retail_price: "6.00",
+  min_stock_level: "4.000",
+  on_hand_qty: "0.000",
+  stock_status: "OUT",
+  is_low_stock: false,
+  version: 6,
+});
+
+/** A service: no quantity, no layers, no minimum — and therefore no stock level (PRD §1.1). */
 export const NON_STOCK = product({
   id: 44,
   sku: "gen-0044",
@@ -67,6 +84,7 @@ export const NON_STOCK = product({
   retail_price: "5.00",
   min_stock_level: null,
   on_hand_qty: "0.000",
+  stock_status: "NA",
   is_low_stock: false,
   version: 2,
 });
@@ -84,16 +102,19 @@ export const PASS_THROUGH = product({
   retail_price: "10.00",
   min_stock_level: null,
   on_hand_qty: "0.000",
+  stock_status: "NA",
   is_low_stock: false,
   version: 4,
 });
 
+/** An archived stocked row: no stock level, whatever its quantity (PRD §1.7). */
 export const ARCHIVED = product({
   id: 46,
   sku: "bak-0046",
   name: "OLD STOCK",
   is_active: false,
   status: "ARCHIVED",
+  stock_status: "NA",
   version: 9,
 });
 
@@ -110,7 +131,7 @@ export function page<T>(rows: T[], overrides: Partial<Page<T>> = {}): Page<T> {
 }
 
 /** One page with every kind of row, so a single render exercises the whole table. */
-export const PRODUCT_PAGE = page([STOCKED, LOW, NON_STOCK, PASS_THROUGH]);
+export const PRODUCT_PAGE = page([STOCKED, LOW, OUT, NON_STOCK, PASS_THROUGH]);
 
 export const CATEGORIES: Category[] = [
   { id: 1, name: "BEVERAGES", is_archived: false },

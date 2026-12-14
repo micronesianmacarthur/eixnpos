@@ -3,8 +3,9 @@
  *
  * One server query answers every view of this list: the search, the five filters and the
  * dashboard's `/inventory?low_stock=1` link all become `GET /api/products` parameters, 25 to a
- * page, and the rows carry the server's own `is_low_stock` flag. There is no second low-stock list
- * here — the dashboard's card counts the same predicate the server applies.
+ * page, and each row carries the server's own `stock_status`, which the Status column states. There
+ * is no second low-stock list here — the dashboard's card counts the same predicate the server
+ * applies.
  *
  * Writes are Manager/Admin only (PRD "Users and permissions"): a cashier reads the list and its
  * rows and sees no create, edit or archive affordance. A refused write is still shown inline —
@@ -50,6 +51,7 @@ import {
   restoreProduct,
   type Product,
   type ProductDraft,
+  type StockStatus,
   type SupplierRow,
 } from "./api";
 import {
@@ -58,14 +60,17 @@ import {
   emptyDraft,
   hasFilters,
   KIND_OPTIONS,
-  LOW_STOCK_OPTIONS,
+  LOW_OR_OUT,
   pagePosition,
   readFilters,
   showsStock,
   STATUS_OPTIONS,
+  STOCK_LEVEL_OPTIONS,
+  stockSelectValue,
   toRequest,
   validateDraft,
   withFilter,
+  withStockLevel,
   type ProductFilterKey,
 } from "./catalogue";
 import { CategoriesDialog } from "./CategoriesDialog";
@@ -130,7 +135,15 @@ export function InventoryScreen() {
 
   function clearFilters(): void {
     const next = new URLSearchParams(params);
-    for (const key of ["search", "category", "supplier", "kind", "status", "low_stock"]) {
+    for (const key of [
+      "search",
+      "category",
+      "supplier",
+      "kind",
+      "status",
+      "stock",
+      "low_stock",
+    ]) {
       next.delete(key);
     }
     next.delete("page");
@@ -195,7 +208,7 @@ export function InventoryScreen() {
 
   const position = pagePosition(filters.page, page?.page_size ?? PAGE_SIZE, page?.count ?? 0);
   const totalPages = page?.pages ?? 0;
-  const lowStockValue = filters.lowStock ? "1" : "";
+  const stockValue = stockSelectValue(filters);
 
   return (
     <Stack spacing={2}>
@@ -329,16 +342,21 @@ export function InventoryScreen() {
             select
             label="Stock level"
             size="small"
-            value={lowStockValue}
-            onChange={(event) => applyFilter("low_stock", event.target.value || null)}
+            value={stockValue}
+            onChange={(event) => setParams(withStockLevel(params, event.target.value))}
             sx={{ minWidth: 180 }}
-            data-testid="low-stock-filter"
+            data-testid="stock-filter"
           >
-            {LOW_STOCK_OPTIONS.map((option) => (
+            {STOCK_LEVEL_OPTIONS.map((option) => (
               <MenuItem key={option.value} value={option.value}>
                 {option.label}
               </MenuItem>
             ))}
+            {/* The dashboard's `/inventory?low_stock=1` link keeps its rows and reads as this
+                option, which writes the alias back rather than a level the server cannot name. */}
+            {filters.lowStock ? (
+              <MenuItem value={LOW_OR_OUT}>Low or out</MenuItem>
+            ) : null}
           </TextField>
 
           {hasFilters(filters) ? (
@@ -391,12 +409,37 @@ export function InventoryScreen() {
             </TableHead>
             <TableBody>
               {page.results.map((product) => (
-                <TableRow key={product.id} hover data-testid={`product-${product.sku}`}>
+                <TableRow
+                  key={product.id}
+                  hover
+                  data-testid={`product-${product.sku}`}
+                  // An archived row keeps its identity when a filter shows it: the row's text is
+                  // muted and the chip beside the name says why, so lifecycle and stock level never
+                  // compete for the Status column (PRD §1.7, spec §8).
+                  sx={
+                    product.status === "ARCHIVED"
+                      ? { "& .MuiTableCell-root": { color: "text.disabled" } }
+                      : undefined
+                  }
+                >
                   <TableCell sx={{ fontFamily: "monospace" }}>
                     <Link to={`/inventory/products/${product.id}`}>{product.sku}</Link>
                   </TableCell>
                   <TableCell>
-                    <Link to={`/inventory/products/${product.id}`}>{product.name}</Link>
+                    <Stack
+                      direction="row"
+                      spacing={0.75}
+                      sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 0.5 }}
+                    >
+                      <Link to={`/inventory/products/${product.id}`}>{product.name}</Link>
+                      {product.status === "ARCHIVED" ? (
+                        <Chip
+                          size="small"
+                          label="Archived"
+                          data-testid={`archived-${product.sku}`}
+                        />
+                      ) : null}
+                    </Stack>
                   </TableCell>
                   <TableCell>{product.category?.name ?? "—"}</TableCell>
                   <TableCell>
@@ -417,28 +460,14 @@ export function InventoryScreen() {
                     </Stack>
                   </TableCell>
                   <TableCell align="right">
+                    {/* The on-hand figure is a number again: the level is stated once, in the
+                        Status column, and never twice (PRD §1.7). */}
                     {showsStock(product) ? (
-                      <Stack
-                        direction="row"
-                        spacing={0.5}
-                        sx={{ justifyContent: "flex-end", alignItems: "center" }}
-                      >
-                        <span data-testid={`on-hand-${product.sku}`}>
-                          {formatQuantity(product.on_hand_qty)}
-                        </span>
-                        {product.is_low_stock ? (
-                          <Chip
-                            size="small"
-                            label="LOW"
-                            color="warning"
-                            data-testid={`low-badge-${product.sku}`}
-                          />
-                        ) : null}
-                      </Stack>
+                      <span data-testid={`on-hand-${product.sku}`}>
+                        {formatQuantity(product.on_hand_qty)}
+                      </span>
                     ) : (
-                      <Typography variant="body2" color="text.secondary">
-                        —
-                      </Typography>
+                      "—"
                     )}
                   </TableCell>
                   <TableCell align="right">
@@ -450,11 +479,7 @@ export function InventoryScreen() {
                     {product.retail_price === null ? "—" : <Money amount={product.retail_price} />}
                   </TableCell>
                   <TableCell>
-                    <Chip
-                      size="small"
-                      label={product.status === "ACTIVE" ? "Active" : "Archived"}
-                      color={product.status === "ACTIVE" ? "success" : "default"}
-                    />
+                    <StockLevelChip sku={product.sku} status={product.stock_status} />
                   </TableCell>
                   {staff ? (
                     <TableCell align="right">
@@ -602,6 +627,34 @@ export function InventoryScreen() {
 
 function toOption(supplier: SupplierRow): { id: number; name: string } {
   return { id: supplier.id, name: supplier.name };
+}
+
+/** The colour each level owns — the status column states it as text, never colour alone (§1.7). */
+const STOCK_CHIP = {
+  OUT: { label: "OUT", color: "error" },
+  LOW: { label: "LOW", color: "warning" },
+  OK: { label: "OK", color: "success" },
+} as const;
+
+/**
+ * One row's stock level, as the server decided it.
+ *
+ * `NA` is not a state to colour: an archived or non-stock product has no level, so the cell reads
+ * "—" exactly like the other columns that do not apply (PRD §1.7).
+ */
+function StockLevelChip({ sku, status }: { sku: string; status: StockStatus }) {
+  const look = status === "NA" ? null : STOCK_CHIP[status];
+  if (look === null) {
+    return <span data-testid={`stock-status-${sku}`}>—</span>;
+  }
+  return (
+    <Chip
+      size="small"
+      label={look.label}
+      color={look.color}
+      data-testid={`stock-status-${sku}`}
+    />
+  );
 }
 
 /** Skeleton rows while the first page loads — a list, not a spinner (frontend.md §7). */
