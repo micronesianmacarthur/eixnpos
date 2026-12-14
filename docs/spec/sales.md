@@ -153,7 +153,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 
 `/receipt/:number` renders the shared `ReceiptDocument` plus one **Close** action above it, aligned right (PRD §8.3). Close is a labelled `Button`, the screen's only action, and it goes back one history entry (`navigate(-1)`); when the receipt is the session's first entry — `location.key === "default"`, which is what a refresh, a bookmark or a pasted URL produces — it navigates to `/dashboard` with `replace` instead, because there is nothing to go back to. The document stays read-only and the Sales manager's drawer keeps rendering `ReceiptDocument` without the action.
 
-**Change due** is a dialog on the till, not on the receipt (PRD §7). `ChangeDueDialog` (`web/src/sale/ChangeDueDialog.tsx`) is an MUI `Dialog` holding the sale's `change_due` in a `Money` at display size (a `data-testid="change-due-amount"`), a labelled **Done** button that is `autoFocus`ed so `Enter` dismisses it natively, `Escape` through `onClose`, and `backdropClick` ignored. `SaleScreen`'s completion `onSuccess` decides: if the completed sale's tenders include a `CASH` line, open the dialog and navigate to `/receipt/{number}` only when it closes; otherwise navigate immediately as it does today. The figure comes from `result.receipt.change_due`, never from the client's live settlement, so it is the amount the server recorded.
+**Change due** is a dialog on the till, not on the receipt (PRD §7). `ChangeDueDialog` (`web/src/sale/ChangeDueDialog.tsx`) is an MUI `Dialog` holding the sale's `change_due` in a `Money` at display size (a `data-testid="change-due-amount"`), a labelled **Done** button that is `autoFocus`ed so `Enter` dismisses it natively, `Escape` through `onClose`, and `backdropClick` ignored. `SaleScreen`'s completion `onSuccess` decides: if the completed sale's tenders include a `CASH` line **with an amount above zero**, open the dialog and navigate to `/receipt/{number}` only when it closes; otherwise — no cash line, a `0.00` cash line, or any other tender mix — navigate immediately as it does today. The figure comes from `result.receipt.change_due`, never from the client's live settlement, so it is the amount the server recorded.
 
 ## 8. Tests
 
@@ -173,7 +173,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | Coupling | `import sales.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 | On account | a cashier completes an on-account sale inside the customer's available credit with no approval and no `Approval` row; an amount above it is refused for every role (decision S6) |
 | Receipt close | Close returns one entry back — to the till, the reversal flow or the sales manager — and a receipt that is the session's first entry goes to the dashboard; nothing is posted and no document changes |
-| Change due | a cash sale opens the dialog with the server's `change_due` and `Enter` closes it into the receipt; a `0.00` cash sale opens it too; a card-only sale goes straight to the receipt; the amount is never recomputed in the client |
+| Change due | a cash sale opens the dialog with the server's `change_due` and `Enter` closes it into the receipt; a `0.00`-change cash sale opens it too; a `0.00` cash tender line and a card-only sale do not; the amount is never recomputed in the client |
 
 ## 9. Decisions where the PRD is silent
 
