@@ -4,7 +4,7 @@
  *
  * Every shape is what `inventory.serializers` emits: money is a 2dp **string**, quantities are 3dp
  * strings, and `apiFetch` is the only transport (frontend.md §4). Nothing here computes a figure —
- * the low-stock flag, the stock on hand, the FIFO value and the ledger's rows are the server's
+ * the stock level, the stock on hand, the FIFO value and the ledger's rows are the server's
  * answers (frontend.md §5).
  *
  * `tax_category` is in the payload because the backend owns it (PRD §1.2), and it is deliberately
@@ -26,6 +26,12 @@ export type Page<T> = {
 /** `STOCKED` tracks quantity and FIFO layers; `NON_STOCK` does neither (PRD §1.1). */
 export type ProductKind = "STOCKED" | "NON_STOCK";
 
+/** A product's stock level as the service decided it; `NA` is archived or non-stock (PRD §1.7). */
+export type StockStatus = "OUT" | "LOW" | "OK" | "NA";
+
+/** The level states the `stock=` filter accepts — `NA` is a reading, not a filter (§7). */
+export type StockLevel = "out" | "low" | "ok";
+
 /** One catalogue row, exactly as `ProductSerializer` writes it (PRD §1.2, §1.7). */
 export type Product = {
   id: number;
@@ -46,7 +52,9 @@ export type Product = {
   on_hand_qty: string;
   is_active: boolean;
   status: "ACTIVE" | "ARCHIVED";
-  /** The server's own predicate, so a row's badge and the low-stock filter cannot disagree. */
+  /** The server's own level, so the status column and the `stock=` filter cannot disagree. */
+  stock_status: StockStatus;
+  /** Deprecated: the older boolean spells `LOW` only; read `stock_status` instead. */
   is_low_stock: boolean;
   /** The optimistic-locking token a PATCH must echo back (§7). */
   version: number;
@@ -60,6 +68,8 @@ export type ProductRequest = {
   kind?: ProductKind;
   /** `active` | `archived` | `all`; the server defaults to active. */
   status?: string;
+  /** The stock level the Status column states; absent means every level (PRD §1.7). */
+  stock?: StockLevel;
   /** The dashboard's low-stock deep link: the same list query, not a second list (PRD §1.7). */
   low_stock?: boolean;
   page?: number;
@@ -327,6 +337,7 @@ export function queryString(request: ProductRequest): string {
     ["supplier", request.supplier],
     ["kind", request.kind],
     ["status", request.status],
+    ["stock", request.stock],
     ["low_stock", request.low_stock === true ? "true" : undefined],
     ["page", request.page === 1 ? undefined : request.page],
     ["page_size", request.page_size],

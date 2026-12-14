@@ -7,11 +7,14 @@ import {
   emptyDraft,
   hasFilters,
   isTruthyFlag,
+  LOW_OR_OUT,
   pagePosition,
   readFilters,
+  stockSelectValue,
   toRequest,
   validateDraft,
   withFilter,
+  withStockLevel,
 } from "./catalogue";
 import { LOW, STOCKED } from "../test/inventory";
 
@@ -24,6 +27,40 @@ describe("the catalogue's filters", () => {
     expect(readFilters(new URLSearchParams("low_stock=0")).lowStock).toBe(false);
     expect(readFilters(new URLSearchParams("low_stock=maybe")).lowStock).toBe(false);
     expect(isTruthyFlag(null)).toBe(false);
+  });
+
+  it("reads only the three stock levels the server filters by, and writes them back", () => {
+    for (const level of ["out", "low", "ok"]) {
+      expect(readFilters(new URLSearchParams(`stock=${level}`)).stock).toBe(level);
+      expect(stockSelectValue(readFilters(new URLSearchParams(`stock=${level}`)))).toBe(level);
+    }
+    // A bookmarked spelling the server does not take is absent, not a 400 for an invisible filter.
+    expect(readFilters(new URLSearchParams("stock=NA")).stock).toBe("");
+    expect(readFilters(new URLSearchParams("stock=whatever")).stock).toBe("");
+    expect(stockSelectValue(readFilters(new URLSearchParams()))).toBe("");
+
+    // The select writes the level and drops the alias it replaced — one filter, one key.
+    const next = withStockLevel(new URLSearchParams("low_stock=1&page=4&category=1"), "out");
+    expect(next.get("stock")).toBe("out");
+    expect(next.get("low_stock")).toBeNull();
+    expect(next.get("category")).toBe("1");
+    expect(next.get("page")).toBeNull();
+    // ... and picking "All" clears both spellings.
+    const cleared = withStockLevel(new URLSearchParams("stock=low"), "");
+    expect(cleared.get("stock")).toBeNull();
+    expect(cleared.get("low_stock")).toBeNull();
+  });
+
+  it("keeps a low_stock=true link visible in the select as 'Low or out'", () => {
+    const filters = readFilters(new URLSearchParams("low_stock=1"));
+    expect(filters.lowStock).toBe(true);
+    expect(stockSelectValue(filters)).toBe(LOW_OR_OUT);
+    // Re-picking that option keeps the alias; it never invents a `stock=` value.
+    const again = withStockLevel(new URLSearchParams("low_stock=1"), LOW_OR_OUT);
+    expect(again.get("low_stock")).toBe("true");
+    expect(again.get("stock")).toBeNull();
+    // The alias reaches the server as the alias, so the server decides low plus out.
+    expect(toRequest(filters)).toEqual({ low_stock: true, page: 1 });
   });
 
   it("maps the URL to the server's parameters, omitting its defaults", () => {
@@ -74,6 +111,7 @@ describe("the catalogue's filters", () => {
     expect(hasFilters(readFilters(new URLSearchParams()))).toBe(false);
     expect(hasFilters(readFilters(new URLSearchParams("page=2")))).toBe(false);
     expect(hasFilters(readFilters(new URLSearchParams("low_stock=1")))).toBe(true);
+    expect(hasFilters(readFilters(new URLSearchParams("stock=out")))).toBe(true);
     expect(hasFilters(readFilters(new URLSearchParams("status=archived")))).toBe(true);
   });
 

@@ -10,7 +10,7 @@
 
 import { isMoneyString, parseMoney } from "../money/money";
 import { isQuantityString, toQuantitySubmission } from "../quantity/quantity";
-import type { Product, ProductDraft, ProductKind, ProductRequest } from "./api";
+import type { Product, ProductDraft, ProductKind, ProductRequest, StockLevel } from "./api";
 
 /** The filters the list reads off the URL; every value is a string, as the URL holds it. */
 export type ProductFilters = {
@@ -20,7 +20,12 @@ export type ProductFilters = {
   kind: "" | ProductKind;
   /** Empty is the server's active view; `archived` and `all` are the other two (PRD §1.7). */
   status: "" | "archived" | "all";
-  /** `/inventory?low_stock=1` from the dashboard; any truthy spelling the API accepts. */
+  /** The stock level the Status column states; empty is every level (PRD §1.7). */
+  stock: "" | StockLevel;
+  /**
+   * The older `/inventory?low_stock=1` alias the dashboard links with — the server answers it as
+   * low plus out. It is a filter of its own here only so the URL's meaning survives the round trip.
+   */
   lowStock: boolean;
   page: number;
 };
@@ -32,6 +37,7 @@ export type ProductFilterKey =
   | "supplier"
   | "kind"
   | "status"
+  | "stock"
   | "low_stock"
   | "page";
 
@@ -44,11 +50,21 @@ export function isTruthyFlag(raw: string | null): boolean {
 }
 
 /**
+ * The position/selection normalisation for the stock level: the three states the server filters by.
+ * Anything else (including the alias, which has its own key) reads as "every level".
+ */
+function stockLevel(raw: string | null): "" | StockLevel {
+  const value = (raw ?? "").trim().toLowerCase();
+  return value === "out" || value === "low" || value === "ok" ? value : "";
+}
+
+/**
  * The URL's filters, normalised.
  *
  * A value the server does not accept is treated as absent rather than forwarded: a hand-edited
  * bookmark must render a screen, not a `400` for a parameter nobody can see. The page is 1-based
- * and falls back to 1, and `low_stock` accepts every spelling the server's own filter accepts.
+ * and falls back to 1, `stock` keeps only the three levels, and `low_stock` accepts every spelling
+ * the server's own alias accepts.
  */
 export function readFilters(params: URLSearchParams): ProductFilters {
   const kind = (params.get("kind") ?? "").trim().toUpperCase();
@@ -60,6 +76,7 @@ export function readFilters(params: URLSearchParams): ProductFilters {
     supplier: (params.get("supplier") ?? "").trim(),
     kind: kind === "STOCKED" || kind === "NON_STOCK" ? kind : "",
     status: status === "archived" || status === "all" ? status : "",
+    stock: stockLevel(params.get("stock")),
     lowStock: isTruthyFlag(params.get("low_stock")),
     page: Number.isFinite(page) && page > 0 ? page : 1,
   };
@@ -78,6 +95,7 @@ export function toRequest(filters: ProductFilters): ProductRequest {
     supplier: wholeNumber(filters.supplier),
     kind: filters.kind === "" ? undefined : filters.kind,
     status: filters.status === "" ? undefined : filters.status,
+    stock: filters.stock === "" ? undefined : filters.stock,
     low_stock: filters.lowStock ? true : undefined,
     page: filters.page,
   };
@@ -109,8 +127,41 @@ export function hasFilters(filters: ProductFilters): boolean {
     filters.supplier !== "" ||
     filters.kind !== "" ||
     filters.status !== "" ||
+    filters.stock !== "" ||
     filters.lowStock
   );
+}
+
+/**
+ * The stock level select's value for the URL. The alias has no option of its own, so a
+ * `/inventory?low_stock=1` link reads as `"low_out"` — the select shows "Low or out" and keeps the
+ * filter instead of silently dropping it (PRD §1.7).
+ */
+export const LOW_OR_OUT = "low_out";
+
+export function stockSelectValue(filters: ProductFilters): string {
+  if (filters.stock !== "") {
+    return filters.stock;
+  }
+  return filters.lowStock ? LOW_OR_OUT : "";
+}
+
+/**
+ * The URL after the stock level changed: the one alias is dropped whenever the operator picks a
+ * level, and picking "Low or out" writes the alias back rather than a `stock=` value the server
+ * does not know. Page 1, like every other filter.
+ */
+export function withStockLevel(params: URLSearchParams, value: string): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.delete("page");
+  next.delete("stock");
+  next.delete("low_stock");
+  if (value === LOW_OR_OUT) {
+    next.set("low_stock", "true");
+  } else if (value !== "") {
+    next.set("stock", value);
+  }
+  return next;
 }
 
 /** The footer's row and page position, from the server's count. */
@@ -253,10 +304,12 @@ export const STATUS_OPTIONS = [
   { value: "all", label: "All" },
 ] as const;
 
-/** The low-stock filter, spelled once; the dashboard's link means this same option. */
-export const LOW_STOCK_OPTIONS = [
-  { value: "", label: "Any stock level" },
-  { value: "1", label: "Low stock only" },
+/** The stock-level filter: the level the Status column states, spelled as the server takes it. */
+export const STOCK_LEVEL_OPTIONS = [
+  { value: "", label: "All" },
+  { value: "out", label: "Out" },
+  { value: "low", label: "Low" },
+  { value: "ok", label: "OK" },
 ] as const;
 
 /** What the ten columns say about a row whose kind tracks no stock (PRD §1.1, §1.2). */
