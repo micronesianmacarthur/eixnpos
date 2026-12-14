@@ -233,7 +233,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     path: "/receipt/:number",
     screen: "Receipt",
-    owner: "docs/spec/sales.md §11",
+    owner: "docs/spec/sales.md §7",
     guard: "auth",
     element: <ReceiptScreen />,
   },
