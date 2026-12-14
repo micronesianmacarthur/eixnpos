@@ -96,6 +96,11 @@ SETTLEMENT_SCOPE = "inventory.settlement"
 #: The three values an active/archived filter accepts; the default is the active view.
 STATUS_FILTERS = ("active", "archived", "all")
 
+#: The three states a `stock=` filter accepts (spec §7). `NA` is not one of them: a screen that
+#: asked for "no stock level" would be asking for archived and non-stock rows, which neither
+#: state describes.
+STOCK_FILTERS = ("out", "low", "ok")
+
 #: PRD §2.6: the receive screen's product search answers at most this many hits.
 SEARCH_RESULT_LIMIT = 15
 
@@ -161,7 +166,8 @@ class ProductDTO:
 
     `category_name` is resolved here so a caller that only holds the FK id can render the row;
     `tax_category_id` is the reference Sales snapshots the rate from. Money is `Decimal` at 2dp,
-    quantities at 3dp — serializers decide presentation (README §3).
+    quantities at 3dp — serializers decide presentation (README §3). `stock_status` is PRD §1.7's
+    four-state level already decided, so a caller renders a chip instead of re-deriving the rule.
     """
 
     id: int
@@ -178,6 +184,7 @@ class ProductDTO:
     min_stock_level: Decimal | None
     on_hand_qty: Decimal
     is_active: bool
+    stock_status: str
     version: int
 
 
@@ -261,21 +268,61 @@ def get_product(product_id: int | Product) -> ProductDTO:
 
 
 def low_stock_queryset() -> QuerySet[Product]:
-    """The authoritative low-stock rows every list, count and the dashboard share (PRD §1.7).
+    """The authoritative **low** rows every list, count and the dashboard share (PRD §1.7).
 
-    Low stock is a **stocked, active** product with a positive minimum whose on-hand has reached
-    it: `min_stock_level > 0 AND on_hand_qty <= min_stock_level`. Archived products are excluded
-    — they cannot be received, so alerting on one every day would train the operator to ignore
-    the list. Non-stock products carry no stock and never appear. The route paginates this
-    queryset (not a Python list) so the count and the page come from one statement, and the
-    product list's `low_stock` filter reuses it rather than re-deriving the predicate.
+    Low stock is a **stocked, active** product with a positive minimum that has reached it but is
+    not empty: `min_stock_level > 0 AND on_hand_qty > 0 AND on_hand_qty <= min_stock_level`. The
+    positive on-hand is what keeps zero out of this list — zero is **out**, which stops a sale and
+    is its own state (`out_of_stock_queryset`); folding the two together told the operator "running
+    low" about a product they could not sell at all. Archived products are excluded — they cannot
+    be received, so alerting on one every day would train the operator to ignore the list.
+    Non-stock products carry no stock and never appear. The route paginates this queryset (not a
+    Python list) so the count and the page come from one statement, and the product list's
+    `stock=low` filter reuses it rather than re-deriving the predicate.
     """
     return (
         Product.objects.filter(
             kind=Product.Kind.STOCKED,
             is_active=True,
             min_stock_level__gt=0,
+            on_hand_qty__gt=0,
             on_hand_qty__lte=F("min_stock_level"),
+        )
+        .select_related("category")
+        .order_by("name", "pk")
+    )
+
+
+def out_of_stock_queryset() -> QuerySet[Product]:
+    """The authoritative **out** rows: active, stocked, nothing on hand (PRD §1.7, dashboard §Defs).
+
+    `on_hand_qty <= 0` whatever the minimum — "zero is zero": a product with no minimum never goes
+    low, but an empty one is still out, and that is the state that blocks a sale. Archived and
+    non-stock rows are not stock that ran out, so neither appears.
+    """
+    return (
+        Product.objects.filter(
+            kind=Product.Kind.STOCKED,
+            is_active=True,
+            on_hand_qty__lte=0,
+        )
+        .select_related("category")
+        .order_by("name", "pk")
+    )
+
+
+def low_or_out_queryset() -> QuerySet[Product]:
+    """Low plus out — the two states that need the operator's attention (spec §7's alias).
+
+    `low_stock=true` keeps its old meaning as one filter so a bookmark made against the previous
+    build, and the dashboard's existing link, still land on the rows they named. The two halves are
+    disjoint (`low` requires `on_hand_qty > 0`, `out` requires `<= 0`), which is what lets the
+    dashboard report them as separate figures that add up.
+    """
+    return (
+        Product.objects.filter(
+            Q(pk__in=low_stock_queryset().values("pk"))
+            | Q(pk__in=out_of_stock_queryset().values("pk"))
         )
         .select_related("category")
         .order_by("name", "pk")
@@ -285,6 +332,11 @@ def low_stock_queryset() -> QuerySet[Product]:
 def low_stock() -> list[ProductDTO]:
     """The authoritative low-stock list every screen and the dashboard count (PRD §1.7)."""
     return [_product_dto(row) for row in low_stock_queryset()]
+
+
+def out_of_stock() -> list[ProductDTO]:
+    """The authoritative out-of-stock list the dashboard counts (PRD §1.7, dashboard §5)."""
+    return [_product_dto(row) for row in out_of_stock_queryset()]
 
 
 def low_stock_count() -> int:
@@ -297,20 +349,38 @@ def low_stock_count() -> int:
     return low_stock_queryset().count()
 
 
+def out_of_stock_count() -> int:
+    """The out-of-stock size beside it — one `COUNT(*)` over `out_of_stock_queryset()` (§5)."""
+    return out_of_stock_queryset().count()
+
+
+def stock_status(product: Product | ProductDTO) -> str:
+    """One product's stock level as PRD §1.7 states it: `OUT`, `LOW`, `OK` or `NA`.
+
+    In this order, because the states are exclusive and the order hides the overlap: archived and
+    non-stock rows have no stock level at all (`NA`); an active stocked row with nothing on hand is
+    `OUT` whatever its minimum; one at or below a positive minimum is `LOW`; every other active
+    stocked row — including one with no minimum — is `OK`. The screens render this string and never
+    re-derive it, so a chip and the `stock=` filter cannot disagree.
+    """
+    if not product.is_active or product.kind != Product.Kind.STOCKED:
+        return "NA"
+    if product.on_hand_qty <= 0:
+        return "OUT"
+    minimum = product.min_stock_level
+    if minimum is not None and minimum > 0 and product.on_hand_qty <= minimum:
+        return "LOW"
+    return "OK"
+
+
 def is_low_stock(product: Product | ProductDTO) -> bool:
     """One row's answer to the question `low_stock_queryset` answers in bulk (PRD §1.7).
 
-    The list route filters with the queryset and each serialized row carries the same predicate
-    as a flag; keeping the two in one module is what stops the badge and the filter disagreeing.
+    Deprecated by the row's `stock_status`: it survives so an older client that reads the boolean
+    keeps working, and it spells "low" only — never out — so it agrees with the list it is named
+    after. Nothing new should read it.
     """
-    minimum = product.min_stock_level
-    return (
-        product.kind == Product.Kind.STOCKED
-        and product.is_active
-        and minimum is not None
-        and minimum > 0
-        and product.on_hand_qty <= minimum
-    )
+    return stock_status(product) == "LOW"
 
 
 def product_page(
@@ -321,6 +391,7 @@ def product_page(
     supplier: Any = None,
     kind: Any = None,
     status: Any = None,
+    stock: Any = None,
     low_stock: Any = None,
     page: Any = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
@@ -328,12 +399,15 @@ def product_page(
     """One page of the product list with PRD §1.7's search and filters.
 
     Search is over name and SKU, the filters are the PRD's five (category, supplier, kind,
-    active/archived, low-stock), and the default view is active rows by name. `tax_category`
+    active/archived, stock level), and the default view is active rows by name. `tax_category`
     is the one filter the PRD does not put on the screen: it serves the App Settings tax tab's
     archive warning, which counts a category's active products from this list (app-settings
-    PRD §3, spec §7). The low-stock filter reuses `low_stock_queryset`, so the list's filter and
-    the authoritative low-stock route can never disagree about which rows are short. `results`
-    holds `ProductDTO`s, never models.
+    PRD §3, spec §7). `stock` takes `out`, `low` or `ok` and reuses the very querysets the
+    authoritative routes and the dashboard count, so a filtered page, the chip on each row and the
+    card's figure cannot disagree; `ok` is the active stocked rows in neither of the other two, and
+    no state ever names an archived or non-stock row (`NA`). `low_stock=true` is the older alias
+    for `stock=low|out`. Every filter is a `pk__in`/column narrowing, so they compose in any
+    combination. `results` holds `ProductDTO`s, never models.
     """
     rows = Product.objects.select_related("category")
 
@@ -354,8 +428,11 @@ def product_page(
     chosen_status = _status(status)
     if chosen_status != "all":
         rows = rows.filter(is_active=chosen_status == "active")
+    chosen_stock = _stock_filter(stock)
+    if chosen_stock is not None:
+        rows = rows.filter(pk__in=_stock_state_queryset(chosen_stock).values("pk"))
     if _filter_flag(low_stock, "low_stock"):
-        rows = rows.filter(pk__in=low_stock_queryset().values("pk"))
+        rows = rows.filter(pk__in=low_or_out_queryset().values("pk"))
 
     return paginate(
         rows.order_by("name", "pk"),
@@ -2813,6 +2890,7 @@ def _product_dto(product: Product) -> ProductDTO:
         min_stock_level=product.min_stock_level,
         on_hand_qty=product.on_hand_qty,
         is_active=product.is_active,
+        stock_status=stock_status(product),
         version=product.version,
     )
 
@@ -3022,6 +3100,41 @@ def _status(value: Any, *, default: str = "active") -> str:
     if chosen not in STATUS_FILTERS:
         raise _field_error("status", "Choose active, archived or all.")
     return chosen
+
+
+def _stock_filter(value: Any) -> str | None:
+    """A `stock=` filter value, refusing anything the spec does not name (§7).
+
+    Absent means "not supplied" and filters nothing; `out`, `low` and `ok` are the three states a
+    screen can ask for. `NA` is deliberately not one: it would have to name archived and non-stock
+    rows, which no one filters a stock level by.
+    """
+    if _blank(value):
+        return None
+    chosen = str(value).strip().lower()
+    if chosen not in STOCK_FILTERS:
+        raise _field_error("stock", "Choose out, low or ok.")
+    return chosen
+
+
+def _stock_state_queryset(state: str) -> QuerySet[Product]:
+    """The rows one `stock=` state names, straight from the definitions that decide it.
+
+    `out` and `low` are their authoritative querysets. `ok` is what is left of the active stocked
+    catalogue once both are removed — the same three-way split `stock_status` gives a single row,
+    so a filtered page and a row's chip agree by construction. An archived or non-stock row is in
+    no state (`NA`) and so is in none of these.
+    """
+    if state == "out":
+        return out_of_stock_queryset()
+    if state == "low":
+        return low_stock_queryset()
+    return (
+        Product.objects.filter(kind=Product.Kind.STOCKED, is_active=True)
+        .exclude(pk__in=low_or_out_queryset().values("pk"))
+        .select_related("category")
+        .order_by("name", "pk")
+    )
 
 
 def _filter_flag(value: Any, field: str) -> bool:
@@ -3342,6 +3455,7 @@ __all__ = [
     "SEARCH_RESULT_LIMIT",
     "SETTLEMENT_SCOPE",
     "STATUS_FILTERS",
+    "STOCK_FILTERS",
     "ConsumedLayer",
     "FifoValuation",
     "MappingSide",
@@ -3378,10 +3492,14 @@ __all__ = [
     "get_product",
     "import_opening_stock_rows",
     "inventory_valuation",
+    "low_or_out_queryset",
     "low_stock",
     "low_stock_page",
     "mapping_page",
     "normalise_name",
+    "out_of_stock",
+    "out_of_stock_count",
+    "out_of_stock_queryset",
     "owner_contributions",
     "owner_settlements",
     "post_receiving",
@@ -3402,6 +3520,7 @@ __all__ = [
     "settle_contribution",
     "shop_date_range",
     "sku",
+    "stock_status",
     "update_product",
     "valuation_page",
 ]
