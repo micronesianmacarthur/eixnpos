@@ -1,10 +1,13 @@
 /**
- * `/suppliers` — the supplier list and its detail panel (suppliers PRD §4.1, §4.2, §5; spec §6).
+ * `/suppliers` — the supplier master list (suppliers PRD §4.1; spec §6).
  *
  * One read answers the list: `GET /api/suppliers` with the search, the status filter and the page
- * in the URL (`?search=&status=&page=`), so a view is bookmarkable and the back button works. The
- * selected record lives in the same URL (`?supplier=<id>`), which is what lets a duplicate's
- * **Use this supplier** action "open that supplier's detail" without a second route.
+ * in the URL (`?search=&status=&page=`), so a view is bookmarkable and the back button works.
+ *
+ * The detail is its own page (`/suppliers/:id`, spec §7), so **View** is a link. The create, edit
+ * and archive/restore dialogs stay here, opened from the row actions and driven by this screen's
+ * state — a form needs the record it edits and a warning needs the count, so the record is read
+ * when a dialog opens. Nothing writes `?supplier=` into the address any more.
  *
  * Writes are manager/admin only and are absent — not disabled — for a cashier, who still reads
  * every supplier (PRD "Users and permissions"). A refused write (a role changed underneath) binds
@@ -12,7 +15,7 @@
  *
  * The form's create action is the full New supplier dialog; **Quick add** opens the same name-only
  * `SupplierQuickCreate` dialog the receive header and the product form use (spec §7), so the list
- * is not a second implementation of that modal.
+ * is not a second implementation of that modal. Both open the new supplier's detail page.
  */
 
 import Button from "@mui/material/Button";
@@ -29,7 +32,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { ErrorPanel } from "../api/ErrorPanel";
 import { presentApiError } from "../api/errors";
@@ -56,7 +59,6 @@ import {
   valueOrDash,
   withFilter,
 } from "./supplierRules";
-import { SupplierDetailPanel } from "./SupplierDetailPanel";
 import { SupplierFormDialog } from "./SupplierFormDialog";
 import { SupplierQuickCreate } from "./SupplierQuickCreate";
 import { SupplierReasonDialog } from "./SupplierReasonDialog";
@@ -74,12 +76,18 @@ export function SupplierListScreen() {
   const page = useResourceQuery("suppliers", () => fetchSupplierPage(query), query);
   const rows = page.data ?? null;
 
-  const selectedId = readId(params.get("supplier"));
+  // ------ the dialogs' target: a form needs the record it edits, a warning its count. The record
+  // is read when a dialog opens and dropped when it closes, so the list itself costs one request.
+  const navigate = useNavigate();
+  const [targetId, setTargetId] = useState<number | null>(null);
+  const [formMode, setFormMode] = useState<"closed" | "create" | "edit">("closed");
+  const [statusAction, setStatusAction] = useState<"archive" | "restore" | null>(null);
+  const needsRecord = formMode === "edit" || statusAction !== null;
   const detail = useResourceQuery(
     "supplier",
-    () => fetchSupplierDetail(selectedId ?? 0),
-    { id: selectedId },
-    { enabled: selectedId !== null },
+    () => fetchSupplierDetail(targetId ?? 0),
+    { id: targetId },
+    { enabled: needsRecord && targetId !== null },
   );
   const record = detail.data ?? null;
 
@@ -103,57 +111,29 @@ export function SupplierListScreen() {
     setParams(withFilter(params, key, value));
   }
 
-  function select(id: number | null): void {
-    const next = new URLSearchParams(params);
-    next.delete("new");
-    next.delete("edit");
-    next.delete("status");
-    if (id === null) {
-      next.delete("supplier");
-    } else {
-      next.set("supplier", String(id));
-    }
-    setParams(next);
-  }
-
-  // ------ create / edit, driven by the URL so a row action and the panel share one dialog
-  const creating = params.get("new") === "1" && staff;
-  const editing = staff && record !== null && params.get("edit") === "1";
+  // ------ create / edit, driven by this screen's state: the row action and the form share one
+  // dialog, and a save or a duplicate's **Use this supplier** opens the record's own page
   const [quickOpen, setQuickOpen] = useState(false);
 
   function openCreate(): void {
-    const next = new URLSearchParams(params);
-    next.set("new", "1");
-    setParams(next);
+    setTargetId(null);
+    setFormMode("create");
   }
 
   function closeForm(): void {
-    const next = new URLSearchParams(params);
-    next.delete("new");
-    next.delete("edit");
-    setParams(next);
+    setFormMode("closed");
+    setTargetId(null);
   }
 
-  // ------ archive / restore, also URL-driven so a row and the panel open the same dialog
-  const statusAction =
-    staff && record !== null && params.get("status") === "archive"
-      ? "archive"
-      : staff && record !== null && params.get("status") === "restore"
-        ? "restore"
-        : null;
-
   const change = useMutation({
-    mutationFn: (action: "archive" | "restore") => {
-      if (record === null) {
-        throw new Error("no supplier is loaded");
-      }
-      return action === "archive"
-        ? archiveSupplier(record.id, changeReason.current ?? "")
-        : restoreSupplier(record.id, changeReason.current ?? "");
-    },
+    mutationFn: (chosen: { id: number; action: "archive" | "restore" }) =>
+      chosen.action === "archive"
+        ? archiveSupplier(chosen.id, changeReason.current ?? "")
+        : restoreSupplier(chosen.id, changeReason.current ?? ""),
     onSuccess: () => {
       changeReason.current = null;
-      closeStatus();
+      setStatusAction(null);
+      setTargetId(null);
       void invalidateResources(queryClient, "suppliers", "supplier", "supplierAudit");
     },
   });
@@ -163,18 +143,15 @@ export function SupplierListScreen() {
   function openStatus(action: "archive" | "restore", id: number): void {
     change.reset();
     changeReason.current = null;
-    const next = new URLSearchParams(params);
-    next.set("supplier", String(id));
-    next.set("status", action);
-    next.delete("edit");
-    next.delete("new");
-    setParams(next);
+    setFormMode("closed");
+    setTargetId(id);
+    setStatusAction(action);
   }
 
   function closeStatus(): void {
-    const next = new URLSearchParams(params);
-    next.delete("status");
-    setParams(next);
+    change.reset();
+    setStatusAction(null);
+    setTargetId(null);
   }
 
   const changeError = change.error ? presentApiError(change.error) : null;
@@ -296,7 +273,8 @@ export function SupplierListScreen() {
                       <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
                         <Button
                           size="small"
-                          onClick={() => select(row.id)}
+                          component={Link}
+                          to={`/suppliers/${row.id}`}
                           data-testid={`supplier-view-${row.id}`}
                         >
                           View
@@ -306,12 +284,9 @@ export function SupplierListScreen() {
                             <Button
                               size="small"
                               onClick={() => {
-                                const next = new URLSearchParams(params);
-                                next.set("supplier", String(row.id));
-                                next.set("edit", "1");
-                                next.delete("new");
-                                next.delete("status");
-                                setParams(next);
+                                setStatusAction(null);
+                                setTargetId(row.id);
+                                setFormMode("edit");
                               }}
                               data-testid={`supplier-edit-${row.id}`}
                             >
@@ -381,46 +356,19 @@ export function SupplierListScreen() {
         </Paper>
       )}
 
-      {selectedId !== null ? (
-        record === null ? (
-          detail.isPending ? (
-            <Paper sx={{ p: 2 }} data-testid="supplier-panel-loading">
-              <Skeleton height={48} />
-            </Paper>
-          ) : (
-            <ErrorPanel error={detail.error} onRetry={() => void detail.refetch()} />
-          )
-        ) : (
-          <SupplierDetailPanel
-            detail={record}
-            staff={staff}
-            onEdit={() => {
-              const next = new URLSearchParams(params);
-              next.set("edit", "1");
-              setParams(next);
-            }}
-            onChangeStatus={() => openStatus(record.is_active ? "archive" : "restore", record.id)}
-            onClose={() => select(null)}
-          />
-        )
-      ) : null}
-
       {staff ? (
         <SupplierFormDialog
-          open={creating || editing}
-          detail={editing ? record : null}
+          open={formMode === "create" || (formMode === "edit" && record !== null)}
+          detail={formMode === "edit" ? record : null}
           onClose={closeForm}
           onSaved={(saved) => {
-            const next = new URLSearchParams(params);
-            next.delete("new");
-            next.delete("edit");
-            next.set("supplier", String(saved.id));
-            setParams(next);
+            closeForm();
             void invalidateResources(queryClient, "suppliers", "supplier", "supplierAudit");
+            navigate(`/suppliers/${saved.id}`);
           }}
           onUseExisting={(id) => {
             closeForm();
-            select(id);
+            navigate(`/suppliers/${id}`);
           }}
           onRefresh={() => void detail.refetch()}
         />
@@ -432,8 +380,8 @@ export function SupplierListScreen() {
           onClose={() => setQuickOpen(false)}
           onCreated={(supplier) => {
             setQuickOpen(false);
-            select(supplier.id);
             void invalidateResources(queryClient, "suppliers", "supplier");
+            navigate(`/suppliers/${supplier.id}`);
           }}
         />
       ) : null}
@@ -447,7 +395,7 @@ export function SupplierListScreen() {
           error={changeError}
           onConfirm={(reason) => {
             changeReason.current = reason;
-            change.mutate(statusAction);
+            change.mutate({ id: record.id, action: statusAction });
           }}
           onClose={closeStatus}
         />
@@ -456,8 +404,3 @@ export function SupplierListScreen() {
   );
 }
 
-/** The `?supplier=` id, or `null` when absent or not a positive whole number. */
-function readId(raw: string | null): number | null {
-  const value = Number.parseInt((raw ?? "").trim(), 10);
-  return Number.isFinite(value) && value > 0 ? value : null;
-}

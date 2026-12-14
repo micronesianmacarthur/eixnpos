@@ -624,6 +624,22 @@ def active_product_count_for_supplier(supplier_id: int) -> int:
     return Product.objects.filter(supplier_id=supplier_id, is_active=True).count()
 
 
+def products_for_supplier(supplier_id: int) -> list[ProductDTO]:
+    """Every active product whose default supplier this is, name order (PRD §4.2 card 2).
+
+    `suppliers.services.default_products` relays this to the detail page's Products card, which
+    lists the rows beside the count `active_product_count_for_supplier` already reports. The two
+    use the same predicate — active rows only — so the card's list and its figure cannot disagree.
+    Archived products keep the reference but are not "currently supplied" (PRD §1.4).
+    """
+    rows = (
+        Product.objects.filter(supplier_id=supplier_id, is_active=True)
+        .select_related("category")
+        .order_by("name", "pk")
+    )
+    return [_product_dto(row) for row in rows]
+
+
 def receiving_history(
     *,
     supplier_id: int | None = None,
@@ -3506,6 +3522,7 @@ __all__ = [
     "preview_repack",
     "product_movements",
     "product_page",
+    "products_for_supplier",
     "receiving_detail",
     "receiving_history",
     "receiving_history_for_supplier",

@@ -247,6 +247,8 @@ describe("the route table", () => {
       "/inventory/adjustments/report",
       "/inventory/adjustments/:id",
       "/suppliers",
+      // suppliers spec §7: one supplier is a page in the path, reached from the list's View.
+      "/suppliers/:id",
       "/customers",
       "/customers/:id",
       "/users",

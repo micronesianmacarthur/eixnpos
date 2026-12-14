@@ -45,8 +45,8 @@ The count is returned to the client **before** confirmation (the PRD's warning t
 
 ## 5. History
 
-- `GET /api/suppliers/{id}` → identity + `active_product_count` + `last_receiving_at` + `recent_receivings[10]`.
-- Both come from inventory: `inventory.services.supplier_product_count(id)` and `inventory.services.receiving_history_for_supplier(id, limit)`.
+- `GET /api/suppliers/{id}` → identity + `active_product_count` + `products` + `last_receiving_at` + `recent_receivings[10]`.
+- All come from inventory: `inventory.services.active_product_count_for_supplier(id)`, `inventory.services.products_for_supplier(id)` (the detail's Products card, PRD §4.2 card 2) and `inventory.services.receiving_history_for_supplier(id, limit)`.
 - "Suppliers this product came from" is **not** stored here; it is a query in inventory over receiving records (ADR 0004) and is exposed by `inventory.services.supplier_history_for_product(product_id)`.
 
 Circular import note: `inventory` imports `suppliers` for the FK; `suppliers` imports `inventory.services` **inside functions**, never at module import time. A test asserts that importing `suppliers.services` alone does not touch inventory models.
