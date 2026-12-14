@@ -180,7 +180,7 @@ Each line captures product, SKU, name, qty (3dp), unit price (2dp), line total (
 
 - **Cash** — may over-tender; change due is calculated live.
 - **Card** — pluggable adapter, stub in v1: records the amount only. Contract: `authorize()`, `capture()`, `refund()`, `void()`.
-- **On Account** — charges the customer's credit balance; requires a credit profile with available credit.
+- **On Account** — charges the customer's credit balance; requires a credit profile with available credit. A cashier tenders it without supervisor approval: the available credit is the ceiling and an amount above it is refused ([`users.md`](users.md) §4.1, [`customers.md`](customers.md) §2.4).
 - **Cheque** — manager/admin only.
 
 **6.2 Split payment**

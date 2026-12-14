@@ -298,6 +298,8 @@ A manager may demote or archive **another manager** (audited). The rule is delib
 
 Sales §8 requires supervisor authorisation for **price override**, **line discount** and **credit override** performed by a cashier. Sales owns the modal UI; this PRD owns eligibility, re-authentication and the record. The modal is not used where the role already permits the action.
 
+**Paying on account is not a credit override.** A cashier tenders any part of a sale on account without a second signature whenever the customer has a credit profile with available credit — the capability matrix above lists *Pay on account* as a cashier capability for exactly that reason. The customer's limit is a hard ceiling and an on-account sale that would exceed it is rejected for everyone ([`customers.md`](customers.md) §2.4), so nothing at the till can "override" credit. What this section calls a **credit override** is a change to the customer's credit profile or limit, which is manager/admin work in Customers, never a till dialog.
+
 Stock adjustments are deliberately **outside this scope**: they post under role authority instead, so a manager posting their own count needs no second account ([ADR 0016](../adr/0016-stock-adjustments-are-manager-posted.md)).
 
 #### 4.2 Eligibility
