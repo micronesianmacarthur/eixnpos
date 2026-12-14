@@ -8,11 +8,12 @@
   column (decision K4) — this module catches the `IntegrityError` that index raises; it does not
   read a flag, hold a lock or keep a module-level boolean that a crash could leave set.
 - **The dump is the app container's job.** `mysqldump` lives in `app`, not in `db` (ADR 0026 §4),
-  and writes straight into `settings.BACKUP_EXPORT_DIR` — the mounted export volume the runbook
-  names (`/export`, `<deployment-dir>/export` on the host, ADR 0030), so the nightly cron entry
-  puts a file on the host without a second call. The connection settings come from the
-  environment through Django's `DATABASES`; the password travels in `MYSQL_PWD`, never in argv,
-  because a command line is readable by every process on the host.
+  and writes straight into the export directory **in force** — `settings.BACKUP_EXPORT_DIR` unless
+  an admin has stored a `BackupDestination` from the panel (app-settings §6.3) — the mounted
+  export volume the runbook names (`/export`, `<deployment-dir>/export` on the host, ADR 0030), so
+  the nightly cron entry puts a file on the host without a second call. The connection settings
+  come from the environment through Django's `DATABASES`; the password travels in `MYSQL_PWD`,
+  never in argv, because a command line is readable by every process on the host.
 - **A copy is only a copy once it has been read back.** `export()` copies the file, re-reads the
   copy and compares SHA-256 before reporting success (decision K5): "'copied' must mean the bytes
   arrived, not that a write call returned". A dump's bytes are already on the volume, so the
@@ -54,12 +55,26 @@ from rest_framework.exceptions import ValidationError
 from eixnpos.core.pagination import DEFAULT_PAGE_SIZE, page_params, paginate
 
 from .. import errors
-from ..models import BackupAuditEntry, BackupRun, BackupStatus
+from ..models import (
+    BackupAuditEntry,
+    BackupDestination,
+    BackupDestinationAuditEntry,
+    BackupRun,
+    BackupStatus,
+)
 
 #: The roles that take a copy without a second signature (users PRD §4.2; app-settings §6.4
 #: has managers and admins exporting and downloading directly). Role strings, not an imported
 #: enum: `users.models` is another app's model module (README §2.1 rule 1).
 MANAGER_ROLES = ("MANAGER", "ADMIN")
+
+#: Where the path in force came from: the deployment's `BACKUP_EXPORT_DIR`, or the stored row.
+DEFAULT_SOURCE = "DEFAULT"
+STORED_SOURCE = "STORED"
+
+#: `BackupDestination`'s primary key; the singleton CHECK constraint is what makes it the only
+#: one, so the service names it rather than querying for "the" row.
+DESTINATION_PK = 1
 
 #: What the nightly cron entry records as its source (`docs/ops/deployment.md` §8, ADR 0030).
 SCHEDULE_SOURCE = "SCHEDULE"
@@ -136,6 +151,22 @@ class BackupDownload:
     handle: BinaryIO
 
 
+@dataclass(frozen=True, slots=True)
+class BackupDestinationView:
+    """The export directory in force and where it came from (close spec §6, app-settings §6.3).
+
+    `source` is `DEFAULT` while the deployment's `BACKUP_EXPORT_DIR` is in force and `STORED` once
+    an admin has saved a path here; the panel says which, so "set here" and "the deployment's"
+    cannot be confused. `updated_at`/`updated_by` are null on the default, because nobody has
+    changed anything yet.
+    """
+
+    path: str
+    source: str
+    updated_at: datetime | None
+    updated_by: str | None
+
+
 # ------------------------------------------------------------------------------------ the run
 
 
@@ -210,7 +241,7 @@ def run_dump(run: BackupRun) -> BackupRunView:
     did not finish" state is reserved for a process that was killed, not for a bug in this
     function (ADR 0009).
     """
-    directory = _directory()
+    directory = export_directory()
     target = _path(run)
     try:
         _assert_export_directory(directory)
@@ -262,6 +293,68 @@ def list_runs(page: Any = 1, page_size: Any = DEFAULT_PAGE_SIZE) -> dict[str, An
         page_size=size,
         serialize=view,
     )
+
+
+# ----------------------------------------------------------------------- the export directory
+
+
+def export_directory() -> Path:
+    """The export directory **in force**: the stored override when set, else the setting (§6).
+
+    One answer for every reader and writer — the dump, the export copy, the hash re-read, the
+    download and the panel's own test — so a corrected destination takes effect on the next run
+    without a redeploy, and the panel's refusal is worded by the same helper the run fails with
+    (app-settings PRD §6.3). Read per call, never cached at import: a run started a second after
+    the save must see the new path.
+    """
+    stored = _stored_destination()
+    return _setting_directory() if stored is None else Path(stored.path)
+
+
+def destination() -> BackupDestinationView:
+    """The path in force and where it came from — `GET /api/backups/destination` (spec §6)."""
+    stored = _stored_destination()
+    if stored is None:
+        return BackupDestinationView(
+            path=str(_setting_directory()),
+            source=DEFAULT_SOURCE,
+            updated_at=None,
+            updated_by=None,
+        )
+    return _stored_view(stored)
+
+
+def set_destination(path: Any, actor: Any) -> BackupDestinationView:
+    """Test an absolute export path with the dump's helper, then store and audit it (§6).
+
+    The refusal **is** the run's: `_assert_export_directory` is the same function `run_dump`
+    calls, so its `DumpFailed` sentence is passed to the caller unchanged (PRD §6.3, "refused
+    with the sentence the run would have failed with"). Only a path that passes is written, and
+    the write is audited old → new, where "old" is the path that was in force — the deployment's
+    setting when no row existed yet.
+
+    Saving the path already in force is a no-op: nothing changed, so no row is created and no
+    audit line claims a move that did not happen. The admin is told the same thing either way.
+    """
+    target = _clean_destination(path)
+    try:
+        _assert_export_directory(target)
+    except DumpFailed as exc:
+        raise errors.destination_invalid(str(exc)) from None
+    resolved = str(target)
+    with transaction.atomic():
+        stored = BackupDestination.objects.select_for_update().filter(pk=DESTINATION_PK).first()
+        current = str(_setting_directory()) if stored is None else stored.path
+        if current == resolved:
+            return destination()
+        if stored is None:
+            stored = BackupDestination(pk=DESTINATION_PK, path=resolved, updated_by=actor)
+        else:
+            stored.path = resolved
+            stored.updated_by = actor
+        stored.save()
+        BackupDestinationAuditEntry.record(actor, "updated", stored, {"path": (current, resolved)})
+    return _stored_view(stored)
 
 
 # --------------------------------------------------------------------- export and download
@@ -479,7 +572,14 @@ def _assert_export_directory(directory: Path) -> None:
     Checked before `mysqldump` starts rather than after it fails: the run's `error` should say
     "the export directory /export does not exist", not a client's exit status the operator has to
     translate (spec §6, "a missing directory fails loudly").
+
+    This is also the panel's test (PRD §6.3): `set_destination` calls it before storing a path and
+    passes its sentence through, so a refused save and the FAILED run that would have followed
+    word the same rule the same way. The absolute rule lives here for the same reason — a
+    relative path is the run's failure to name, not the panel's.
     """
+    if not directory.is_absolute():
+        raise DumpFailed(f"the export directory {directory} is not an absolute path")
     if not directory.exists():
         raise DumpFailed(f"the export directory {directory} does not exist")
     if not directory.is_dir():
@@ -551,13 +651,41 @@ def _ready_file(run: BackupRun) -> Path:
 
 
 def _path(run: BackupRun) -> Path:
-    """The dump's path inside the export directory; the file name may never escape it."""
-    return _directory() / Path(run.filename).name
+    """The dump's path inside the export directory in force; the file name may never escape it."""
+    return export_directory() / Path(run.filename).name
 
 
-def _directory() -> Path:
-    """The configured export directory, read per call so a test or a deployment can override it."""
+def _setting_directory() -> Path:
+    """The deployment's `BACKUP_EXPORT_DIR` — the default a stored row overrides (§6)."""
     return Path(str(getattr(settings, "BACKUP_EXPORT_DIR", "/export")))
+
+
+def _stored_destination() -> BackupDestination | None:
+    """The one stored override, or `None` while the deployment's setting is in force."""
+    return BackupDestination.objects.select_related("updated_by").filter(pk=DESTINATION_PK).first()
+
+
+def _stored_view(stored: BackupDestination) -> BackupDestinationView:
+    """The stored row in the shape the API renders; a display name, never an account."""
+    updated_by = stored.updated_by
+    return BackupDestinationView(
+        path=stored.path,
+        source=STORED_SOURCE,
+        updated_at=stored.updated_at,
+        updated_by=None if updated_by is None else updated_by.display_name,
+    )
+
+
+def _clean_destination(path: Any) -> Path:
+    """The submitted path as a `Path`: text and not empty. Absolute is the dump's own rule.
+
+    Only "not empty" is checked here because that is the one thing the run's helper cannot say:
+    a blank path is not a path at all, while a relative one is refused with the same
+    `_assert_export_directory` sentence a run would fail with (spec §6, PRD §6.3).
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise errors.destination_invalid("Enter the export directory's absolute path.")
+    return Path(path.strip())
 
 
 def _filename(started_at: datetime) -> str:
@@ -567,7 +695,7 @@ def _filename(started_at: datetime) -> str:
     must not overwrite a file whose row says `SUCCEEDED`; the suffix keeps both dumps addressable.
     """
     stem = f"{NAME_PREFIX}-{started_at:%Y%m%d-%H%M%S}"
-    directory = _directory()
+    directory = export_directory()
     name = f"{stem}.sql"
     counter = 1
     while (directory / name).exists():
@@ -654,17 +782,23 @@ def _clean_source(source: Any) -> str:
 
 
 __all__ = [
+    "DEFAULT_SOURCE",
     "MANAGER_ROLES",
     "SCHEDULE_SOURCE",
+    "STORED_SOURCE",
+    "BackupDestinationView",
     "BackupDownload",
     "BackupExport",
     "BackupRunView",
     "DumpFailed",
     "claim",
+    "destination",
     "download",
     "export",
+    "export_directory",
     "list_runs",
     "run_dump",
+    "set_destination",
     "start",
     "view",
 ]

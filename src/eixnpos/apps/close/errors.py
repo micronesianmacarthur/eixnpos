@@ -40,6 +40,8 @@ BACKUP_NOT_FOUND = "backup_not_found"
 BACKUP_NOT_RUNNING = "backup_not_running"
 BACKUP_NOT_READY = "backup_not_ready"
 EXPORT_UNVERIFIED = "export_unverified"
+#: One code for every way a submitted export directory is refused (spec §6, PRD §6.3).
+BACKUP_DESTINATION_INVALID = "backup_destination_invalid"
 #: The sales app's code for "a supervisor must approve this" (sales/errors.py), reused because
 #: it is the same rule: one refusal, one code, whichever app the caller asked.
 APPROVAL_REQUIRED = "approval_required"
@@ -286,6 +288,21 @@ def export_unverified(reason: str, run: Any = None) -> BusinessRule:
         EXPORT_UNVERIFIED,
         f"The export could not be verified: {reason}",
         fields=None if run is None else {"backup": _run_id(run)},
+    )
+
+
+def destination_invalid(reason: str) -> BusinessRule:
+    """422: the submitted export directory cannot take a dump (spec §6, app-settings §6.3).
+
+    `reason` is the sentence the run itself records: `set_destination` catches the dump's own
+    `_assert_export_directory` refusal and passes its message through unchanged, so the panel's
+    refusal and the FAILED run's `error` cannot drift apart (PRD §6.3, "refused with the
+    sentence the run would have failed with").
+    """
+    return BusinessRule(
+        BACKUP_DESTINATION_INVALID,
+        reason,
+        fields={"path": reason},
     )
 
 

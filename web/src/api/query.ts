@@ -76,6 +76,7 @@ export type Resource =
   | "settingsSecurity"
   | "settingsFirstRun"
   | "settingsBackups"
+  | "settingsBackupDestination"
   | "settingsDenominations"
   | "receipt"
   | "handoff"
@@ -184,6 +185,8 @@ export const RESOURCE_POLICY = {
   settingsFirstRun: { staleTime: 0, refetchOnWindowFocus: false },
   // Backup runs move while a dump is writing them, and the list is the screen's only liveness.
   settingsBackups: { staleTime: 0, refetchOnWindowFocus: false },
+  // The export directory is re-read with the panel: an admin's save here is what a run reads.
+  settingsBackupDestination: { staleTime: 0, refetchOnWindowFocus: false },
   settingsDenominations: { staleTime: 0, refetchOnWindowFocus: false },
   // The stock flows read live stock and live prices: the receive header's supplier list (archive
   // invalidates it), the margin's suggestion for a cost, the mapping a repack would run, and the

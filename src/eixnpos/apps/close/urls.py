@@ -52,6 +52,12 @@ urlpatterns = [
     path("close/<int:session>/report.pdf", views.CloseReportView.as_view(), name="close-report"),
     # Backups: one run at a time, a verified export and an authority-checked download (§6).
     path("backups", views.BackupCollectionView.as_view(), name="backups"),
+    # The export directory in force: managers/admins read it, an admin tests and saves it (§6).
+    path(
+        "backups/destination",
+        views.BackupDestinationView.as_view(),
+        name="backup-destination",
+    ),
     path("backups/<int:run>/export", views.BackupExportView.as_view(), name="backup-export"),
     path("backups/<int:run>/download", views.BackupDownloadView.as_view(), name="backup-download"),
 ]

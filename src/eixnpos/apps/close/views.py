@@ -265,6 +265,28 @@ class BackupCollectionView(RegisterView):
         return Response(serializers.BackupRunSerializer(run).data, status=status.HTTP_201_CREATED)
 
 
+class BackupDestinationView(RegisterView):
+    """`/api/backups/destination` — the export directory in force, and an admin's change (§6).
+
+    Reading is the Backups panel's, so it is managers and admins (app-settings §6.1, §6.3);
+    changing it is admin only, and the path is tested with the dump's own
+    `_assert_export_directory` before it is stored. A refused path answers `422
+    backup_destination_invalid` with the sentence the run would have failed with, and the change
+    is audited old → new (PRD §6.3).
+    """
+
+    def get(self, request):
+        require_role(request.user, *BACKUP_LIST_ROLES)
+        return Response(
+            serializers.BackupDestinationSerializer(services.backups.destination()).data
+        )
+
+    def patch(self, request):
+        require_role(request.user, "ADMIN")
+        changed = services.backups.set_destination(_payload(request).get("path"), request.user)
+        return Response(serializers.BackupDestinationSerializer(changed).data)
+
+
 class BackupExportView(RegisterView):
     """POST `/api/backups/{run}/export` — a copy proven by re-reading and hashing it (K5).
 

@@ -7,6 +7,7 @@ import { apiUrl, server } from "../test/msw";
 import { manager, renderApp } from "../test/render";
 import {
   BUSINESS,
+  BACKUP_DESTINATION,
   DENOMINATIONS,
   FROZEN_LOCALISATION,
   FROZEN_REFERENCE,
@@ -21,7 +22,7 @@ import {
   backupRuns,
   page,
 } from "../test/settings";
-import type { BackupRun, TaxCategoryRow } from "./api";
+import type { BackupDestination, BackupRun, TaxCategoryRow } from "./api";
 
 /**
  * `/settings` — the tab matrix, the frozen localisation tab, the first-run card, the tax archive
@@ -31,11 +32,16 @@ import type { BackupRun, TaxCategoryRow } from "./api";
 let requests: URL[] = [];
 let posted: { path: string; body: unknown }[] = [];
 let firstRun = FIRST_RUN_DUE;
+let destination = BACKUP_DESTINATION;
+
+/** The sentence a refused save answers with — the dump's own words (PRD §6.3). */
+const DESTINATION_REFUSAL = "the export directory /nope does not exist";
 
 function serveSettings(overrides: {
   tax?: TaxCategoryRow[];
   productCount?: number;
   runs?: BackupRun[];
+  destinationRefused?: boolean;
 } = {}): void {
   server.use(http.get(apiUrl("/settings/first-run"), () => HttpResponse.json(firstRun)));
   server.use(http.get(apiUrl("/settings/business"), () => HttpResponse.json(BUSINESS)));
@@ -74,6 +80,32 @@ function serveSettings(overrides: {
       return HttpResponse.json(page(runs, { count: runs.length }));
     }),
   );
+  server.use(http.get(apiUrl("/backups/destination"), () => HttpResponse.json(destination)));
+  server.use(
+    http.patch(apiUrl("/backups/destination"), async ({ request }) => {
+      const body = (await request.json()) as { path: string };
+      posted.push({ path: "backup-destination", body });
+      if (overrides.destinationRefused) {
+        return HttpResponse.json(
+          {
+            error: {
+              code: "backup_destination_invalid",
+              message: DESTINATION_REFUSAL,
+              fields: { path: DESTINATION_REFUSAL },
+            },
+          },
+          { status: 422 },
+        );
+      }
+      destination = {
+        path: body.path,
+        source: "STORED",
+        updated_at: "2026-12-14T19:30:00+11:00",
+        updated_by: "ADA ADMIN",
+      } satisfies BackupDestination;
+      return HttpResponse.json(destination);
+    }),
+  );
   server.use(http.get(apiUrl("/settings/denominations"), () => HttpResponse.json(DENOMINATIONS)));
   server.use(
     http.post(apiUrl("/settings/tax/categories/1/archive"), async ({ request }) => {
@@ -94,6 +126,7 @@ beforeEach(() => {
   requests = [];
   posted = [];
   firstRun = FIRST_RUN_DUE;
+  destination = BACKUP_DESTINATION;
 });
 
 const asManager = (id = 99) => ({ status: "authenticated" as const, user: manager({ id }) });
@@ -264,6 +297,68 @@ describe("the backups tab", () => {
     const download = await screen.findByTestId("settings-backup-download-28");
     expect(download).toHaveAttribute("href", "/api/backups/28/download");
     expect(screen.getByTestId("settings-backup-export-28")).toBeInTheDocument();
+  });
+
+  it("shows a manager the export directory in force, read-only, and where it came from", async () => {
+    serveSettings();
+    renderApp({ route: "/settings#backups", session: asManager() });
+
+    expect(await screen.findByTestId("settings-backup-destination-path")).toHaveTextContent(
+      "/export",
+    );
+    expect(screen.getByTestId("settings-backup-destination-source")).toHaveTextContent(
+      "The deployment default (BACKUP_EXPORT_DIR).",
+    );
+    expect(screen.getByTestId("settings-backup-destination-read-only")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-backup-destination-edit")).not.toBeInTheDocument();
+  });
+
+  it("lets an admin test and save a new export directory", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const admin = manager({ id: 99, role: "ADMIN", display_name: "ADA ADMIN" });
+    renderApp({ route: "/settings#backups", session: { status: "authenticated", user: admin } });
+
+    await user.click(await screen.findByTestId("settings-backup-destination-edit"));
+    const input = screen.getByLabelText("Export directory");
+    await user.clear(input);
+    await user.type(input, "/mnt/backups");
+    await user.click(screen.getByTestId("settings-backup-destination-save"));
+
+    await waitFor(() => expect(posted.map((row) => row.path)).toContain("backup-destination"));
+    expect(posted[0]).toEqual({
+      path: "backup-destination",
+      body: { path: "/mnt/backups" },
+    });
+    expect(await screen.findByTestId("settings-backup-destination-saved")).toHaveTextContent(
+      "The export directory is now /mnt/backups.",
+    );
+    // The panel re-reads the path in force, so the note now says it was set here.
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-backup-destination-source")).toHaveTextContent(
+        "Set here by ADA ADMIN",
+      ),
+    );
+  });
+
+  it("shows a refused path's sentence inline and saves nothing", async () => {
+    const user = userEvent.setup();
+    serveSettings({ destinationRefused: true });
+    const admin = manager({ id: 99, role: "ADMIN", display_name: "ADA ADMIN" });
+    renderApp({ route: "/settings#backups", session: { status: "authenticated", user: admin } });
+
+    await user.click(await screen.findByTestId("settings-backup-destination-edit"));
+    const input = screen.getByLabelText("Export directory");
+    await user.clear(input);
+    await user.type(input, "/nope");
+    await user.click(screen.getByTestId("settings-backup-destination-save"));
+
+    const block = screen.getByTestId("settings-backup-destination");
+    const alert = await within(block).findByRole("alert");
+    expect(alert).toHaveTextContent(DESTINATION_REFUSAL);
+    expect(screen.queryByTestId("settings-backup-destination-saved")).not.toBeInTheDocument();
+    // Still editing: the refusal is shown beside the field the admin must correct.
+    expect(screen.getByLabelText("Export directory")).toBeInTheDocument();
   });
 });
 
