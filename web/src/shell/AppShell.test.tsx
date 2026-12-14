@@ -132,10 +132,66 @@ describe("the app frame and its flat menu", () => {
     const user = userEvent.setup();
     renderLiveApp({ route: "/dashboard" });
 
-    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    // Sign out lives in the user menu (users spec §6): open it first.
+    await user.click(await screen.findByRole("button", { name: "Mary Manager" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  });
+});
+
+describe("the top bar's user menu", () => {
+  it("opens from the display name and shows the identity block", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(manager()) });
+
+    const trigger = screen.getByRole("button", { name: "Mary Manager" });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(trigger);
+
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText("Mary Manager")).toBeInTheDocument();
+    expect(within(menu).getByText("mary.manager")).toBeInTheDocument();
+    expect(within(menu).getByText("Manager")).toBeInTheDocument();
+  });
+
+  it("offers App Settings to a manager, linking to /settings", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(manager()) });
+
+    await user.click(screen.getByRole("button", { name: "Mary Manager" }));
+
+    const settings = await screen.findByRole("menuitem", { name: "App Settings" });
+    expect(settings).toHaveAttribute("href", "/settings");
+  });
+
+  it("hides App Settings from a cashier", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(cashier()) });
+
+    await user.click(screen.getByRole("button", { name: "Carl Cashier" }));
+
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: "App Settings" })).not.toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+  });
+
+  it("closes on Escape and returns focus to the trigger", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/dashboard", session: signedIn(manager()) });
+
+    const trigger = screen.getByRole("button", { name: "Mary Manager" });
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 });
 
