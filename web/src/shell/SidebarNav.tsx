@@ -1,4 +1,6 @@
-import { Menu, Sidebar } from "react-mui-sidebar";
+import Box from "@mui/material/Box";
+import List from "@mui/material/List";
+import { Sidebar } from "react-mui-sidebar";
 
 import { useSession } from "../auth/AuthProvider";
 import { MENU_ENTRIES } from "../navigation";
@@ -31,19 +33,23 @@ export function SidebarNav({ collapsed, mode }: { collapsed: boolean; mode: Them
       {...colors}
     >
       <BrandMark collapsed={collapsed} mode={mode} />
-      {/* The library's Menu always renders its subheading, defaulting to "menu"; an empty string
-          keeps the row (and the rail's "…") without printing a label nobody asked for. */}
-      <Menu subHeading="">
-        {entries.map((entry) => (
-          <MenuLink
-            key={entry.path}
-            to={entry.path}
-            label={entry.label}
-            icon={entry.icon}
-            collapsed={collapsed}
-          />
-        ))}
-      </Menu>
+      {/* The library's `Menu` always renders a subheading row (default "menu"), and with an empty
+          label it still leaves the row and prints "…" in the collapsed rail. Every entry is a plain
+          MUI `ListItem` (MenuLink), so the list is rendered here directly and the row is gone. The
+          padding matches what `Menu` applied. */}
+      <Box sx={{ px: collapsed ? 2 : 3, pt: 2 }}>
+        <List component="nav" aria-label="Main navigation" disablePadding>
+          {entries.map((entry) => (
+            <MenuLink
+              key={entry.path}
+              to={entry.path}
+              label={entry.label}
+              icon={entry.icon}
+              collapsed={collapsed}
+            />
+          ))}
+        </List>
+      </Box>
     </Sidebar>
   );
 }
