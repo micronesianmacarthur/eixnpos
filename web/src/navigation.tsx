@@ -11,6 +11,7 @@ import {
   type TablerIcon,
 } from "@tabler/icons-react";
 import type { ReactNode } from "react";
+import { Navigate } from "react-router";
 
 import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
@@ -62,6 +63,16 @@ export type RouteEntry = {
 };
 
 export const ROUTE_TABLE: readonly RouteEntry[] = [
+  // The bare address means the landing view: the shop types `host:port` and arrives on the
+  // dashboard, and a signed-out visitor is then sent to sign-in by the frame's guard
+  // (frontend.md §2-§3).
+  {
+    path: "/",
+    screen: "Dashboard",
+    owner: "docs/prd/dashboard.md",
+    guard: "none",
+    element: <Navigate to="/dashboard" replace />,
+  },
   // `public` — outside the app frame: a signed-out visitor's route, which a signed-in caller is
   // sent past.
   {

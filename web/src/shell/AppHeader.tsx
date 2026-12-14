@@ -21,7 +21,7 @@ import { useNavigate } from "react-router";
 
 import { useSession } from "../auth/AuthProvider";
 import { LOGIN_PATH } from "../auth/guards";
-import { SESSION_QUERY_KEY, signOut, type Role } from "../auth/session";
+import { SESSION_QUERY_KEY, signOut, type Role, type SessionUser } from "../auth/session";
 import { useThemeMode } from "../theme/ThemeModeProvider";
 
 const ROLE_LABELS: Record<Role, string> = {
@@ -52,8 +52,12 @@ export function AppHeader({
   const logout = useMutation({
     mutationFn: signOut,
     onSuccess: () => {
-      // The session is gone server-side; drop the cached identity so no screen renders it again.
-      queryClient.removeQueries({ queryKey: SESSION_QUERY_KEY });
+      // The session is gone server-side. Every other cached resource belonged to it, so drop the
+      // lot — but the session entry is *set* to anonymous rather than removed: an observer that
+      // loses its entry keeps the last identity until a refetch lands, and the sign-in screen
+      // would then bounce through `/dashboard` before the guard caught it (frontend.md §3).
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== SESSION_QUERY_KEY[0] });
+      queryClient.setQueryData<SessionUser | null>(SESSION_QUERY_KEY, null);
       void navigate(LOGIN_PATH, { replace: true });
     },
     onError: () => setSignOutError("Could not sign out. Try again."),

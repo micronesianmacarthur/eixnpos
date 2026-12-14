@@ -1,9 +1,11 @@
-import { screen, within } from "@testing-library/react";
+import { screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { MENU_ENTRIES, ROUTE_TABLE } from "../navigation";
-import { cashier, manager, renderApp, signedIn } from "../test/render";
+import { apiRefusal, apiUrl, server } from "../test/msw";
+import { cashier, manager, renderApp, renderLiveApp, signedIn } from "../test/render";
 
 const EXPECTED_ORDER = [
   "Dashboard",
@@ -82,11 +84,47 @@ describe("the app frame and its flat menu", () => {
     expect(within(screen.getByRole("banner")).getByText("Users")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Users" })).toBeInTheDocument();
   });
+
+  it("takes the bare address to the dashboard (frontend.md §2)", () => {
+    renderApp({ route: "/", withProbe: true });
+
+    expect(screen.getByTestId("location")).toHaveTextContent("/dashboard");
+  });
+
+  it("sends a signed-out visitor from the bare address to sign-in, meaning the dashboard", () => {
+    renderApp({ route: "/", session: { status: "anonymous" }, withProbe: true });
+
+    expect(screen.getByTestId("location")).toHaveTextContent("/login?returnTo=%2Fdashboard");
+  });
+
+  it("returns to /login after a successful sign out (frontend.md §3)", async () => {
+    let signedInNow = true;
+    server.use(
+      http.get(apiUrl("/auth/me"), () =>
+        signedInNow
+          ? HttpResponse.json(manager())
+          : apiRefusal(401, "unauthenticated", "You are signed out."),
+      ),
+      http.post(apiUrl("/auth/logout"), () => {
+        signedInNow = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderLiveApp({ route: "/dashboard" });
+
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  });
 });
 
 describe("the route table", () => {
   it("declares every path of frontend.md §2 and nothing else", () => {
     expect(ROUTE_TABLE.map((route) => route.path)).toEqual([
+      "/",
       "/login",
       "/change-password",
       "/dashboard",

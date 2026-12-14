@@ -13,6 +13,7 @@ Hard constraints inherited from [`../base.md`](../base.md) "Theme": Poppins self
 
 | Path | Screen | Guard | Owner |
 | --- | --- | --- | --- |
+| `/` | redirect to `/dashboard` | none | this spec |
 | `/login` | sign-in | none | [`../prd/users.md`](../prd/users.md) §3.1 |
 | `/change-password` | forced or self-service change | signed in | users §3.6 |
 | `/dashboard` | landing view | signed in | [`../prd/dashboard.md`](../prd/dashboard.md) |
@@ -36,6 +37,7 @@ Every area is addressable by URL; a deep link into an area the role cannot see r
 - **Password**: `must_change_password` forces `/change-password` for every other route.
 - **Role**: the capability matrix in [`../prd/users.md`](../prd/users.md) is the authority. The gate hides the menu item *and* renders `/403` on a direct URL; it is an affordance, the server is the control.
 - **Session expiry**: any `401` from the API returns to `/login` with `returnTo`; unsaved state is not preserved, and the login screen says the session ended.
+- **Sign-out**: a successful `POST /api/auth/logout` drops the cached identity and returns to `/login` with no `returnTo` — a deliberate sign-out is not an interrupted one, so the sign-in card shows no "session ended" notice. The bare address (`/`) always means `/dashboard`, whether or not a session exists; a signed-out visitor is then sent on to `/login` by the auth guard.
 - **Cart**: leaving `/sale` with a non-empty cart asks before navigating away ([`../base.md`](../base.md) "Navigation"); carts are not persisted (ADR 0006).
 
 ## 4. API client
