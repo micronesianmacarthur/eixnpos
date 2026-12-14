@@ -77,7 +77,8 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | `GET` | `/api/products/retail-prefill` | `cost` → the suggested retail from the default margin; a prefill only, never stored (PRD §2.6, spec §4) |
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
 | `POST` | `/api/products/{id}/opening-stock` | manual opening stock for an existing active stocked product; one `OPENING_STOCK` layer, movement and on-hand increment under the product lock (PRD §5, spec §6) |
-| `GET/POST` | `/api/categories` | archive only |
+| `GET/POST` | `/api/categories` | list + inline create; a duplicate name is `409 category_exists` carrying `{existing: {id, name}}`, so the calling dialog can offer it (PRD §1.6) |
+| `GET` | `/api/categories/lookup` | `?name=`; the live duplicate check behind **+ Category**: `{exists, id?, name?}`, name trimmed and uppercased before the comparison |
 | `GET/POST` | `/api/receivings` | list + post (the receive screen) |
 | `GET` | `/api/receivings/{id}` | detail (supplier, lines, operator, at) |
 | `GET/POST` | `/api/repacks/mappings` | define mapping (validator: single parent, no cycle) |
@@ -92,6 +93,8 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 ## 8. Frontend
 
 **Receive** (`/inventory/receive`, three stacked cards, per PRD §2.6): `ReceiveHeader` (supplier combobox + quick-create, reference number, owner contribution toggle), `ProductSearch` (debounced server search, ≤ 15 hits, click or Enter appends), `LineTable` (per-line product combobox or new-product mode, qty/cost/retail/min, Update master, remove), footer total and submit. Rows live in local state keyed by a client id; the server treats those ids as untrusted and never renders Django form widgets for line fields. A failed post returns the submitted rows with field errors so the form rehydrates rather than resets.
+
+The new-product row's category is the `GET /api/categories` select plus a **+ Category** button (PRD §1.6, the **New supplier** pattern of suppliers spec §2): `CategoryQuickCreate` is a name-only dialog that posts `POST /api/categories`, selects the created row on that line and closes. A `409 category_exists` offers **Use this category** with the id the refusal names; nothing is merged. The dialog never navigates, so the header, the search and every other line keep their state, and a failed post leaves the dialog open with the field error beside the name.
 
 **Repack** (`/inventory/repack`, two columns, per PRD §4.7): `DirectionSwitch`, `MappingPicker` (read-only when it exists, inline create when it does not, manager/admin only), `QuantityInput`, `RepackPreview` (layers consumed and created, resulting unit cost — no editable cost), `Confirm`. The preview is a server response, not a client calculation: the same code path that will execute produces the numbers the operator approves.
 
@@ -115,6 +118,9 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Archived product | still resolves on old records; excluded from pickers |
 | Coupling | `import inventory.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 | Receive layout | three cards; per-line product search capped at 15; rows and field errors preserved on a failed post |
+| Category quick-create | a name-only create selects the new category on that line and leaves every other row, the header and the product search untouched |
+| Category duplicate | `BEVERAGES` then `beverages ` → `409 category_exists` naming the existing id; **Use this category** selects it and creates nothing |
+| Category lookup | `GET /api/categories/lookup?name=` trims and uppercases before comparing; a miss answers `{exists: false}` with no id |
 | Repack preview | server-computed; cost read-only; switching direction swaps which side is consumed |
 
 ## 10. Decisions where the PRD is silent
