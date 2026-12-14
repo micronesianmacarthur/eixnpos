@@ -1,7 +1,7 @@
 /**
  * The receipt document itself — one component, two callers.
  *
- * `/receipt/:number` renders it after completion (sales spec §11), and the Sales manager's drawer
+ * `/receipt/:number` renders it after completion (sales spec §7), and the Sales manager's drawer
  * re-displays it for a past sale (sales-manager spec §7: "receipt tab reuses the Sales receipt
  * component in read-only mode"). The title (`RECEIPT` / `INVOICE`, both for a mixed sale), the
  * change-due lines and the `VOIDED` marker are the server's fields, and they are rendered here and

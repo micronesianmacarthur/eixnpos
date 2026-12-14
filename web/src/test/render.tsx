@@ -47,10 +47,18 @@ export function LocationProbe(): ReactElement {
  */
 export function renderApp({
   route = "/dashboard",
+  initialEntries,
   session = signedIn(manager()),
   withProbe = false,
 }: {
   route?: string;
+  /**
+   * The history the router starts with, when a test needs one to move through. The router opens the
+   * last entry, so `["/sale", "/receipt/000123"]` shows the receipt with the till one step back —
+   * exactly what completing a sale leaves behind. Only the first entry carries the router's
+   * `"default"` key, which is what §8.3's first-page rule tests against.
+   */
+  initialEntries?: string[];
   session?: SessionState;
   withProbe?: boolean;
 } = {}): RenderResult {
@@ -62,7 +70,7 @@ export function renderApp({
     <ThemeModeProvider>
       <QueryClientProvider client={queryClient}>
         <SessionContext.Provider value={session}>
-          <MemoryRouter initialEntries={[route]}>
+          <MemoryRouter initialEntries={initialEntries ?? [route]}>
             {withProbe ? <LocationProbe /> : null}
             <App />
           </MemoryRouter>
