@@ -109,7 +109,7 @@ beforeEach(() => {
 });
 
 describe("the catalogue list", () => {
-  it("prints every PRD column, the server's low-stock flag and no stock figures for a service", async () => {
+  it("prints every PRD column, the server's low-stock flag and no stock figures for a service — and no cost", async () => {
     serveProducts();
     renderApp({ route: "/inventory" });
 
@@ -123,8 +123,12 @@ describe("the catalogue list", () => {
     expect(within(stocked).getByText("24")).toBeInTheDocument();
     expect(within(stocked).getByText("6")).toBeInTheDocument();
     expect(within(stocked).getByText("Active")).toBeInTheDocument();
-    await showsText("product-bvr-0042", "$1.20");
     await showsText("product-bvr-0042", "$2.00");
+
+    // Unit cost is a management figure: the catalogue never renders it, and the column is gone
+    // from the header too (PRD §1.7).
+    expect(within(stocked).queryByText("$1.20")).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Cost" })).not.toBeInTheDocument();
 
     // The low row carries the server's badge; the predicate is not recomputed here.
     const low = screen.getByTestId("product-sna-0043");

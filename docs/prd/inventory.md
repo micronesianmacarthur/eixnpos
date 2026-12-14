@@ -147,6 +147,7 @@ A product shall have, at minimum:
 - The list's **status column shows the stock level as text, never colour alone**: `OUT` in the error colour, `LOW` in the warning colour, `OK` in the success colour. The on-hand figure stays in the Stock column and no longer carries its own badge.
 - Archived rows keep their identity when a filter shows them: the row's text is muted and an **Archived** chip sits beside the product name, so the state is never signalled by colour alone.
 - The Dashboard surfaces the out-of-stock and low-stock counts ([`dashboard.md`](dashboard.md)); Inventory remains the authoritative list behind them.
+- **The list shows no unit cost.** Cost is a management figure: it belongs where a stock decision is made (receiving, opening stock, the adjustment sheet, the repack preview, the product detail), not in a table that is glanceable from the customer's side of the counter. Retail stays.
 
 ### 2. Receiving
 
