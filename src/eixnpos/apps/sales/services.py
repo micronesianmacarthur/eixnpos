@@ -14,12 +14,13 @@ and `users.services` (`verify_approver`). No other app's **models** are imported
 read is a DTO or a function call (README §2.1 rule 1).
 
 Completion is one transaction, and the order is the one spec §3 fixes: the session lock, the cart
-and tender validation, the tax extraction, the stock pre-check, the overrides, and only then the
-documents — number, sale, lines, tenders, approvals, the credit charge and the audit. A void (§4)
-and a return (§5) are the same shape: the sale's row lock first, so a second reversal of the same
-units waits and is then refused on the quantities it can see. The lock order is sale → session →
-reversal lines → product and FIFO layers → customer, which keeps the inventory → customers order
-README §2.1 rule 6 names.
+and tender validation, the tax extraction, the stock pre-check, the overrides a cashier needs a
+second signature for (a price override or a line discount — an On Account tender is not one,
+decision S6), and only then the documents — number, sale, lines, tenders, approvals, the credit
+charge and the audit. A void (§4) and a return (§5) are the same shape: the sale's row lock first,
+so a second reversal of the same units waits and is then refused on the quantities it can see. The
+lock order is sale → session → reversal lines → product and FIFO layers → customer, which keeps the
+inventory → customers order README §2.1 rule 6 names.
 
 Four mechanism points the spec left silent are settled in the docstrings below and written back
 into §4/§5 in this branch: the order in which tax is extracted from a tax-inclusive price, the
@@ -444,7 +445,8 @@ def complete_sale(
     with no customer attached, which is a walk-in (PRD §5). Each line names a product, a quantity
     and, optionally, a price and one discount; `tenders` is the money, one line per method, with
     `change_due` on cash only (PRD §6). `approvals` carries a supervisor's authorisation for the
-    overrides a cashier may not perform alone (users PRD §4); a manager or admin needs none.
+    overrides a cashier may not perform alone — a price override or a line discount (users PRD §4);
+    a manager or admin needs none, and an On Account tender is never an approval (decision S6).
 
     Everything happens in one transaction and in §3's order: the session is locked, the cart and
     the tenders are validated, each line's tax is extracted, every stocked line is checked against
@@ -694,17 +696,21 @@ def _authorise(
 ) -> list[_AuthorisedApproval]:
     """Authorise this sale's overrides and return the approvals to record (users PRD §4).
 
-    A manager or admin performs all three actions themselves and needs no second signature
-    (users PRD §4.2). A cashier's price override, line discount or credit override is refused
-    unless a supervisor's username and PIN verify — the verification is `users.services
-    .verify_approver`, which owns eligibility, the lockout counter and the auth trail, and here
-    inside the completion's transaction a refusal rolls the whole sale back with it.
+    A manager or admin performs the gated actions themselves and needs no second signature
+    (users PRD §4.2). A cashier's price override or line discount is refused unless a supervisor's
+    username and PIN verify — the verification is `users.services.verify_approver`, which owns
+    eligibility, the lockout counter and the auth trail, and here inside the completion's
+    transaction a refusal rolls the whole sale back with it.
+
+    An On Account tender is **not** one of these actions (decision S6): `charge_account` holds the
+    customer's available credit as the ceiling for every role, so there is nothing for a second
+    signature to authorise.
 
     Supply an approval only for an action the sale performs: one for an action that is not
     happening (or for a manager's sale) is a malformed request, because the row would claim
     somebody authorised something nobody did (decision S2 records the sale, not a line).
     """
-    required = _required_actions(actor, plan, tenders)
+    required = _required_actions(actor, plan)
     supplied = {entry.action: entry for entry in approvals}
 
     unexpected = sorted(set(supplied) - set(required))
@@ -734,14 +740,13 @@ def _authorise(
     return authorised
 
 
-def _required_actions(
-    actor: Any, plan: list[_PlannedLine], tenders: list[validation.TenderInput]
-) -> list[str]:
+def _required_actions(actor: Any, plan: list[_PlannedLine]) -> list[str]:
     """The approval actions this sale performs, which a cashier may not do alone (PRD §20).
 
-    A credit override is the authorisation a **cashier** needs to charge a customer's account:
-    extending credit is a manager's capability, and the customer's own limit is still the hard
-    ceiling afterwards (customers PRD §2.4). A manager or admin charge needs no signature.
+    Only a price override and a line discount are gated. An On Account tender is **not** an
+    approval action (decision S6): the capability matrix lists Pay on account as a cashier's, the
+    till sells to the customer's available credit, and `charge_account` refuses the amount above
+    it for every role (customers PRD §2.4) — so there is nothing for a supervisor to authorise.
     """
     if actor.role in MANAGER_ROLES:
         return []
@@ -750,8 +755,6 @@ def _required_actions(
         actions.append(ApprovalAction.PRICE_OVERRIDE)
     if any(line.discount_amount for line in plan):
         actions.append(ApprovalAction.LINE_DISCOUNT)
-    if any(tender.method == TenderMethod.ON_ACCOUNT for tender in tenders):
-        actions.append(ApprovalAction.CREDIT_OVERRIDE)
     return actions
 
 
@@ -764,8 +767,10 @@ def _approval_values(
     """The `(old, new)` text an approval records when the caller named neither (users §4.4).
 
     Decision S2 attaches the row to the sale, so the per-line detail lives in these two columns:
-    the price or discount each affected line had and what it was changed to, or the credit the
-    customer had and the charge being made.
+    the price or discount each affected line had and what it was changed to, or — for a
+    `CREDIT_OVERRIDE` row written before decision S6 overturned that gate — the credit the
+    customer had and the charge that was made. Nothing new produces the last case; it stays so an
+    old sale's row can still be rendered.
     """
     if action == ApprovalAction.PRICE_OVERRIDE:
         changed = [line for line in plan if line.price_overridden]

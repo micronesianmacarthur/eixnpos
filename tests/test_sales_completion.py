@@ -1,10 +1,10 @@
 """Completing a sale: `sales.services.complete_sale` (spec §3, §8 "Completion" rows; PRD §7).
 
 The §8 rows this file owns are **Open session**, **Immediate persistence**, **Atomicity**,
-**Numbering**, **Tax snapshot**, **Immutability** and **Idempotency**. Each test drives the service
-and then reads the rows back — the sale, its lines, its tenders, the FIFO layers, the movements,
-the approvals and the audit — because "the sale committed" is a statement about the database and
-not about a return value.
+**Numbering**, **Tax snapshot**, **Immutability**, **Idempotency** and **On account**. Each test
+drives the service and then reads the rows back — the sale, its lines, its tenders, the FIFO
+layers, the movements, the approvals and the audit — because "the sale committed" is a statement
+about the database and not about a return value.
 
 Three things the tests insist on, because they are the ones a till gets wrong:
 
@@ -904,30 +904,65 @@ def test_a_cashiers_line_discount_needs_an_approval():
     assert Approval.objects.get(sale_id=dto.id).approver_id == manager.pk
 
 
-def test_a_cashiers_on_account_charge_needs_a_credit_override():
-    """users PRD §4.1: extending credit is a manager's capability, so a cashier is gated too."""
+def test_a_cashiers_on_account_sale_completes_with_no_approval():
+    """Spec §8 "On account", decision S6: paying on account is a cashier's capability."""
+    cashier, _ = open_session()
+    product = make_product(price="10.00", category=taxed_category("0.00"))
+    stock(product, "1")
+    customer = make_customer(limit="100.00")
+
+    dto = services.complete_sale(
+        cashier,
+        {"customer": customer.pk, "lines": [line(product)]},
+        [{"method": "ON_ACCOUNT", "amount": "10.00"}],
+    )
+
+    assert Approval.objects.filter(sale_id=dto.id).count() == 0
+    assert not SaleAuditEntry.objects.filter(subject_id=dto.id, action="override").exists()
+    customer.refresh_from_db()
+    assert customer.credit_balance == Decimal("10.00")
+
+
+def test_a_cashiers_on_account_sale_above_the_credit_ceiling_is_refused():
+    """customers PRD §2.4: the ceiling is the customer's, so every role is refused past it."""
+    cashier, _ = open_session()
+    product = make_product(price="80.00", category=taxed_category("0.00"))
+    stock(product, "1")
+    customer = make_customer(limit="50.00")
+
+    refusal = broken(
+        services.complete_sale,
+        cashier,
+        {"customer": customer.pk, "lines": [line(product)]},
+        [{"method": "ON_ACCOUNT", "amount": "80.00"}],
+    )
+
+    assert refusal.code == "credit_limit_exceeded"
+    assert Sale.objects.count() == 0
+    assert Approval.objects.count() == 0
+
+
+def test_a_credit_override_approval_on_an_on_account_sale_is_a_malformed_request():
+    """Decision S6: nothing at the till performs that action, so the row would be a lie (S2)."""
     cashier, _ = open_session()
     manager = make_user(f"manager{next(_seq)}", "MANAGER")
     product = make_product(price="10.00", category=taxed_category("0.00"))
     stock(product, "1")
     customer = make_customer(limit="100.00")
-    cart = {"customer": customer.pk, "lines": [line(product)]}
-    tenders = [{"method": "ON_ACCOUNT", "amount": "10.00"}]
 
-    refusal = broken(services.complete_sale, cashier, cart, tenders)
-    assert refusal.code == "approval_required"
-    assert refusal.fields == {"action": ApprovalAction.CREDIT_OVERRIDE}
-    assert Sale.objects.count() == 0
+    with pytest.raises(ValidationError) as caught:
+        services.complete_sale(
+            cashier,
+            {"customer": customer.pk, "lines": [line(product)]},
+            [{"method": "ON_ACCOUNT", "amount": "10.00"}],
+            approvals=[approval(ApprovalAction.CREDIT_OVERRIDE, manager)],
+        )
 
-    dto = services.complete_sale(
-        cashier,
-        cart,
-        tenders,
-        approvals=[approval(ApprovalAction.CREDIT_OVERRIDE, manager)],
+    assert caught.value.detail["approvals"][0] == (
+        "This sale performs no action that CREDIT_OVERRIDE would authorise."
     )
-    assert Approval.objects.get(sale_id=dto.id).action == ApprovalAction.CREDIT_OVERRIDE
-    customer.refresh_from_db()
-    assert customer.credit_balance == Decimal("10.00")
+    assert Sale.objects.count() == 0
+    assert Approval.objects.count() == 0
 
 
 def test_an_approval_for_an_action_the_sale_does_not_perform_is_refused():
