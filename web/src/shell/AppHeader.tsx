@@ -1,7 +1,7 @@
 import {
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconLogout,
   IconMenu2,
   IconMoon,
   IconSun,
@@ -9,15 +9,17 @@ import {
 import AppBar from "@mui/material/AppBar";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Chip from "@mui/material/Chip";
+import Divider from "@mui/material/Divider";
 import IconButton from "@mui/material/IconButton";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
 import Snackbar from "@mui/material/Snackbar";
 import Toolbar from "@mui/material/Toolbar";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { Link as RouterLink, useNavigate } from "react-router";
 
 import { useSession } from "../auth/AuthProvider";
 import { LOGIN_PATH } from "../auth/guards";
@@ -29,6 +31,9 @@ const ROLE_LABELS: Record<Role, string> = {
   MANAGER: "Manager",
   ADMIN: "Admin",
 };
+
+const MENU_ID = "user-menu";
+const MENU_TRIGGER_ID = "user-menu-trigger";
 
 export function AppHeader({
   title,
@@ -48,6 +53,7 @@ export function AppHeader({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
 
   const logout = useMutation({
     mutationFn: signOut,
@@ -65,6 +71,16 @@ export function AppHeader({
 
   const user = session.status === "authenticated" ? session.user : null;
   const nextMode = mode === "dark" ? "light" : "dark";
+  const menuOpen = menuAnchor !== null;
+  // Users and App Settings are Manager/Admin only (base.md "Visibility by role").
+  const showSettings = user?.role === "MANAGER" || user?.role === "ADMIN";
+
+  const closeMenu = () => setMenuAnchor(null);
+
+  const handleSignOut = () => {
+    closeMenu();
+    logout.mutate();
+  };
 
   return (
     <AppBar
@@ -105,26 +121,64 @@ export function AppHeader({
         </Tooltip>
 
         {user ? (
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-            <Box sx={{ display: { xs: "none", sm: "block" }, textAlign: "right" }}>
-              <Typography variant="body2" sx={{ fontWeight: 500, lineHeight: 1.2 }}>
-                {user.display_name || user.username}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {user.username}
-              </Typography>
-            </Box>
-            <Chip size="small" variant="outlined" label={ROLE_LABELS[user.role]} />
+          <>
+            {/* The display name is the only door to the account screens and to sign-out
+                (users spec §6). The theme toggle deliberately stays outside the menu. */}
             <Button
+              id={MENU_TRIGGER_ID}
               variant="text"
-              size="small"
-              startIcon={<IconLogout size={18} />}
-              onClick={() => logout.mutate()}
-              loading={logout.isPending}
+              color="inherit"
+              onClick={(event) => setMenuAnchor(event.currentTarget)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-controls={menuOpen ? MENU_ID : undefined}
+              endIcon={<IconChevronDown size={18} />}
             >
-              Sign out
+              {user.display_name || user.username}
             </Button>
-          </Box>
+
+            <Menu
+              id={MENU_ID}
+              anchorEl={menuAnchor}
+              open={menuOpen}
+              onClose={closeMenu}
+              variant="menu"
+              anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+              transformOrigin={{ vertical: "top", horizontal: "right" }}
+              slotProps={{ list: { "aria-labelledby": MENU_TRIGGER_ID } }}
+            >
+              {/* The identity block is a read-only label, not a command. */}
+              <Box
+                component="li"
+                role="presentation"
+                sx={{ px: 2, py: 1, minWidth: 200, listStyle: "none" }}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 500, lineHeight: 1.3 }}>
+                  {user.display_name || user.username}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                  {user.username}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                  {ROLE_LABELS[user.role]}
+                </Typography>
+              </Box>
+
+              {showSettings ? (
+                <>
+                  <Divider />
+                  <MenuItem component={RouterLink} to="/settings" onClick={closeMenu}>
+                    App Settings
+                  </MenuItem>
+                </>
+              ) : null}
+
+              <Divider />
+              <MenuItem onClick={handleSignOut} disabled={logout.isPending}>
+                Sign out
+              </MenuItem>
+            </Menu>
+          </>
         ) : null}
       </Toolbar>
 
