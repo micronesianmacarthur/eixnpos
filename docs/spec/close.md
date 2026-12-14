@@ -108,6 +108,9 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 - `POST /api/backups/{id}/export` → copies to the export directory, re-reads it and compares SHA-256 before returning success (`422 export_unverified` otherwise).
 - `GET /api/backups/{id}/download` → streams the file; **admin, or manager/admin approving a cashier** through the standard approval modal; audit with actor, approver, hash.
 - `GET /api/backups` → one page of runs, newest first, in README §6's page shape; **manager and admin only** (the operational panel of app-settings §6.1). Every role may trigger a run (§7's prompt); reading the list is the supervisors' view.
+- `GET/PATCH /api/backups/destination` → the export directory in force — `settings.BACKUP_EXPORT_DIR` unless this app's `BackupDestination` row overrides it — and its change. PATCH is **admin only**, validates the path (absolute, exists, a directory, writable) with the same function the dump uses, saves only on success, and audits old → new (app-settings PRD §6.3). The override lives here, not in `app_settings`: `close` owns backups, and no app writes another app's tables.
+- `GET /api/backups/files` → the files in that directory: name, size, modified time, SHA-256 (app-settings PRD §6.6).
+- `POST /api/backups/restore` → `{filename | upload, confirm: "RESTORE"}`; **admin only**; `409` while a trading session is open or a restore is already running; takes the safety dump first and refuses if it fails (app-settings PRD §6.6). The load itself is a management command run against the database, not SQL through the ORM.
 
 ## 7. Tests
 
@@ -123,6 +126,8 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 | Post-commit | completing a sale on that session is 409; a close report regenerates identical figures |
 | PDF | bytes begin `%PDF`, filename is `close-S-000012.pdf`, no storage on disk |
 | Backup | one run at a time; export verifies by hash; a missing directory fails loudly |
+| Backup destination | a missing path, a file and an unwritable path are each refused with the sentence the dump would fail with; a valid one saves and the next run writes there; the change is audited old → new |
+| Restore rails | a manager, a wrong confirmation and an open trading session each refuse; the safety dump runs first and a failure stops the restore; a verification mismatch is reported as a failure, not a success |
 | Authority | every role may run the three steps; managers see the run list; cashier download needs approval |
 | Coupling | `import close.services` imports no other app's models; cross-app reads go through the caller's named service functions only |
 

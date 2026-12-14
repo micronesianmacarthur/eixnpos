@@ -65,10 +65,7 @@
 | `GET/PATCH` | `/api/settings/defaults` | margin, credit limit |
 | `GET/PATCH` | `/api/settings/interface` | theme default, shortcuts (+ `POST /reset`) |
 | `GET/PATCH` | `/api/settings/security` | idle timeout |
-| `GET` | `/api/settings/backups` | run list (admin write, manager read) — data owned by `close` |
-| `GET/PATCH` | `/api/settings/backups/destination` | the export directory in force; PATCH is admin only, tests exists/directory/writable **before** saving, and audits old → new (PRD §6.3) |
-| `GET` | `/api/settings/backups/files` | the files in that directory: name, size, time, hash (PRD §6.6) |
-| `POST` | `/api/settings/backups/restore` | `{filename \| upload, confirm: "RESTORE"}`; admin only; refuses while a trading session is open or a restore is running; takes the safety dump first (PRD §6.6) |
+| `GET` | `/api/settings/backups` | run list (admin write, manager read) — **superseded**: the SPA reads `close`'s `/api/backups`, and every backup route lives in [`close.md`](close.md) §6 |
 | `GET/POST` | `/api/settings/denominations` | editor — `{value, label, kind, reason}` adds a row; data owned by `close` |
 | `POST` | `/api/settings/denominations/{id}/retire` | `{reason}`; deactivates the row, never deletes it |
 | `GET` | `/api/settings/audit` | filterable history |
