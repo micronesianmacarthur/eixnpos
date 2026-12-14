@@ -364,7 +364,7 @@ Cards, top to bottom:
 
 #### 5.3 My account
 
-- Available to every signed-in user from the top bar.
+- Available to every signed-in user, from the user menu in the top bar (`/account`).
 - Shows display name, username, role (all read-only) and the credential actions of §3.7.
 - Display name changes go through a manager/admin, so a cashier cannot alter the name printed on receipts.
 
@@ -445,7 +445,7 @@ Cards, top to bottom:
 - The approval modal is a small dialog that does not close the sale screen or disturb the cart; Esc dismisses it; the actor's cart is untouched by a failed approval.
 - Visible focus indicator on all interactive elements; mouse fully sufficient for every action.
 - Labels/ids on all form fields; dialog semantics and focus management for modals; keyboard-operable controls.
-- The signed-in user's display name and role are visible in the top bar at all times, with a sign-out control.
+- The signed-in user's **display name** is always visible in the top bar; clicking it opens a menu holding their identity (display name, username, role), **My account**, **App Settings** for manager/admin only, and **Sign out**. Nothing else lives in that menu. It is keyboard-operable — opens with `Enter`, `Space` or `↓`, closes with `Esc`, returns focus to the trigger — and the role is never hidden in practice, because it is the identity block's own line.
 - A persistent, non-dismissable banner appears on the change-password screen explaining why it is shown.
 - Loading, empty and error states for the staff list, user detail and audit trail.
 - Lockout state is shown clearly on the user detail screen, including time remaining.
