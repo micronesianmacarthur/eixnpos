@@ -1,3 +1,4 @@
+import Big from "big.js";
 import { describe, expect, it } from "vitest";
 
 import { InvalidMoneyError, formatMoney, isMoneyString, parseMoney } from "./money";
@@ -32,9 +33,38 @@ describe("money as a string (frontend.md §5, ADR 0013)", () => {
     expect(formatMoney("1234.50", "JPY")).toBe("¥1,234.50");
   });
 
+  it("accepts an omitted leading zero, in every spelling of the same amount", () => {
+    // base.md "Money conventions", frontend.md §5: .1, .10, 0.1 and 0.10 are one amount.
+    for (const typed of [".1", ".10", "0.1", "0.10"]) {
+      expect(isMoneyString(typed), typed).toBe(true);
+      expect(parseMoney(typed).eq(new Big("0.10")), typed).toBe(true);
+      expect(formatMoney(typed, "USD"), typed).toBe("$0.10");
+    }
+    expect(parseMoney(".10").toFixed(2)).toBe("0.10");
+    expect(parseMoney(".1").toFixed(2)).toBe("0.10");
+    // A leading dot does not make a negative sign ambiguous.
+    expect(parseMoney("-.10").toFixed(2)).toBe("-0.10");
+    // The bounds did not move: two decimals at most, and a whole part may still be absent.
+    expect(parseMoney(".99").toFixed(2)).toBe("0.99");
+    expect(parseMoney(".05").toFixed(2)).toBe("0.05");
+  });
+
   it("refuses anything a MoneyField would not emit", () => {
-    for (const junk of ["", "abc", "1,234.50", "12.345", "12.", ".50", "12345678901.00", "1e3"]) {
+    for (const junk of [
+      "",
+      "abc",
+      "1,234.50",
+      "12.345",
+      "12.",
+      ".",
+      "-",
+      "-.123",
+      "12345678901.00",
+      "1e3",
+      "1 0.50",
+    ]) {
       expect(() => parseMoney(junk), junk).toThrow(InvalidMoneyError);
+      expect(isMoneyString(junk), junk).toBe(false);
     }
   });
 
@@ -46,7 +76,9 @@ describe("money as a string (frontend.md §5, ADR 0013)", () => {
   it("validates input strings without parsing them into a number", () => {
     expect(isMoneyString("1234.50")).toBe(true);
     expect(isMoneyString(" 1234.5 ")).toBe(true);
+    expect(isMoneyString(".10")).toBe(true);
     expect(isMoneyString("1234.505")).toBe(false);
+    expect(isMoneyString("10.")).toBe(false);
     expect(isMoneyString("1,234.50")).toBe(false);
   });
 });
