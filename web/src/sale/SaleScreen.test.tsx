@@ -771,6 +771,11 @@ describe("the till's change due", () => {
     const dialog = await screen.findByRole("dialog", { name: "Change due" });
     expect(within(dialog).getByTestId("change-due-amount")).toHaveTextContent("$0.00");
 
+    // A click on the backdrop is not an acknowledgement: only Done or Esc closes it (PRD §7).
+    fireEvent.click(document.querySelector(".MuiBackdrop-root")!);
+    expect(screen.getByRole("dialog", { name: "Change due" })).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("/sale");
+
     await user.keyboard("{Escape}");
 
     await waitFor(() =>
