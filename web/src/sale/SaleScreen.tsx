@@ -440,7 +440,11 @@ function SellScreen() {
       return;
     }
     setFocusedLineKey(first.key);
-    qtyInputs.current.get(first.key)?.focus();
+    const input = qtyInputs.current.get(first.key);
+    // focus() then select(): the value is highlighted, so the next keystroke replaces the quantity
+    // instead of appending to it (PRD §11's F3, spec §7's Shortcuts).
+    input?.focus();
+    input?.select();
   }
 
   function requestRemoveLine(line: CartLine | undefined) {

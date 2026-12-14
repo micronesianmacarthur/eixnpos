@@ -15,7 +15,10 @@ import Typography from "@mui/material/Typography";
 const SHORTCUTS: readonly { keys: string; action: string }[] = [
   { keys: "F1", action: "Focus product search" },
   { keys: "F2", action: "Open the customer search" },
-  { keys: "F3", action: "Focus the cart's first line" },
+  {
+    keys: "F3",
+    action: "Focus the cart's first line, selecting its quantity so typing replaces it",
+  },
   { keys: "F4", action: "Open the tender panel" },
   { keys: "Enter", action: "Add the focused result, or confirm a quantity edit" },
   { keys: "Delete", action: "Remove the focused line (with confirmation)" },
