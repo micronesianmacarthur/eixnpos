@@ -63,6 +63,15 @@ async function showsMoney(testId: string, text: string) {
   await waitFor(() => expect(screen.getByTestId(testId)).toHaveTextContent(text));
 }
 
+/**
+ * Opens the card's advanced tier: session, the date range, customer name and cashier live behind
+ * it (spec §7, PRD §6). A test that drives one of those five opens the tier first, exactly as an
+ * operator would; the region is collapsed by default.
+ */
+async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByTestId("advanced-toggle"));
+}
+
 beforeEach(() => {
   rowRequests = [];
   server.use(http.get(apiUrl("/close"), () => HttpResponse.json(SESSIONS)));
@@ -213,6 +222,7 @@ describe("the filters", () => {
 
     await screen.findByTestId("ledger");
 
+    await openAdvanced(user);
     await user.click(screen.getByLabelText("Session"));
     await user.click(await screen.findByRole("option", { name: /S-000011/ }));
     await waitFor(() => expect(lastRequest().searchParams.get("session")).toBe("8"));
@@ -237,6 +247,7 @@ describe("the filters", () => {
 
     await screen.findByTestId("ledger");
 
+    await openAdvanced(user);
     await user.type(screen.getByLabelText("Customer name"), "ACM");
     await user.click(await screen.findByTestId("customer-hit-4"));
     await waitFor(() => expect(lastRequest().searchParams.get("customer")).toBe("4"));
@@ -246,15 +257,17 @@ describe("the filters", () => {
   });
 
   it("keeps the single date and the range mutually exclusive (PRD §6)", async () => {
+    const user = userEvent.setup();
     serveRows(() => PAGE_ONE);
     renderApp({ route: "/sales-manager" });
 
     await screen.findByTestId("ledger");
 
-    // A date input only carries a whole local day, so it is set rather than typed.
+    // The single date is a daily filter; the range lives behind Advanced.
     fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-12-06" } });
     await waitFor(() => expect(lastRequest().searchParams.get("date")).toBe("2026-12-06"));
 
+    await openAdvanced(user);
     fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-12-01" } });
     await waitFor(() => expect(lastRequest().searchParams.get("date_from")).toBe("2026-12-01"));
     expect(lastRequest().searchParams.get("date")).toBeNull();
@@ -277,6 +290,113 @@ describe("the filters", () => {
 
     await waitFor(() => expect(rowRequests.at(-1)?.searchParams.toString()).toBe(""));
     expect(screen.queryByTestId("filter-chips")).not.toBeInTheDocument();
+  });
+});
+
+describe("the filter tiers", () => {
+  it("keeps the five advanced inputs out of the DOM until Advanced is pressed (criterion 15)", async () => {
+    const user = userEvent.setup();
+    serveRows(() => PAGE_ONE);
+    renderApp({ route: "/sales-manager" });
+
+    await screen.findByTestId("ledger");
+
+    // The filters reached for daily are on the row.
+    expect(screen.getByLabelText("Search a number")).toBeInTheDocument();
+    expect(screen.getByLabelText("Date")).toBeInTheDocument();
+    expect(screen.getByLabelText("Payment")).toBeInTheDocument();
+    expect(screen.getByLabelText("State")).toBeInTheDocument();
+    expect(screen.getByLabelText("Type")).toBeInTheDocument();
+
+    // The rare ones are not rendered at all — absent from the DOM, not hidden with styles.
+    for (const label of ["Session", "From", "To", "Customer name", "Cashier"]) {
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    }
+
+    const toggle = screen.getByTestId("advanced-toggle");
+    expect(toggle).toHaveTextContent(/^Advanced$/); // no count: nothing is narrowing the list
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const regionId = toggle.getAttribute("aria-controls");
+    expect(regionId).not.toBeNull();
+
+    const requests = rowRequests.length;
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // A plain block, not a dialog: `aria-controls` names the region, and tab order walks into it.
+    const region = screen.getByTestId("advanced-filters");
+    expect(region).toHaveAttribute("id", regionId);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    for (const label of ["Session", "From", "To", "Customer name", "Cashier"]) {
+      expect(within(region).getByLabelText(label)).toBeInTheDocument();
+    }
+    // Presenting the tier is not a filter change: nothing was requested.
+    expect(rowRequests).toHaveLength(requests);
+  });
+
+  it("opens on the first render when the URL carries an advanced filter (PRD §6)", async () => {
+    serveRows(() => PAGE_ONE);
+
+    const session = renderApp({ route: "/sales-manager?session=8" });
+    await screen.findByTestId("ledger");
+
+    let toggle = screen.getByTestId("advanced-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Advanced (1)");
+    expect(screen.getByLabelText("Session")).toBeInTheDocument();
+    expect(lastRequest().searchParams.get("session")).toBe("8");
+
+    session.unmount();
+
+    // The range is two of the five, so the button says so and both inputs are there.
+    renderApp({ route: "/sales-manager?date_from=2026-12-01&date_to=2026-12-06" });
+    await screen.findByTestId("ledger");
+
+    toggle = screen.getByTestId("advanced-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Advanced (2)");
+    expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
+    expect(screen.getByLabelText("To")).toHaveValue("2026-12-06");
+  });
+
+  it("collapsing an applied session filter clears nothing (criterion 15)", async () => {
+    const user = userEvent.setup();
+    serveRows(() => PAGE_ONE);
+    renderApp({ route: "/sales-manager?session=8" });
+
+    await screen.findByTestId("ledger");
+    const toggle = screen.getByTestId("advanced-toggle");
+    expect(toggle).toHaveTextContent("Advanced (1)");
+    await waitFor(() =>
+      expect(screen.getByTestId("chip-session")).toHaveTextContent("Session: S-000011"),
+    );
+
+    const requests = rowRequests.length;
+    await user.click(toggle); // collapse
+
+    await waitFor(() => expect(screen.queryByLabelText("Session")).not.toBeInTheDocument());
+    // The URL, the chip, the count and the request are exactly as they were.
+    expect(toggle).toHaveTextContent("Advanced (1)");
+    expect(screen.getByTestId("chip-session")).toHaveTextContent("Session: S-000011");
+    expect(rowRequests).toHaveLength(requests);
+    expect(lastRequest().searchParams.get("session")).toBe("8");
+    // Only the advanced tier went away; the daily filters stay.
+    expect(screen.getByLabelText("Search a number")).toBeInTheDocument();
+    expect(screen.getByLabelText("Date")).toBeInTheDocument();
+
+    // Reopening shows the same filter, still applied and still in the URL.
+    await user.click(toggle);
+    expect(screen.getByLabelText("Session")).toBeInTheDocument();
+
+    // Removing the chip works while the tier is collapsed, and the count goes with it.
+    await user.click(toggle);
+    await waitFor(() => expect(screen.queryByLabelText("Session")).not.toBeInTheDocument());
+    fireEvent.click(within(screen.getByTestId("chip-session")).getByTestId("CancelIcon"));
+
+    await waitFor(() => expect(lastRequest().searchParams.get("session")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("chip-session")).not.toBeInTheDocument());
+    expect(screen.getByTestId("advanced-toggle")).toHaveTextContent(/^Advanced$/);
+    expect(screen.queryByLabelText("Session")).not.toBeInTheDocument();
   });
 });
 

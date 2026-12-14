@@ -279,6 +279,19 @@ export function filterChips(
   return chips;
 }
 
+/**
+ * How many of the five filters behind **Advanced** are narrowing the list (spec §7, PRD §6).
+ *
+ * The count is what the button says — `Advanced (2)` — so a collapsed card never hides that the
+ * list is narrowed, and it is also what decides whether the region opens with the URL. The single
+ * date and its range are mutually exclusive, so `readFilters` has already emptied the loser.
+ */
+export function advancedFilterCount(filters: LedgerFilters): number {
+  return [filters.session, filters.dateFrom, filters.dateTo, filters.customer, filters.cashier].filter(
+    (value) => value.trim() !== "",
+  ).length;
+}
+
 /** True when anything narrows the list — the difference between the two empty states (PRD §1). */
 export function hasFilters(filters: LedgerFilters): boolean {
   return filterChips(filters).length > 0;
