@@ -87,6 +87,7 @@ One module, `web/src/api/client.ts`, used by every screen:
 - Colour is never the only signal; badges carry text.
 - **Links look like text.** A navigational link takes its row's text colour, not a link blue and never the browser's visited purple; on hover and on keyboard focus it turns the theme's `primary` with an underline, and focus keeps the app's focus-visible outline. This is one theme rule, not a per-table style. **The navigation rail is the exception on hover**: its items own the hover (a primary-tinted background), so no underline and no text-colour shift there; keyboard focus still underlines, because a rail item is reachable by Tab.
 - Loading, empty and error states are designed per screen, not defaulted to a spinner.
+- **A crash is contained.** A screen that throws while rendering shows an in-shell error panel — the rail, the header and a "Back to the dashboard" action stay — instead of unmounting the app into a white page. One route-level boundary does it; a `try`/`catch` per component is how the next crash slips through. The console keeps the stack, and the panel says the screen failed rather than pretending the page is blank by design. This exists because a single numeric `total_cost` once blanked the supplier page and took the signed-in shell with it.
 
 ## 8. Offline
 
