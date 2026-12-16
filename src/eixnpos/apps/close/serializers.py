@@ -310,11 +310,62 @@ class BackupDestinationSerializer(serializers.Serializer):
     updated_by = serializers.CharField(allow_null=True)
 
 
+class BackupFileSerializer(serializers.Serializer):
+    """One dump in the export directory: name, size, when it was written and its SHA-256 (§6).
+
+    The restore panel's list (app-settings PRD §6.6). The hash is the server's, of the bytes on
+    disk, because the point of showing it is that an operator can compare the file with the copy
+    kept off the machine before choosing it to restore (ADR 0030).
+    """
+
+    name = serializers.CharField()
+    size_bytes = serializers.IntegerField()
+    modified_at = ShopDateTimeField()
+    sha256 = serializers.CharField()
+
+
+class BackupFileListSerializer(serializers.Serializer):
+    """The dumps the restore may pick from, newest first — a plain list, not a page (§6).
+
+    The export directory is a volume an operator prunes by hand (ADR 0030, 30 days), not a table
+    that grows without bound, so paging it would only hide a file somebody is looking for.
+    """
+
+    files = BackupFileSerializer(many=True)
+
+
+class RestoreStatusSerializer(serializers.Serializer):
+    """One restore, as the panel polls it — and as the POST answers it (§6, ADR 0033).
+
+    `state` is `IDLE` before the first restore, then `RUNNING`, `SUCCEEDED` or `FAILED`.
+    `maintenance` is the trading gate and is deliberately *not* `state == RUNNING`: a failed load
+    leaves it on (ADR 0033 §5), so the screen can say both "this attempt failed" and "the shop is
+    still closed". `sale_count`/`last_sale_number` are the verified figures — the moment the shop
+    returns to — and are null until a load has succeeded. `error` names the safety dump on a
+    failure, which is the sentence the operator acts on.
+    """
+
+    state = serializers.CharField()
+    maintenance = serializers.BooleanField()
+    filename = serializers.CharField(allow_null=True)
+    started_at = ShopDateTimeField(allow_null=True)
+    finished_at = ShopDateTimeField(allow_null=True)
+    safety_dump = serializers.CharField(allow_null=True)
+    sha256 = serializers.CharField(allow_null=True)
+    size_bytes = serializers.IntegerField(allow_null=True)
+    actor = serializers.CharField(allow_null=True)
+    error = serializers.CharField(allow_null=True)
+    sale_count = serializers.IntegerField(allow_null=True)
+    last_sale_number = serializers.IntegerField(allow_null=True)
+
+
 __all__ = [
     "AttemptSerializer",
     "AttemptStatusSerializer",
     "BackupDestinationSerializer",
     "BackupExportSerializer",
+    "BackupFileListSerializer",
+    "BackupFileSerializer",
     "BackupPageSerializer",
     "BackupRunSerializer",
     "DenominationLineSerializer",
@@ -323,6 +374,7 @@ __all__ = [
     "RecordRowSerializer",
     "RegisterSerializer",
     "RemovalProposalLineSerializer",
+    "RestoreStatusSerializer",
     "SessionDetailSerializer",
     "SessionRowSerializer",
     "SheetRowSerializer",

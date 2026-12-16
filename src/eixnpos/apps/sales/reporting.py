@@ -147,6 +147,18 @@ class DailyRevenue:
     sales: int
 
 
+@dataclass(frozen=True, slots=True)
+class LedgerFigures:
+    """The ledger's size and its last sale number — the two figures a restore verifies (§5).
+
+    `last_sale_number` is `None` while the ledger holds no sale, so a caller cannot read a zero as
+    "sale number 0"; the comparison's own rule is the caller's.
+    """
+
+    sale_count: int
+    last_sale_number: int | None
+
+
 def session_totals(session: Any) -> SessionTotals:
     """Everything the close summary and the dashboard need about one session, net of reversals.
 
@@ -207,6 +219,21 @@ def cash_flow_in_session(session: Any) -> dict[str, Decimal]:
     tendered = _tender_totals(pk, completed_only=False).get(TenderMethod.CASH, (ZERO, 0))[0]
     refunded = _refund_totals(pk, kind=None).get(TenderMethod.CASH, ZERO)
     return {"tendered": tendered, "refunded": refunded}
+
+
+def ledger_figures() -> LedgerFigures:
+    """The whole ledger in two numbers: how many sales it holds and its last sale number (§5).
+
+    The restore verifies a loaded dump with exactly these two figures (close spec §6, ADR 0033
+    clause 6). They are read here for two reasons: they are this app's data (README §2.1 rule 2 —
+    close never queries a sales table), and the read is the app's *own*, on a connection it has
+    just reopened, so agreement with what the load reported is what proves the reconnect.
+
+    `last_sale_number` is `None` on an empty ledger — there is no sale to name — which the caller
+    states as `0` when it compares with the client's `COALESCE(MAX(number), 0)`.
+    """
+    totals = Sale.objects.aggregate(count=Count("pk"), last=Max("number"))
+    return LedgerFigures(sale_count=totals["count"] or 0, last_sale_number=totals["last"])
 
 
 def top_products(from_utc: datetime, to_utc: datetime, limit: int = 5) -> tuple[TopProduct, ...]:

@@ -13,10 +13,24 @@ from eixnpos.apps.users.views import StaffListView
 
 
 def healthz(request):
-    """Compose's healthcheck and the owner's smoke test (docs/ops/deployment.md §8)."""
+    """Compose's healthcheck and the owner's smoke test (docs/ops/deployment.md §8).
+
+    While a restore holds the shop in maintenance mode this answers `200` with `status:
+    "maintenance"` instead of a `503` on the database probe: the load is a deliberate, supervised
+    state, not a failure, and a container that reports itself unhealthy mid-load is one a
+    supervisor might restart — over a database that is half-replaced. The `db` flag still tells the
+    truth, so the smoke test can see the difference.
+    """
+    from eixnpos.apps.close import maintenance
+
     try:
         connection.ensure_connection()
+        db = True
     except Error:
+        db = False
+    if maintenance.is_on():
+        return JsonResponse({"status": "maintenance", "db": db})
+    if not db:
         return JsonResponse({"status": "error", "db": False}, status=503)
     return JsonResponse({"status": "ok", "db": True})
 

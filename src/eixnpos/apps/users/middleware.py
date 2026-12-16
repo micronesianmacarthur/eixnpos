@@ -33,9 +33,20 @@ from . import errors, sessions
 #: healthcheck (docs/ops/deployment.md §8), which must not depend on a session. Django's admin
 #: login is Django's own view and stays reachable (ADR 0003); every other admin path redirects.
 #: `/api/shop` is the public shell read (ADR 0032): it returns the business name, logo, currency
-#: and timezone for the sign-in card and the till, and no management data.
+#: and timezone for the sign-in card and the till, and no management data. `restore/status` is the
+#: one route a restore's panel polls while the database is being replaced, so it must answer
+#: without a session — the restored database may hold no session at all (ADR 0033 §2), and the
+#: route itself authenticates nobody and reads no table (`close.views`).
 PUBLIC_PATHS = frozenset(
-    {"/login", "/sign-in", "/healthz", "/api/auth/login", "/api/shop", "/admin/login/"}
+    {
+        "/login",
+        "/sign-in",
+        "/healthz",
+        "/api/auth/login",
+        "/api/shop",
+        "/api/backups/restore/status",
+        "/admin/login/",
+    }
 )
 
 #: Static assets are served without a session; an auth redirect here would break the sign-in

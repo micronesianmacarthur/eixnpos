@@ -334,6 +334,76 @@ export function updateBackupDestination(path: string): Promise<BackupDestination
   });
 }
 
+// ------------------------------------------------------------------- the restore (close §6)
+
+export type BackupFile = {
+  /** The dump's plain file name inside the export directory in force. */
+  name: string;
+  size_bytes: number;
+  /** Shop-offset ISO, so the screen never converts (frontend.md §5). */
+  modified_at: string;
+  /** The SHA-256 of the bytes on disk — what an operator compares with the off-box copy. */
+  sha256: string;
+};
+
+export type RestoreStatus = {
+  /** `IDLE` before the first restore, then `RUNNING`, `SUCCEEDED` or `FAILED`. */
+  state: "IDLE" | "RUNNING" | "SUCCEEDED" | "FAILED" | string;
+  /** The trading gate: on while a load runs **and after one fails** (ADR 0033 §5). */
+  maintenance: boolean;
+  filename: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  /** The dump taken before the load — the way back when a load fails. */
+  safety_dump: string | null;
+  sha256: string | null;
+  size_bytes: number | null;
+  actor: string | null;
+  error: string | null;
+  /** The verified figures: the moment the shop returns to (null until a load succeeds). */
+  sale_count: number | null;
+  last_sale_number: number | null;
+};
+
+/** `GET /api/backups/files` — the dumps the restore may pick from, newest first (PRD §6.6). */
+export function fetchBackupFiles(): Promise<{ files: BackupFile[] }> {
+  return apiFetch<{ files: BackupFile[] }>("/backups/files");
+}
+
+/**
+ * `GET /api/backups/restore/status` — the panel's poll (close spec §6).
+ *
+ * The one route that answers while the shop is in maintenance, and it answers without a session:
+ * the restored database may no longer hold this admin's (`close.views`).
+ */
+export function fetchRestoreStatus(): Promise<RestoreStatus> {
+  return apiFetch<RestoreStatus>("/backups/restore/status");
+}
+
+/**
+ * `POST /api/backups/restore` — one dump, one typed confirmation, one request (ADR 0033).
+ *
+ * The request runs the restore and answers when the load has finished, so a refusal is the whole
+ * outcome: `error.fields.safety_dump` names the way back when the load did not complete. An upload
+ * travels as multipart (`confirm` beside the file); a listed dump as JSON.
+ */
+export function startRestore(input: {
+  filename?: string;
+  file?: File;
+  confirm: string;
+}): Promise<RestoreStatus> {
+  if (input.file !== undefined) {
+    const form = new FormData();
+    form.append("upload", input.file);
+    form.append("confirm", input.confirm);
+    return apiFetch<RestoreStatus>("/backups/restore", { method: "POST", form });
+  }
+  return apiFetch<RestoreStatus>("/backups/restore", {
+    method: "POST",
+    body: { filename: input.filename, confirm: input.confirm },
+  });
+}
+
 // ------------------------------------------------------------------------------- denominations
 
 export type DenominationRow = {

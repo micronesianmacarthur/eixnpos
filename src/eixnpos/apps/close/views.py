@@ -26,6 +26,7 @@ from typing import Any
 
 from django.http import FileResponse, HttpResponse
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -243,6 +244,70 @@ class CloseReportView(RegisterView):
 # ------------------------------------------------------------------------------------- backups
 
 
+class BackupFilesView(RegisterView):
+    """GET `/api/backups/files` — the dumps in the export directory in force (spec §6, PRD §6.6).
+
+    Managers read it because the Backups panel is their operational view (app-settings §6.1) and
+    it is the list the restore picks from; only an admin restores, which `BackupRestoreView`
+    decides. The facts are the server's — name, size, modified time and SHA-256 of the bytes on
+    disk — so an operator can compare a file with the copy kept off the machine (ADR 0030) before
+    choosing it.
+    """
+
+    def get(self, request):
+        require_role(request.user, *BACKUP_LIST_ROLES)
+        return Response(
+            serializers.BackupFileListSerializer({"files": services.backups.files()}).data
+        )
+
+
+class BackupRestoreView(RegisterView):
+    """POST `/api/backups/restore` — one file, one confirmation, behind maintenance (§6, ADR 0033).
+
+    The body is `{filename | upload, confirm: "RESTORE"}`. Every rail is the service's: who may
+    ask, the typed word, the open session, the safety dump, the load, the verification and the
+    flag. This view only authorises the route and shapes the answer — so a script and a test meet
+    the same refusals the panel does (AGENTS.md §2).
+
+    The request **runs the restore**: it answers when the load has finished, with the same shape
+    the status route polls, and a failure answers `error.fields.safety_dump` naming the way back.
+    """
+
+    def post(self, request):
+        require_role(request.user, "ADMIN")
+        payload = _payload(request)
+        restored = services.restore.restore(
+            request.user,
+            filename=payload.get("filename"),
+            upload=_uploaded(request, payload),
+            confirm=payload.get("confirm"),
+        )
+        return Response(serializers.RestoreStatusSerializer(restored).data)
+
+
+class BackupRestoreStatusView(APIView):
+    """GET `/api/backups/restore/status` — what the panel polls, from inside maintenance (§6).
+
+    Two deliberate departures from every other route on this surface, both needed to keep the
+    answer available exactly while a load is replacing the database:
+
+    * **No session and no authentication.** The restored database may no longer hold the admin's
+      session, and a middleware or DRF authentication step would query a database that is
+      half-replaced. With no authenticator the request touches no table at all (ADR 0033 §2 —
+      "the restore's own status endpoint answers so the panel can poll").
+    * **No cache.** It is live progress; a cached 200 would be the one thing a polling screen can
+      be fooled by (this view cannot use `RegisterView`, which is where the header is set).
+    """
+
+    authentication_classes: tuple = ()
+    permission_classes: tuple = (AllowAny,)
+
+    def get(self, request):
+        response = Response(serializers.RestoreStatusSerializer(services.restore.status()).data)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
 class BackupCollectionView(RegisterView):
     """`/api/backups` — start a run (every role), then read the list (manager/admin).
 
@@ -351,6 +416,17 @@ def _payload(request) -> dict[str, Any]:
 def _idempotency_key(request) -> str | None:
     """The state-changing submission's key, if the client sent one (README §6)."""
     return request.headers.get("Idempotency-Key")
+
+
+def _uploaded(request, payload: dict[str, Any]) -> Any:
+    """The multipart `upload` field, if the request carried one (PRD §6.6's uploaded dump).
+
+    A file travels as multipart, where DRF's `request.data` holds the `UploadedFile` itself, and
+    a JSON body cannot carry bytes at all — so both places are checked and the service is what
+    decides whether exactly one of `filename`/`upload` was given.
+    """
+    uploaded = request.FILES.get("upload") or payload.get("upload")
+    return uploaded if hasattr(uploaded, "chunks") else None
 
 
 def _client_ip(request) -> str | None:

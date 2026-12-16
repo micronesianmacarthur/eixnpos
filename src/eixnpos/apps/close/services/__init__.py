@@ -60,7 +60,7 @@ from ..models import (
     Denomination,
     Direction,
 )
-from . import backups, ledger, report
+from . import backups, ledger, report, restore
 
 #: The submission scope of a commit, `<app>.<operation>` (README §6).
 COMMIT_SCOPE = "close.commit"
@@ -1187,6 +1187,7 @@ __all__ = [
     "proposal_for",
     "recount",
     "report",
+    "restore",
     "retire_denomination",
     "save_count",
     "save_removal",

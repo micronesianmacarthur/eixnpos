@@ -412,7 +412,7 @@ def test_export_rewrites_the_dump_verifies_the_copy_and_audits_the_hash(export_d
 
     result = backups.export(run, manager)
 
-    assert result.sha256 == backups._sha256(export_dir / run.filename)
+    assert result.sha256 == backups.sha256_of(export_dir / run.filename)
     assert result.size_bytes == len(DUMP_BYTES)
     assert (export_dir / run.filename).read_bytes() == DUMP_BYTES
     assert not any(path.name.startswith(".") for path in export_dir.iterdir()), "no temp files"
@@ -485,7 +485,7 @@ def test_a_manager_downloads_the_file_and_the_trail_carries_the_hash(export_dir)
         download.handle.close()
 
     assert download.filename == run.filename
-    assert download.sha256 == backups._sha256(export_dir / run.filename)
+    assert download.sha256 == backups.sha256_of(export_dir / run.filename)
     facts = audit_facts(run)
     assert facts["sha256"] == download.sha256
     assert facts["size_bytes"] == str(len(DUMP_BYTES))
