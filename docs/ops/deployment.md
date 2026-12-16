@@ -92,6 +92,58 @@ Pinned to MySQL 8.4 LTS, `utf8mb4` with `utf8mb4_0900_ai_ci` — the collation [
 
 The till must work with the internet down ([`../base.md`](../base.md) "Theme"). Verified twice, as the base doc requires: load the production build with networking disabled and confirm every screen renders, and keep the build-time `http(s)://` check above green. Blocking the shop's uplink is a valid test and a good one.
 
-## 11. What v1 does not do
+## 12. Smoke test — prove the install before the shop uses it
+
+An install that answers `/healthz` is not a working till. The smoke test takes a sale, takes a backup, **loads that dump back over the live database**, and closes a day — the four things a shop cannot discover are broken at 17:00 on a Friday.
+
+Do it on a **throwaway** stack first, then again on the real one before trading, on the day of the install when the catalogue is still empty enough that its rows are obviously test rows.
+
+```sh
+# 1. a throwaway install, from the same image the shop will run
+cd <deployment-dir>
+docker compose up -d
+docker compose exec app python manage.py migrate
+docker compose exec app python manage.py bootstrap-admin      # interactive: ADMIN account
+
+# 2. the checks — from any machine that can reach it; needs only Python 3, no packages
+python3 scripts/smoke-test.py --url http://<host>:8080 --user owner
+
+# 3. throw it away, so the real install starts clean
+docker compose down
+docker compose run --rm --user 0 app sh -c 'rm -rf /var/lib/mysql/*'   # see the note below
+```
+
+It asks for the password on the console (never a flag — argv lands in the process list and the shell history) and prints one line per check:
+
+```
+  PASS  health — 200 {'status': 'ok', 'db': True}
+  PASS  login — ADMIN
+  PASS  shop settings — MY STORE · USD
+  PASS  business info — 200
+  PASS  CSV preview — ready 1 to fix 0
+  PASS  CSV committed — 200
+  PASS  product and its layer — on hand 5.000
+  PASS  backup started — eixnpos-20261216-215054.sql
+  PASS  backup finished — SUCCEEDED 97968 bytes
+  PASS  restore finished — SUCCEEDED maintenance off
+  PASS  readable after restore — the product survived its own dump
+  PASS  session opened — S-000001
+  PASS  cash sale — 000001 total 3.00 change 2.00
+  PASS  count entered — counted 23.00, drawer 23.00
+  PASS  float kept, takings removed — 200
+  PASS  register closed — S-000001 difference 0.00
+
+16/16 passed
+```
+
+Any `FAIL` line carries the server's own sentence — read it, not the stack trace: the refusals are written for an operator (`could not run 'mysqldump'`, `restore_failed` naming the safety dump, `removal_exceeds_count`). The script exits non-zero, so a deploy script can gate on it.
+
+What it costs: one `SMOKE`-prefixed category and product, one backup and its restore, one sale, and a closed session.
+
+**`down -v` does not empty a bind-mounted database.** `compose.yaml` mounts `./data/mysql` (deployment §3), and `-v` only removes *named* volumes, so the second `up` finds the first install's data — and its files are owned by the container's `mysql` user, so your login may not be able to delete them either. To start genuinely clean: `docker compose down`, then empty the directory from inside a container that runs as root (the `docker run` line above, or `docker compose run --rm --user 0 app sh -c 'rm -rf /var/lib/mysql/*'`), then `up`. A fresh deployment directory is simpler still and is what a second install should use. **Do not run it against a database with real history**: the restore step replaces whatever is in it with the dump it just took. A restore is also refused while a session is open, which is why the drill runs before the day's first sale.
+
+On Windows the command is `py scripts\smoke-test.py --url http://<host>:8080 --user owner`.
+
+## 13. What v1 does not do
 
 No TLS, no remote access, no automatic updates, no second host, no log aggregation, no backup-retention UI. Retention is a documented host policy ([ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md)); the app records runs and verifies the file's hash, nothing more.

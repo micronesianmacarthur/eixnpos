@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -502,6 +502,44 @@ def test_a_successful_restore_clears_maintenance_and_states_the_figures(
     assert polled.status_code == 200, polled.content
     assert polled.json()["state"] == maintenance.SUCCEEDED
     assert polled.json()["maintenance"] is False
+
+
+@pytest.mark.django_db
+def test_a_load_retires_the_run_it_overtook(export_dir):
+    """A dump still `RUNNING` when the database is replaced comes back cleared, not blocking for ever.
+
+    This is the shape a real install hit: backup N's dump contains row N as `RUNNING`, because the
+    row is written before the dump and finished after it. Restoring that dump puts the `RUNNING` row
+    back, its `running_marker` holds the one-at-a-time index (decision K4), and every later backup —
+    **and every later restore's safety dump** — answers `409 backup_already_running`. Found by the
+    smoke test on a fresh install, where the first act after a restore is a backup.
+    """
+    ghost = BackupRun.objects.create(
+        started_at=timezone.now() - timedelta(minutes=5),
+        filename="eixnpos-20261214-215900.sql",
+        trigger_source="manual",
+    )
+
+    assert restore._retire_overtaken_runs(timezone.now()) == 1
+
+    ghost.refresh_from_db()
+    assert ghost.status == BackupStatus.FAILED
+    assert ghost.finished_at is not None
+    assert "overtaken by a restore" in ghost.error.lower()
+
+    # The index that makes a second backup a 409 is free again.
+    assert backups.claim(None, source="manual").status == BackupStatus.RUNNING
+
+
+@pytest.mark.django_db
+def test_a_run_that_started_after_the_load_is_left_alone():
+    """Only what the load overtook is retired: a dump that began afterwards is not its business."""
+    later = BackupRun.objects.create(filename="eixnpos-20261214-220100.sql", trigger_source="manual")
+
+    assert restore._retire_overtaken_runs(timezone.now() - timedelta(minutes=1)) == 0
+
+    later.refresh_from_db()
+    assert later.status == BackupStatus.RUNNING
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
