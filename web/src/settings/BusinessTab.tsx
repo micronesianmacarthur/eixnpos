@@ -37,10 +37,28 @@ import { canWriteTab } from "./settingsRules";
 import { useShopSettings } from "./shopSettings";
 import { useDirtyReport, useTabEdits } from "./useTabEdits";
 
+/**
+ * The seed's mark for a business field nobody has set yet (`app_settings.models.SEED_PHONE`).
+ *
+ * It is a *display* mark, not a value: a fresh install stores `phone = "—"` and the API returns it
+ * as the number. Loading that into the field would let a Save persist it as the shop's phone, so
+ * the form starts empty and the required rule asks for the real number (spec §1, §5).
+ */
+const SEED_NOT_SET = "—";
+
+/**
+ * The phone as the form holds it: the seed's "—" becomes empty; anything else is the operator's.
+ */
+export function phoneForForm(value: string): string {
+  return value === SEED_NOT_SET ? "" : value;
+}
+
 function toDraft(record: BusinessSettings): BusinessDraft {
   return {
     business_name: record.business_name,
-    phone: record.phone,
+    // Only the phone carries the seed's mark. Email and website are nullable by design and are
+    // sent as the operator sees them.
+    phone: phoneForForm(record.phone),
     email: record.email ?? "",
     website: record.website ?? "",
   };
