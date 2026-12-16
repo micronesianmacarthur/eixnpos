@@ -64,7 +64,11 @@ Retail prefill: `retail = cost × (1 + default_margin/100)` rounded half-up, onl
 
 ## 6. Opening stock
 
-`manage.py import_opening_stock --csv path` — create-only: `name,category,cost,qty,price,min_stock`; unknown categories are an error, not an auto-create; product rows are created with `opening_stock` source layers and movements; the whole file is one transaction (all-or-nothing).
+`manage.py import_opening_stock --csv path` — create-only: `name,category,cost,qty,price,min_stock`; product rows are created with `opening_stock` source layers and movements; the whole file is one transaction (all-or-nothing).
+
+**An unknown category is created, not refused** (PRD §5). `validate_opening_stock_rows` keeps its `categories` cache but now records a *plan* for an unknown name instead of an error: the verdict carries `new_category: "BEVERAGES"` and, when the name has a near neighbour, `similar_to: "BEVERAGE"` — the warning the preview shows. The commit creates each distinct name once, inside the same transaction, before the products that reference it, and audits it as a category creation attributed to the operator with the import's batch; a rollback takes the categories with it. An **archived** name is still a row error, because categories are globally unique: there is nothing to create and nothing to select.
+
+Similarity is one helper, `_similar_category(name, existing)`: the names share their first four characters and their edit distance is at most two — `BEVERAGE`/`BEVERAGES` and `SPICE`/`SPICES` warn; `BREAD`/`BED` does not. It is computed in the validator, so the screen, the dry run and `manage.py` warn identically, and it never blocks a commit.
 
 Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, product_id, qty, unit_cost, note)` adds a batch to an **existing active stocked** product — the one-off item that was missed during migration. It writes one `OPENING_STOCK` layer at the entered cost and one movement carrying the operator and the note, incrementing on-hand under the product's row lock. It creates no catalogue row and refuses an archived or non-stock product. §1 has no opening-stock header table, so the layer's `source_id` is null: the batch's audit is the layer's `at` plus its movement's operator, and it is reported separately from supplier receiving history. Like the import it is one transaction and accepts an `Idempotency-Key` under `inventory.opening_stock`.
 
@@ -77,7 +81,7 @@ Manual opening stock is PRD §5's second entry path: `add_opening_stock(actor, p
 | `GET` | `/api/products/retail-prefill` | `cost` → the suggested retail from the default margin; a prefill only, never stored (PRD §2.6, spec §4) |
 | `POST` | `/api/products/{id}/archive` · `/restore` | reason required |
 | `POST` | `/api/products/{id}/opening-stock` | manual opening stock for an existing active stocked product; one `OPENING_STOCK` layer, movement and on-hand increment under the product lock (PRD §5, spec §6) |
-| `POST` | `/api/opening-stock/import` | the CSV screen's one route, two modes: `?dry_run=1` answers the per-row verdicts without writing; a plain POST commits the same file all-or-nothing (PRD §5) |
+| `POST` | `/api/opening-stock/import` | the CSV screen's one route, two modes: `?dry_run=1` answers the per-row verdicts without writing — plus `new_categories` (the distinct names the file would add) and each created name's `similar_to` when one exists — a plain POST commits the same file all-or-nothing (PRD §5) |
 | `GET` | `/api/opening-stock/template` | the template download: `text/csv`, `opening-stock-template.csv`, header row built from the importer's own column list so it cannot drift from what the parser accepts |
 | `GET/POST` | `/api/categories` | list + inline create; a duplicate name is `409 category_exists` carrying `{existing: {id, name}}`, so the calling dialog can offer it (PRD §1.6) |
 | `GET` | `/api/categories/lookup` | `?name=`; the live duplicate check behind **+ Category**: `{exists, id?, name?}`, name trimmed and uppercased before the comparison |
@@ -106,7 +110,7 @@ The picker keeps a selected mapping id, never "the item's mapping": `GET /api/re
 
 Product list + detail, low-stock list, and the supplier field's **New supplier** quick-create (suppliers spec §7). The product form's supplier field is a selector, not free text.
 
-**Opening stock** (`/opening-stock`, manager/admin): the manual form plus **Import from CSV** — a file input, the server's dry-run preview as a table (row, name, category, quantity, cost and the row's verdict), a **Download CSV template** link, then **Commit**. The screen never parses the file itself; a failed commit leaves the preview and its errors in place (PRD §5). The template link is a plain `<a href="/api/opening-stock/template" download>` — a browser download, no client-generated file — and the header it carries is the parser's `COLUMNS` list rendered as CSV, so the template and the importer cannot disagree.
+**Opening stock** (`/opening-stock`, manager/admin): the manual form plus **Import from CSV** — a file input, the server's dry-run preview as a table (row, name, category, quantity, cost and the row's verdict), a **Download CSV template** link, then **Commit**. Above the table the preview states **New categories** — the distinct names the file will add, each with "similar to BEVERAGE" beside it when it has a near neighbour — because the one thing the operator cannot otherwise see is the catalogue the file is about to create. A row that adds a category says so in its verdict; a warning never disables **Commit**. The screen never parses the file itself; a failed commit leaves the preview and its errors in place (PRD §5). The template link is a plain `<a href="/api/opening-stock/template" download>` — a browser download, no client-generated file — and the header it carries is the parser's `COLUMNS` list rendered as CSV, so the template and the importer cannot disagree.
 
 The product list's **status column carries the stock level**, not the lifecycle: `OUT` (error), `LOW` (warning) and `OK` (success) as text chips from the row's `stock_status`, and "—" for `NA`. The on-hand figure stays in the Stock column with its own badge removed — the level is stated once, in one column. An archived row (only visible under the archived filter) renders all of its text muted and carries an **Archived** chip beside the product name, so lifecycle and stock level never compete for the same cell.
 
@@ -146,6 +150,9 @@ Responsive: cards stack below 1024 px without clipping controls; the till target
 | Archived rows | under `status=archived` the row's text is muted and an **Archived** chip sits beside the name; the status column still reads `NA`, never a lifecycle chip |
 | CSV screen | the dry run reports each row's verdict; committing the same file creates every row in one batch; a file with one bad row commits nothing and the preview names the row and the field |
 | CSV template | `GET /api/opening-stock/template` answers `text/csv` as `opening-stock-template.csv` whose header equals the importer's own column list; a file made from that header plus rows previews clean and commits unchanged |
+| CSV categories | a file naming an unknown category previews **clean** with `new_category` on the row and the name in `new_categories`, and the commit creates it once and audits it; the same file replayed creates no second one |
+| CSV similarity | `BEVERAGES` beside `BEVERAGE` previews with `similar_to: "BEVERAGE"` and still commits; `BREAD` beside `BED` warns about nothing; a row naming an **archived** category is still refused with its own message |
+| CSV rollback | a file with one bad row creates no category and no product; a commit that fails after creating a category leaves neither behind |
 | Movement grouping | a sale that consumed four FIFO layers reads as one ledger line at `−4` with four nested movements; a void above it stays its own `+4` line; a null-`source_id` movement is never merged, and pagination counts lines, not layers |
 
 ## 10. Decisions where the PRD is silent
