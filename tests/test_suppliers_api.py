@@ -527,3 +527,40 @@ def test_the_audit_trail_is_readable_by_a_manager_with_actor_and_reason():
 def test_the_audit_trail_of_an_unknown_supplier_is_a_404():
     api = signed_in(make_user(Role.MANAGER.value))
     assert api.get("/api/suppliers/999999/audit").status_code == 404
+
+
+def test_detail_relays_receiving_totals_as_money_strings():
+    """base.md: money crosses the API as a 2dp string.
+
+    A bare `Decimal` in the relayed row reached the client as a JSON number, and the supplier
+    page's `<Money>` called `.trim()` on it — the whole screen went white. This pins the wire
+    format rather than the serializer's internals.
+    """
+    from eixnpos.apps.inventory.models import ReceivingLine
+
+    actor = make_user(Role.CASHIER.value)
+    supplier = make_supplier("BAZAAR")
+    standard = TaxCategory.objects.get(name="STANDARD")
+    product = Product.objects.create(
+        sku="baz-0001",
+        name="RICE 5KG",
+        kind=Product.Kind.STOCKED,
+        tax_category=standard,
+        supplier=supplier,
+        on_hand_qty="0.000",
+    )
+    record = ReceivingRecord.objects.create(supplier=supplier, operator=actor)
+    ReceivingLine.objects.create(
+        record=record,
+        product=product,
+        qty="2.000",
+        unit_cost="3.50",
+        retail_price="5.00",
+        update_master=False,
+    )
+
+    body = signed_in(actor).get(f"/api/suppliers/{supplier.pk}").json()
+
+    row = body["recent_receivings"][0]
+    assert isinstance(row["total_cost"], str), f"total_cost is {type(row['total_cost'])}: {row['total_cost']}"
+    assert row["total_cost"] == "7.00"
