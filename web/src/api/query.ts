@@ -77,6 +77,10 @@ export type Resource =
   | "settingsFirstRun"
   | "settingsBackups"
   | "settingsBackupDestination"
+  // The restore's two reads (close spec §6, ADR 0033): the dumps on disk and the progress the
+  // panel polls. The status is live even while the shop is closed, so it is never remembered.
+  | "settingsBackupFiles"
+  | "settingsRestore"
   | "settingsDenominations"
   | "receipt"
   | "handoff"
@@ -187,6 +191,12 @@ export const RESOURCE_POLICY = {
   settingsBackups: { staleTime: 0, refetchOnWindowFocus: false },
   // The export directory is re-read with the panel: an admin's save here is what a run reads.
   settingsBackupDestination: { staleTime: 0, refetchOnWindowFocus: false },
+  // The dumps on disk: a run adds one and an operator copies one away.
+  settingsBackupFiles: { staleTime: 0, refetchOnWindowFocus: false },
+  // The restore's progress, polled while the tab is open: the POST that starts a load answers only
+  // when it is over, so this interval is what makes the screen alive during the load — and what
+  // shows a second device that the shop is closed (ADR 0033 §2, `refetchInterval`).
+  settingsRestore: { staleTime: 0, refetchOnWindowFocus: false, refetchInterval: 3_000 },
   settingsDenominations: { staleTime: 0, refetchOnWindowFocus: false },
   // The stock flows read live stock and live prices: the receive header's supplier list (archive
   // invalidates it), the margin's suggestion for a cost, the mapping a repack would run, and the

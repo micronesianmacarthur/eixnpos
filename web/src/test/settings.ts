@@ -7,6 +7,7 @@
 import type { Page } from "../api/page";
 import type {
   BackupDestination,
+  BackupFile,
   BackupRun,
   BusinessSettings,
   Defaults,
@@ -15,6 +16,7 @@ import type {
   InterfaceSettings,
   LocalisationOptions,
   LocalisationSettings,
+  RestoreStatus,
   SecuritySettings,
   TaxCategoryRow,
 } from "../settings/api";
@@ -200,6 +202,38 @@ export const BACKUP_DESTINATION: BackupDestination = {
   source: "DEFAULT",
   updated_at: null,
   updated_by: null,
+};
+
+/** The dumps the restore picks from, newest first — `close.services.backups.files()`. */
+export const BACKUP_FILES: BackupFile[] = [
+  {
+    name: "eixnpos-20261214-220000.sql",
+    size_bytes: 2_097_152,
+    modified_at: "2026-12-14T22:00:00+11:00",
+    sha256: "a".repeat(64),
+  },
+  {
+    name: "eixnpos-20261213-220000.sql",
+    size_bytes: 1_048_576,
+    modified_at: "2026-12-13T22:00:00+11:00",
+    sha256: "b".repeat(64),
+  },
+];
+
+/** No restore has run on this install: the panel's empty outcome (`close.restore.status`). */
+export const RESTORE_IDLE: RestoreStatus = {
+  state: "IDLE",
+  maintenance: false,
+  filename: null,
+  started_at: null,
+  finished_at: null,
+  safety_dump: null,
+  sha256: null,
+  size_bytes: null,
+  actor: null,
+  error: null,
+  sale_count: null,
+  last_sale_number: null,
 };
 
 export const DENOMINATIONS: DenominationRow[] = [

@@ -8,6 +8,7 @@ import { manager, renderApp } from "../test/render";
 import {
   BUSINESS,
   BACKUP_DESTINATION,
+  BACKUP_FILES,
   DENOMINATIONS,
   FROZEN_LOCALISATION,
   FROZEN_REFERENCE,
@@ -17,22 +18,25 @@ import {
   LOCALISATION,
   LOCALISATION_OPTIONS,
   DEFAULTS,
+  RESTORE_IDLE,
   SECURITY,
   TAX_CATEGORIES,
   backupRuns,
   page,
 } from "../test/settings";
-import type { BackupDestination, BackupRun, TaxCategoryRow } from "./api";
+import type { BackupDestination, BackupFile, BackupRun, RestoreStatus, TaxCategoryRow } from "./api";
 
 /**
  * `/settings` — the tab matrix, the frozen localisation tab, the first-run card, the tax archive
- * warning's real count and the backups list (app-settings PRD §2.3, §3, §4, §6, §8; spec §5, §7).
+ * warning's real count, the backups list and the restore panel (app-settings PRD §2.3, §3, §4,
+ * §6, §8; spec §5, §7; ADR 0033).
  */
 
 let requests: URL[] = [];
 let posted: { path: string; body: unknown }[] = [];
 let firstRun = FIRST_RUN_DUE;
 let destination = BACKUP_DESTINATION;
+let restore: RestoreStatus = RESTORE_IDLE;
 
 /** The sentence a refused save answers with — the dump's own words (PRD §6.3). */
 const DESTINATION_REFUSAL = "the export directory /nope does not exist";
@@ -41,6 +45,7 @@ function serveSettings(overrides: {
   tax?: TaxCategoryRow[];
   productCount?: number;
   runs?: BackupRun[];
+  files?: BackupFile[];
   destinationRefused?: boolean;
 } = {}): void {
   server.use(http.get(apiUrl("/settings/first-run"), () => HttpResponse.json(firstRun)));
@@ -81,6 +86,21 @@ function serveSettings(overrides: {
     }),
   );
   server.use(http.get(apiUrl("/backups/destination"), () => HttpResponse.json(destination)));
+  server.use(
+    http.get(apiUrl("/backups/files"), () =>
+      HttpResponse.json({ files: overrides.files ?? BACKUP_FILES }),
+    ),
+  );
+  server.use(http.get(apiUrl("/backups/restore/status"), () => HttpResponse.json(restore)));
+  server.use(
+    http.post(apiUrl("/backups/restore"), async ({ request }) => {
+      // The sandbox's refusal/outcome is set by the test through `restore`; the POST answers the
+      // same shape the status route polls (close spec §6).
+      const body = await request.json();
+      posted.push({ path: "restore", body });
+      return HttpResponse.json(restore);
+    }),
+  );
   server.use(
     http.patch(apiUrl("/backups/destination"), async ({ request }) => {
       const body = (await request.json()) as { path: string };
@@ -127,6 +147,7 @@ beforeEach(() => {
   posted = [];
   firstRun = FIRST_RUN_DUE;
   destination = BACKUP_DESTINATION;
+  restore = RESTORE_IDLE;
 });
 
 const asManager = (id = 99) => ({ status: "authenticated" as const, user: manager({ id }) });
@@ -283,7 +304,7 @@ describe("the backups tab", () => {
     );
     expect(screen.getByTestId("settings-backup-status-29")).toHaveTextContent("Running");
     expect(screen.getByTestId("settings-backup-status-28")).toHaveTextContent("Succeeded");
-    expect(screen.getByText("2.0 MB")).toBeInTheDocument();
+    expect(within(screen.getByTestId("settings-backup-row-28")).getByText("2.0 MB")).toBeInTheDocument();
     expect(screen.getByTestId("settings-backups-manager-note")).toBeInTheDocument();
     expect(screen.queryByTestId("settings-backup-export-28")).not.toBeInTheDocument();
     expect(screen.queryByTestId("settings-backup-download-28")).not.toBeInTheDocument();
@@ -359,6 +380,129 @@ describe("the backups tab", () => {
     expect(screen.queryByTestId("settings-backup-destination-saved")).not.toBeInTheDocument();
     // Still editing: the refusal is shown beside the field the admin must correct.
     expect(screen.getByLabelText("Export directory")).toBeInTheDocument();
+  });
+
+  it("lists the dumps with size, time and hash, and gives a manager no restore controls", async () => {
+    serveSettings();
+    renderApp({ route: "/settings#backups", session: asManager() });
+
+    const row = await screen.findByTestId("settings-restore-file-eixnpos-20261214-220000.sql");
+    expect(row).toHaveTextContent("2.0 MB");
+    expect(row).toHaveTextContent("14 Dec 2026"); // the shop-timed write
+    expect(
+      screen.getByTestId("settings-restore-hash-eixnpos-20261214-220000.sql"),
+    ).toHaveTextContent("a".repeat(64));
+    expect(
+      screen.queryByTestId("settings-restore-run-eixnpos-20261214-220000.sql"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-restore-upload")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-restore-read-only")).toBeInTheDocument();
+  });
+
+  it("confirms a restore by naming the file and its size, and requires typing RESTORE", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const admin = manager({ id: 99, role: "ADMIN", display_name: "ADA ADMIN" });
+    renderApp({ route: "/settings#backups", session: { status: "authenticated", user: admin } });
+
+    await user.click(
+      await screen.findByTestId("settings-restore-run-eixnpos-20261214-220000.sql"),
+    );
+
+    const summary = screen.getByTestId("settings-restore-dialog-summary");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Restore eixnpos-20261214-220000.sql?");
+    expect(summary).toHaveTextContent("2.0 MB");
+    expect(summary).toHaveTextContent("every record made after it will be lost");
+
+    const confirm = screen.getByTestId("settings-restore-confirm");
+    expect(confirm).toBeDisabled();
+    const input = screen.getByLabelText("Type RESTORE to confirm");
+    await user.type(input, "RESTORE");
+    expect(confirm).toBeEnabled();
+
+    await user.click(confirm);
+    await waitFor(() => expect(posted.map((row) => row.path)).toContain("restore"));
+    expect(posted[0]).toEqual({
+      path: "restore",
+      body: { filename: "eixnpos-20261214-220000.sql", confirm: "RESTORE" },
+    });
+  });
+
+  it("shows the load in progress while maintenance mode is on", async () => {
+    restore = {
+      ...RESTORE_IDLE,
+      state: "RUNNING",
+      maintenance: true,
+      filename: "eixnpos-20261214-220000.sql",
+      started_at: new Date(Date.now() - 60 * 1000).toISOString(),
+      safety_dump: "eixnpos-20261214-220100.sql",
+    };
+    serveSettings();
+    const admin = manager({ id: 99, role: "ADMIN", display_name: "ADA ADMIN" });
+    renderApp({ route: "/settings#backups", session: { status: "authenticated", user: admin } });
+
+    expect(await screen.findByTestId("settings-restore-progress")).toHaveTextContent(
+      "eixnpos-20261214-220000.sql",
+    );
+    expect(screen.getByTestId("settings-restore-run-eixnpos-20261214-220000.sql")).toBeDisabled();
+  });
+
+  it("stops waiting on a load that never reported, and lets an admin try another", async () => {
+    restore = {
+      ...RESTORE_IDLE,
+      state: "RUNNING",
+      maintenance: true,
+      filename: "eixnpos-20261214-220000.sql",
+      started_at: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+      safety_dump: "eixnpos-20261214-220100.sql",
+    };
+    serveSettings();
+    const admin = manager({ id: 99, role: "ADMIN", display_name: "ADA ADMIN" });
+    renderApp({ route: "/settings#backups", session: { status: "authenticated", user: admin } });
+
+    const stalled = await screen.findByTestId("settings-restore-stalled");
+    expect(stalled).toHaveTextContent("did not finish");
+    expect(stalled).toHaveTextContent("maintenance mode");
+    expect(screen.queryByTestId("settings-restore-progress")).not.toBeInTheDocument();
+    expect(screen.getByTestId("settings-restore-run-eixnpos-20261214-220000.sql")).toBeEnabled();
+  });
+
+  it("states the verified figures after a load", async () => {
+    restore = {
+      ...RESTORE_IDLE,
+      state: "SUCCEEDED",
+      filename: "eixnpos-20261214-220000.sql",
+      finished_at: "2026-12-14T22:09:00+11:00",
+      safety_dump: "eixnpos-20261214-220100.sql",
+      sale_count: 1284,
+      last_sale_number: 1290,
+    };
+    serveSettings();
+    renderApp({ route: "/settings#backups", session: asManager() });
+
+    const outcome = await screen.findByTestId("settings-restore-outcome");
+    expect(outcome).toHaveTextContent("1284 sales, last sale number 1290");
+    expect(screen.queryByTestId("settings-restore-maintenance")).not.toBeInTheDocument();
+  });
+
+  it("reports a failed load with the safety dump and leaves the shop closed", async () => {
+    restore = {
+      ...RESTORE_IDLE,
+      state: "FAILED",
+      maintenance: true,
+      filename: "eixnpos-20261214-220000.sql",
+      safety_dump: "eixnpos-20261214-220100.sql",
+      error: "The restore did not complete: the load exited with status 1: Unknown database",
+    };
+    serveSettings();
+    renderApp({ route: "/settings#backups", session: asManager() });
+
+    expect(await screen.findByTestId("settings-restore-outcome")).toHaveTextContent(
+      "Unknown database",
+    );
+    const closed = screen.getByTestId("settings-restore-maintenance");
+    expect(closed).toHaveTextContent("maintenance mode");
+    expect(closed).toHaveTextContent("eixnpos-20261214-220100.sql");
   });
 });
 

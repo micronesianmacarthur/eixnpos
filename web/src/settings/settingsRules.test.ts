@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { backupRuns } from "../test/settings";
+import { backupRuns, RESTORE_IDLE } from "../test/settings";
 import {
   backupRunning,
   canWriteTab,
@@ -8,9 +8,15 @@ import {
   formatBytes,
   rateCell,
   readOnlyReason,
+  restoreOutcome,
+  restoreRunning,
+  restoreStalled,
   tabFromHash,
   tabsFor,
 } from "./settingsRules";
+
+/** A fixed instant for the restore's freshness rule, so "30 minutes" is testable. */
+const NOW = "2026-12-14T22:00:00+11:00";
 
 /**
  * The settings page's tab matrix and run-reading rules (app-settings PRD §4, §6; spec §5).
@@ -77,5 +83,71 @@ describe("the backup run list's reading rules", () => {
     expect(formatBytes(2 * 1024 * 1024)).toBe("2.0 MB");
     expect(rateCell("0.00")).toBe("0.00%");
     expect(rateCell(null)).toBe("No rate");
+  });
+});
+
+/**
+ * The restore's two sentences (app-settings PRD §6.6, ADR 0033 §5, §6): a success states the
+ * figures it verified, and a failure names the safety dump instead of claiming to have worked.
+ */
+describe("the restore panel's reading rules", () => {
+  it("says nothing before a restore and nothing while one is running", () => {
+    expect(restoreOutcome(null)).toBeNull();
+    expect(restoreOutcome({ ...RESTORE_IDLE })).toBeNull();
+    expect(restoreOutcome({ ...RESTORE_IDLE, state: "RUNNING" })).toBeNull();
+    expect(restoreRunning(null, false)).toBe(false);
+    expect(
+      restoreRunning(
+        { ...RESTORE_IDLE, state: "RUNNING", started_at: NOW },
+        false,
+        Date.parse(NOW),
+      ),
+    ).toBe(true);
+    expect(restoreRunning({ ...RESTORE_IDLE, state: "SUCCEEDED" }, true)).toBe(true);
+  });
+
+  it("stops waiting on a RUNNING record older than the server's window", () => {
+    const old = {
+      ...RESTORE_IDLE,
+      state: "RUNNING",
+      started_at: "2026-12-14T20:00:00+11:00",
+    };
+    const now = Date.parse("2026-12-14T22:00:00+11:00");
+    expect(restoreStalled(old, now)).toBe(true);
+    expect(restoreRunning(old, false, now)).toBe(false);
+    const fresh = { ...old, started_at: "2026-12-14T21:50:00+11:00" };
+    expect(restoreStalled(fresh, now)).toBe(false);
+    expect(restoreRunning(fresh, false, now)).toBe(true);
+    expect(restoreStalled({ ...RESTORE_IDLE, state: "FAILED" }, now)).toBe(false);
+  });
+
+  it("states the verified sale count and last sale number on success", () => {
+    expect(
+      restoreOutcome({
+        ...RESTORE_IDLE,
+        state: "SUCCEEDED",
+        filename: "eixnpos-20261214-220000.sql",
+        sale_count: 1284,
+        last_sale_number: 1290,
+      }),
+    ).toEqual({
+      tone: "success",
+      text: "Restored eixnpos-20261214-220000.sql. The shop returns to 1284 sales, last sale number 1290.",
+    });
+  });
+
+  it("names the safety dump on failure, and never reports a success", () => {
+    expect(
+      restoreOutcome({
+        ...RESTORE_IDLE,
+        state: "FAILED",
+        filename: "eixnpos-20261214-220000.sql",
+        safety_dump: "eixnpos-20261214-220100.sql",
+        error: "The restore did not complete: the load exited with status 1",
+      }),
+    ).toEqual({
+      tone: "error",
+      text: "The restore did not complete: the load exited with status 1 The safety dump is eixnpos-20261214-220100.sql.",
+    });
   });
 });

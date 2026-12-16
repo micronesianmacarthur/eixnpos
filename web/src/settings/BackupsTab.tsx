@@ -41,13 +41,17 @@ import {
   backupDownloadUrl,
   exportBackup,
   fetchBackupDestination,
+  fetchBackupFiles,
   fetchBackups,
+  fetchRestoreStatus,
+  startRestore,
   triggerBackup,
   updateBackupDestination,
   type BackupDestination,
   type BackupExport,
   type BackupRun,
 } from "./api";
+import { RestoreDialog, RestorePanel, type RestoreTarget } from "./RestorePanel";
 import { backupRunning, didNotFinish, formatBytes } from "./settingsRules";
 import { useDirtyReport } from "./useTabEdits";
 
@@ -82,6 +86,48 @@ export function BackupsTab({
 
   const triggerIntent = useIntentKey("backups.trigger");
   const exportIntent = useIntentKey("backups.export");
+
+  // The restore's two reads (close spec §6). The status polls, so a load started on this device or
+  // another one is visible while it runs — and a failure that leaves the shop closed stays visible
+  // after the request that caused it has finished (ADR 0033 §5).
+  const files = useResourceQuery("settingsBackupFiles", fetchBackupFiles);
+  const restoreState = useResourceQuery("settingsRestore", fetchRestoreStatus);
+  const restore = restoreState.data ?? null;
+  const [target, setTarget] = useState<RestoreTarget | null>(null);
+  const [typed, setTyped] = useState("");
+
+  const restoreRun = useMutation({
+    mutationFn: (chosen: RestoreTarget) =>
+      startRestore(
+        chosen.file !== undefined
+          ? { file: chosen.file, confirm: typed }
+          : { filename: chosen.name, confirm: typed },
+      ),
+    onSuccess: () => {
+      setTarget(null);
+      setTyped("");
+      void invalidateResources(
+        queryClient,
+        "settingsRestore",
+        "settingsBackupFiles",
+        "settingsBackups",
+        "dashboard",
+      );
+    },
+    onError: () => {
+      // The load may have failed with the shop left closed: re-read the flag so the sticky state
+      // and the safety dump's name are on screen, not just in the refusal.
+      setTarget(null);
+      setTyped("");
+      void invalidateResources(queryClient, "settingsRestore", "settingsBackupFiles");
+    },
+  });
+
+  const openRestore = (chosen: RestoreTarget) => {
+    restoreRun.reset();
+    setTyped("");
+    setTarget(chosen);
+  };
 
   const saveDestination = useMutation({
     mutationFn: () => updateBackupDestination(draftPath.trim()),
@@ -284,6 +330,20 @@ export function BackupsTab({
 
         <Divider />
 
+        <RestorePanel
+          role={role}
+          files={files.data?.files ?? null}
+          filesError={files.error}
+          filesPending={files.isPending}
+          onRetryFiles={() => void files.refetch()}
+          status={restore}
+          pending={restoreRun.isPending}
+          refusal={restoreRun.error}
+          onRestore={openRestore}
+        />
+
+        <Divider />
+
         {presented !== null && presented.surface !== "login" ? (
           <ErrorPanel error={trigger.error ?? exportRun.error} />
         ) : null}
@@ -396,6 +456,22 @@ export function BackupsTab({
           </Stack>
         </Stack>
       </Stack>
+
+      <RestoreDialog
+        target={target}
+        typed={typed}
+        pending={restoreRun.isPending}
+        onTyped={setTyped}
+        onCancel={() => {
+          setTarget(null);
+          setTyped("");
+        }}
+        onConfirm={() => {
+          if (target !== null) {
+            restoreRun.mutate(target);
+          }
+        }}
+      />
     </Paper>
   );
 }

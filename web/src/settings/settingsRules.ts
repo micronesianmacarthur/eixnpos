@@ -8,7 +8,7 @@
  */
 
 import type { Role } from "../auth/session";
-import type { BackupRun } from "./api";
+import type { BackupRun, RestoreStatus } from "./api";
 
 export type SettingsTab =
   | "business"
@@ -116,6 +116,74 @@ export function formatBytes(bytes: number | null): string {
 /** The trigger button is disabled while a run is `RUNNING` (PRD §6.2). */
 export function backupRunning(runs: readonly BackupRun[]): boolean {
   return runs.some((run) => run.status === "RUNNING");
+}
+
+// ------------------------------------------------------------------------------ the restore
+
+/** The word the confirmation requires, typed exactly (app-settings PRD §6.6, close spec §6). */
+export const RESTORE_CONFIRMATION = "RESTORE";
+
+/**
+ * How long a `RUNNING` record is believed to be a load in progress.
+ *
+ * Matches the server's own window (`close.services.restore.STALE_AFTER`, ten minutes — the same
+ * freshness rule the run list applies to a dump): past it, the process that started the load is
+ * gone — a reaped worker (ADR 0034 §5), a container restart — and the record is history. The shop
+ * stays closed either way; what changes is that the panel stops pretending to be waiting and lets
+ * the admin try another dump.
+ */
+export const RESTORE_STALE_AFTER_MS = 10 * 60 * 1000;
+
+/** Whether the last `RUNNING` record is old enough to be a load that did not finish. */
+export function restoreStalled(
+  status: Pick<RestoreStatus, "state" | "started_at"> | null,
+  nowMs: number,
+): boolean {
+  if (status?.state !== "RUNNING") {
+    return false;
+  }
+  const started = status.started_at === null ? Number.NaN : Date.parse(status.started_at);
+  return !Number.isFinite(started) || nowMs - started > RESTORE_STALE_AFTER_MS;
+}
+
+/** Whether a load is running: this screen's POST is in flight, or a fresh record says `RUNNING`. */
+export function restoreRunning(
+  status: Pick<RestoreStatus, "state" | "started_at"> | null,
+  pending: boolean,
+  nowMs: number = Date.now(),
+): boolean {
+  return pending || (status?.state === "RUNNING" && !restoreStalled(status, nowMs));
+}
+
+/**
+ * What the panel says about the last attempt: the verified figures, or the failure and its way back.
+ *
+ * The figures are the moment the shop returns to — the sale count and the last sale number read
+ * from the loaded database — so a successful restore states what it proved rather than "done"
+ * (close spec §6, ADR 0033 clause 6). A failure states the load did not complete and names the
+ * safety dump; the sticky maintenance banner beside it says the shop is still closed (§5).
+ */
+export function restoreOutcome(
+  status: Pick<
+    RestoreStatus,
+    "state" | "filename" | "sale_count" | "last_sale_number" | "error" | "safety_dump"
+  > | null,
+): { tone: "success" | "error"; text: string } | null {
+  if (status === null || status.state === "IDLE" || status.state === "RUNNING") {
+    return null;
+  }
+  const file = status.filename ?? "the backup";
+  if (status.state === "SUCCEEDED") {
+    const count = status.sale_count ?? 0;
+    const last = status.last_sale_number ?? 0;
+    return {
+      tone: "success",
+      text: `Restored ${file}. The shop returns to ${count} sales, last sale number ${last}.`,
+    };
+  }
+  const reason = status.error === null ? "the load did not complete." : status.error;
+  const safety = status.safety_dump === null ? "" : ` The safety dump is ${status.safety_dump}.`;
+  return { tone: "error", text: `${reason}${safety}` };
 }
 
 /** A category's rate-in-force cell: the 2dp string, or "No rate" (PRD §3). */
