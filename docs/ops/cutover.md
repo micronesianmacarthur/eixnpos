@@ -30,7 +30,7 @@ Shop closed for trading. Expect an evening, not a day.
 1. **Close the old till.** Take its final close/Z-report and record the last sale number. This is the boundary of the old ledger; nothing in this install will ever reference anything before it.
 2. **Physical count.** Count the shelf by product — every stocked product, with its parent/child packing in mind ([`../prd/inventory.md`](../prd/inventory.md) §4). Paper or phone, but one sheet.
 3. **Opening stock.** Import the CSV (`name, category, cost, qty, price, min_stock`) — products and their opening layers at the owner's cost in one audited batch. The import is all-or-nothing: a rejected row leaves nothing behind and the count still stands. For a catalogue already typed, use the manual opening-stock form per product instead.
-4. **Customers.** Create each customer carrying a balance with its **opening balance** (bounded by its credit limit), flag the owner account, and set the default credit limit in App Settings. Customers with no balance can be added later, during trading.
+4. **Customers.** Create each customer carrying a balance with its **opening balance** (bounded by its credit limit), flag the owner account, and set the default credit limit in App Settings. A customer cannot hold a credit limit until its **credit profile is enabled** — on-account sales refuse one without it — so tick that first, then set the limit. Customers with no balance can be added later, during trading.
 5. **Verification.** Start a stock adjustment over the stocked products and compare what the ledger now says with the count sheet. A sample of ten to twenty products is enough when the CSV was machine-generated; verify every line if the quantities were typed by hand. Differences should be zero — a non-zero difference is an entry error, found now rather than at the end of the first trading day.
 6. **First session.** Open a trading session with the opening float — the cash actually in the drawer at that moment.
 7. **Point of no return.** Everything above can be repeated. The moment a real sale is completed, the old till stays frozen: corrections from then on are voids, returns and stock adjustments, not a second go-live.
@@ -54,3 +54,11 @@ Shop closed for trading. Expect an evening, not a day.
 ## 6. What the shop walks away with on day one
 
 A ledger that describes only what happened after the count, a shelf that equals the ledger, every account customer's real balance, a first session with a known float, a dump copied off the machine — and a physical count that can be repeated any time, which is what the adjustments feature exists for.
+
+## 7. Rehearsal log
+
+One line per rehearsal, on a **fresh install from the image** — not a developer's machine, because the image is what the shop runs. A rehearsal that fails is a cutover that would have failed at 21:00 with the shop closed.
+
+| Date | What was rehearsed | Result | By |
+| --- | --- | --- | --- |
+| 2026-12-16 | The whole of §2 and §3 on a fresh `compose up` (empty database, MySQL 8.4.13, port 18091): `bootstrap-admin` typed at the console, Business Info, three categories, an 11-product opening-stock CSV (one new category), two customers with opening balances, the first session with a $40 float, one cash sale, a backup, and the first close | **Passed end to end**, with three notes: (a) `bootstrap-admin` is interactive on purpose and needs a TTY — `docker compose exec app` from a real terminal, not a piped script; (b) a customer refuses a credit limit until its credit profile is enabled (§3 step 4 now says so); (c) the seeded drawer carries both a `$1 coin` and a `$1` note, so check them against the actual drawer (§2 step 3). Verified: the CSV's 11 products matched the ledger exactly, the sale posted `$49.00`, the backup ran **inside the image** (105,254 bytes, on the host's export dir), and the close reconciled to `difference: 0.00` | Hermes |
