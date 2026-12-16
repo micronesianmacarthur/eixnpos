@@ -36,6 +36,7 @@ let createdProducts: unknown[] = [];
 let createdCategories: unknown[] = [];
 let renamedCategories: { id: string; body: unknown }[] = [];
 let archivedCategories: string[] = [];
+let prefillRequests: URL[] = [];
 
 function serveProducts(resolve: (url: URL) => Page<Product> = () => PRODUCT_PAGE): void {
   server.use(
@@ -74,6 +75,16 @@ beforeEach(() => {
   createdCategories = [];
   renamedCategories = [];
   archivedCategories = [];
+  prefillRequests = [];
+
+  // The product form's Suggested: $x hint reads this (PRD §1.3); the figure is the server's.
+  server.use(
+    http.get(apiUrl("/products/retail-prefill"), ({ request }) => {
+      const url = new URL(request.url);
+      prefillRequests.push(url);
+      return HttpResponse.json({ cost: url.searchParams.get("cost"), retail_price: "3.00" });
+    }),
+  );
 
   server.use(
     http.get(apiUrl("/categories"), ({ request }) => {
@@ -400,6 +411,72 @@ describe("the catalogue list", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByLabelText(/tax/i)).not.toBeInTheDocument();
     expect(within(dialog).queryByText(/tax category/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the server's suggested price beside retail and never fills the field (PRD §1.3)", async () => {
+    const user = userEvent.setup();
+    serveProducts();
+    renderApp({ route: "/inventory" });
+    await screen.findByTestId("catalogue");
+
+    await user.click(screen.getByTestId("new-product"));
+    const dialog = await screen.findByRole("dialog");
+    const cost = within(dialog).getByRole("textbox", { name: "Cost price" });
+    const retail = within(dialog).getByRole("textbox", { name: "Retail price" });
+
+    await user.type(cost, "3.20");
+    // The figure is the server's answer for the typed cost, not a margin the browser ran.
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("retail-suggestion")).toHaveTextContent("Suggested: $3.00"),
+    );
+    expect(prefillRequests.at(-1)?.searchParams.get("cost")).toBe("3.20");
+    // A label, never a write: the retail field still holds exactly what the operator typed.
+    expect(retail).toHaveValue("");
+
+    // Mid-word the cost is not a money string, so the server is not asked and the hint withdraws.
+    await user.clear(cost);
+    await user.type(cost, "abc");
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId("retail-suggestion")).not.toBeInTheDocument(),
+    );
+
+    // A refusal in the retail slot takes it; the suggestion never displaces the error.
+    await user.clear(cost);
+    await user.type(cost, "3.20");
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("retail-suggestion")).toBeInTheDocument(),
+    );
+    await user.type(retail, "abc");
+    await user.click(screen.getByTestId("new-product-save"));
+
+    expect(within(dialog).getByText("Enter an amount like 12.50.")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("retail-suggestion")).not.toBeInTheDocument();
+  });
+
+  it("shows no suggestion for a pass-through token, whose price is its cost (PRD §2.4)", async () => {
+    const user = userEvent.setup();
+    serveProducts();
+    renderApp({ route: "/inventory" });
+    await screen.findByTestId("catalogue");
+
+    await user.click(screen.getByTestId("new-product"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByLabelText("Kind"));
+    await user.click(await screen.findByRole("option", { name: "Non-stock" }));
+
+    // Off a token the hint is there, so its absence below is the flag's doing, not an empty cost.
+    await user.type(within(dialog).getByRole("textbox", { name: "Cost price" }), "3.20");
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("retail-suggestion")).toBeInTheDocument(),
+    );
+
+    await user.click(within(dialog).getByLabelText("Pass-through token (sold at cost)"));
+
+    // The slot states the rule instead of a margin the token does not have.
+    expect(
+      within(dialog).getByText("A pass-through token sells at cost — the price mirrors it."),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("retail-suggestion")).not.toBeInTheDocument();
   });
 });
 

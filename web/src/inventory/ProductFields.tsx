@@ -6,7 +6,10 @@
  * tax UI (PRD §1.2), so this component never renders one and `draftToPayload` never sends one.
  * Money is `type="text"` with `inputMode="decimal"` and validated as strings; the minimum stock is
  * a 3dp quantity and only offered for a stocked product. A pass-through token is a non-stock
- * product whose retail is its cost, so the retail input mirrors the cost and cannot drift.
+ * product whose retail is its cost, so the retail input mirrors the cost and cannot drift. The
+ * retail field also carries the server's **Suggested: $x** hint (PRD §1.3) — in its helper slot
+ * only when that slot has no error, and never for a pass-through token, whose margin is zero by
+ * rule (PRD §2.4).
  */
 
 import Box from "@mui/material/Box";
@@ -16,6 +19,7 @@ import MenuItem from "@mui/material/MenuItem";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import type { Category, ProductDraft, SupplierOption, SupplierRow } from "./api";
+import { RetailHint } from "./RetailHint";
 import { UppercaseTextField } from "../input/UppercaseTextField";
 
 /** Two columns above 1024 px, one below; the money row is three across on a wide screen. */
@@ -168,7 +172,11 @@ export function ProductFields({
           error={Boolean(errors.retail_price)}
           helperText={
             errors.retail_price ??
-            (passThrough ? "A pass-through token sells at cost — the price mirrors it." : undefined)
+            (passThrough ? (
+              "A pass-through token sells at cost — the price mirrors it."
+            ) : (
+              <RetailHint cost={draft.cost_price} />
+            ))
           }
           data-testid={`${idPrefix}-retail-price`}
         />

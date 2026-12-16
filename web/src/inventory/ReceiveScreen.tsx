@@ -48,7 +48,6 @@ import { presentApiError } from "../api/errors";
 import { useIntentKey } from "../api/idempotency";
 import { invalidateResources, useResourceQuery } from "../api/query";
 import { UppercaseTextField } from "../input/UppercaseTextField";
-import { isMoneyString } from "../money/money";
 import { Money } from "../money/Money";
 import { formatQuantity } from "../quantity/quantity";
 import { useDebouncedValue } from "../sale/useDebouncedValue";
@@ -56,10 +55,10 @@ import { formatShopDateTime } from "../time/time";
 import { fetchSupplierOptions } from "../suppliers/api";
 import { SupplierQuickCreate } from "../suppliers/SupplierQuickCreate";
 import { CategoryQuickCreate } from "./CategoryQuickCreate";
+import { RetailHint } from "./RetailHint";
 import {
   fetchCategories,
   searchProducts,
-  fetchRetailPrefill,
   type Category,
   type CategoryOption,
   type Product,
@@ -902,25 +901,6 @@ function LineProductSearch({
         </List>
       ) : null}
     </Stack>
-  );
-}
-
-/** The default margin's suggestion, from the server, beside the retail input (PRD §2.6). */
-function RetailHint({ cost }: { cost: string }) {
-  const debounced = useDebouncedValue(cost.trim(), 300);
-  const hint = useResourceQuery(
-    "retailPrefill",
-    () => fetchRetailPrefill(debounced),
-    { cost: debounced },
-    { enabled: isMoneyString(debounced) },
-  );
-  if (!hint.data) {
-    return null;
-  }
-  return (
-    <span data-testid="retail-suggestion">
-      Suggested: <Money amount={hint.data.retail_price} />
-    </span>
   );
 }
 

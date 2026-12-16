@@ -36,6 +36,7 @@ let movementRequests: URL[] = [];
 let patchBodies: unknown[] = [];
 let archiveBodies: unknown[] = [];
 let restoreBodies: unknown[] = [];
+let prefillRequests: URL[] = [];
 let productReads = 0;
 
 /** Serve one product and its two stock cards; `current` lets a write change the next read. */
@@ -129,7 +130,17 @@ beforeEach(() => {
   patchBodies = [];
   archiveBodies = [];
   restoreBodies = [];
+  prefillRequests = [];
   productReads = 0;
+
+  // The edit form's Suggested: $x hint reads this (PRD §1.3); the figure is the server's.
+  server.use(
+    http.get(apiUrl("/products/retail-prefill"), ({ request }) => {
+      const url = new URL(request.url);
+      prefillRequests.push(url);
+      return HttpResponse.json({ cost: url.searchParams.get("cost"), retail_price: "3.00" });
+    }),
+  );
 
   server.use(
     http.get(apiUrl("/categories"), () =>
@@ -365,6 +376,70 @@ describe("the product page", () => {
       version: 3,
     });
     expect(await screen.findByTestId("product-card")).toHaveTextContent("BOTTLED WATER");
+  });
+
+  it("shows the server's suggested price beside retail without writing it (PRD §1.3)", async () => {
+    const user = userEvent.setup();
+    serveDetail(STOCKED);
+    renderApp({ route: "/inventory/products/42?edit=1" });
+
+    const form = await screen.findByTestId("edit-form");
+    const cost = within(form).getByRole("textbox", { name: "Cost price" });
+    const retail = within(form).getByRole("textbox", { name: "Retail price" });
+
+    // The seeded cost asks on its own; the figure is the server's, not a margin the browser ran.
+    await waitFor(() =>
+      expect(within(form).getByTestId("retail-suggestion")).toHaveTextContent("Suggested: $3.00"),
+    );
+    expect(prefillRequests.at(-1)?.searchParams.get("cost")).toBe("1.20");
+    // A label, never a write: the stored price is still what the field holds.
+    expect(retail).toHaveValue("2.00");
+
+    // Mid-word the cost is not a money string, so the server is not asked and the hint withdraws.
+    await user.clear(cost);
+    await user.type(cost, "abc");
+    await waitFor(() =>
+      expect(within(form).queryByTestId("retail-suggestion")).not.toBeInTheDocument(),
+    );
+
+    // A refusal in the retail slot takes it; the suggestion never displaces the error.
+    await user.clear(cost);
+    await user.type(cost, "1.20");
+    await waitFor(() =>
+      expect(within(form).getByTestId("retail-suggestion")).toBeInTheDocument(),
+    );
+    await user.clear(retail);
+    await user.type(retail, "abc");
+    await user.click(screen.getByTestId("save-product"));
+
+    expect(within(form).getByText("Enter an amount like 12.50.")).toBeInTheDocument();
+    expect(within(form).queryByTestId("retail-suggestion")).not.toBeInTheDocument();
+  });
+
+  it("shows no suggestion for a pass-through token (PRD §2.4)", async () => {
+    const user = userEvent.setup();
+    serveDetail(PASS_THROUGH);
+    renderApp({ route: "/inventory/products/45?edit=1" });
+
+    const form = await screen.findByTestId("edit-form");
+    // It is a token at load: the slot states the rule, not a margin the token does not have.
+    expect(
+      within(form).getByText("A pass-through token sells at cost — the price mirrors it."),
+    ).toBeInTheDocument();
+    expect(within(form).queryByTestId("retail-suggestion")).not.toBeInTheDocument();
+
+    // Off the flag its cost is a money string and the hint appears, so the absence was the flag.
+    await user.click(within(form).getByLabelText("Pass-through token (sold at cost)"));
+    await waitFor(() =>
+      expect(within(form).getByTestId("retail-suggestion")).toHaveTextContent("Suggested: $3.00"),
+    );
+
+    // Back on, the suggestion withdraws again and the rule takes the slot.
+    await user.click(within(form).getByLabelText("Pass-through token (sold at cost)"));
+    expect(within(form).queryByTestId("retail-suggestion")).not.toBeInTheDocument();
+    expect(
+      within(form).getByText("A pass-through token sells at cost — the price mirrors it."),
+    ).toBeInTheDocument();
   });
 
   it("answers a stale save with the 409 panel and Refresh re-reads the row", async () => {
