@@ -20,7 +20,14 @@ from rest_framework.test import APIClient
 
 from eixnpos.apps.app_settings.models import TaxCategory
 from eixnpos.apps.inventory import services
-from eixnpos.apps.inventory.models import Category, FifoLayer, Product, Source, StockMovement
+from eixnpos.apps.inventory.models import (
+    Category,
+    CategoryAuditEntry,
+    FifoLayer,
+    Product,
+    Source,
+    StockMovement,
+)
 from eixnpos.apps.users.models import Role, User
 
 pytestmark = pytest.mark.django_db
@@ -210,7 +217,7 @@ def test_dry_run_reports_each_row_verdict_and_names_the_failing_field():
         [
             "Green Tea,BEVERAGES,abc,10,2.00,3",
             "Crisps,BEVERAGES,0.75,4,1.50,0",
-            "Mystery,NOWHERE,1.00,1,2.00,0",
+            "Mystery,BEVERAGES,1.00,1,abc,0",
         ]
     )
 
@@ -221,6 +228,7 @@ def test_dry_run_reports_each_row_verdict_and_names_the_failing_field():
     first, second, third = response.data["rows"]
     assert first["line"] == 1
     assert first["errors"] == [{"field": "cost", "message": "Enter a number."}]
+    assert first["new_category"] is None and first["similar_to"] is None
     assert second["line"] == 2 and second["errors"] == []
     assert second["values"] == {
         "name": "Crisps",
@@ -230,13 +238,82 @@ def test_dry_run_reports_each_row_verdict_and_names_the_failing_field():
         "price": "1.50",
         "min_stock": "0",
     }
-    assert third["errors"] == [
-        {
-            "field": "category",
-            "message": "the category NOWHERE does not exist; create it first.",
-        }
-    ]
+    assert third["errors"] == [{"field": "price", "message": "Enter a number."}]
+    assert response.data["new_categories"] == []
     assert Product.objects.count() == 0
+
+
+def test_an_unknown_category_previews_clean_and_commits_once(tmp_path):
+    """§9 CSV categories: the preview names the category, and the commit creates it once."""
+    manager = make_user()
+    api = signed_in(manager)
+    make_category("BEVERAGE")
+    content = csv_bytes(
+        [
+            "Green Tea,BEVERAGES,1.20,10,2.00,3",
+            "Apple Juice,BEVERAGES,2.00,4,3.50,0",
+            "Crisps,SNACKS,0.75,4,1.50,0",
+        ]
+    )
+
+    preview = post_import(api, content, dry_run=True)
+
+    assert preview.status_code == 200
+    assert (preview.data["ok_count"], preview.data["error_count"]) == (3, 0)
+    assert preview.data["new_categories"] == [
+        {"name": "BEVERAGES", "similar_to": "BEVERAGE"},
+        {"name": "SNACKS"},
+    ]
+    assert [row["new_category"] for row in preview.data["rows"]] == [
+        "BEVERAGES",
+        "BEVERAGES",
+        "SNACKS",
+    ]
+    assert preview.data["rows"][0]["similar_to"] == "BEVERAGE"
+    assert preview.data["rows"][2]["similar_to"] is None
+    assert Category.objects.count() == 1, "a dry run creates nothing"
+
+    committed = post_import(api, content, key="csv-new-category")
+
+    assert committed.status_code == 200
+    assert committed.data["line_count"] == 3
+    assert committed.data["new_categories"] == preview.data["new_categories"]
+    assert set(Category.objects.values_list("name", flat=True)) == {
+        "BEVERAGE",
+        "BEVERAGES",
+        "SNACKS",
+    }
+    assert CategoryAuditEntry.objects.count() == 2
+    assert set(CategoryAuditEntry.objects.values_list("action", "reason", "source")) == {
+        ("created", services.CATEGORY_IMPORT_REASON, "opening_stock_import")
+    }
+
+    replay = post_import(api, content, key="csv-new-category")
+
+    assert replay.data["replayed"] is True
+    assert Category.objects.count() == 3, "the same file replayed creates no second category"
+    assert CategoryAuditEntry.objects.count() == 2
+
+
+def test_a_refused_commit_carries_the_new_categories_its_ready_rows_would_add():
+    """§7: the 422 keeps the preview whole — the rows and the categories a clean row adds.
+
+    A refused row adds nothing (it is not imported), so the name only a refused row mentions is
+    absent from the list until that row is fixed; the rows that are ready still name theirs.
+    """
+    manager = make_user()
+    api = signed_in(manager)
+    content = csv_bytes(["Green Tea,BOTTLED,1.20,10,2.00,3", "Zero Qty,SNACKS,1.00,0,2.00,0"])
+
+    response = post_import(api, content)
+
+    assert response.status_code == 422
+    fields = response.data["error"]["fields"]
+    assert fields["new_categories"] == [{"name": "BOTTLED"}]
+    assert fields["rows"][0]["new_category"] == "BOTTLED"
+    assert fields["rows"][1]["new_category"] is None
+    assert Category.objects.count() == 0, "a refused file creates no category"
+    assert CategoryAuditEntry.objects.count() == 0
 
 
 def test_a_file_with_one_bad_row_commits_nothing_and_the_refusal_keeps_the_preview():
@@ -362,7 +439,7 @@ def test_csv_import_and_template_are_manager_admin_only():
     ("rows", "expected"),
     [
         (["Green Tea,BEVERAGES,abc,1,2.00,0"], (1, "cost")),
-        (["Green Tea,NOWHERE,1.00,1,2.00,0"], (1, "category")),
+        ([",BEVERAGES,1.00,1,2.00,0"], (1, "name")),
         (["Green Tea,BEVERAGES,1.00,0,2.00,0"], (1, "qty")),
         (["Green Tea,BEVERAGES,1.00,1,2.00,"], (1, "min_stock")),
         (["Green Tea,BEVERAGES,1.00,1,,0"], (1, "price")),

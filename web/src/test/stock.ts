@@ -245,7 +245,8 @@ export const OPENING_RESULT: OpeningStockResult = {
 
 /**
  * A clean dry run, as `services.opening_stock_import` answers it: the row's own cells and no
- * errors. `line` is the 1-based data row, so it matches the spreadsheet.
+ * errors, both categories already in the catalogue so nothing is added (PRD §5). `line` is the
+ * 1-based data row, so it matches the spreadsheet.
  */
 export const OPENING_PREVIEW: OpeningStockPreview = {
   rows: [
@@ -260,6 +261,8 @@ export const OPENING_PREVIEW: OpeningStockPreview = {
         min_stock: "3",
       },
       errors: [],
+      new_category: null,
+      similar_to: null,
     },
     {
       line: 2,
@@ -272,8 +275,51 @@ export const OPENING_PREVIEW: OpeningStockPreview = {
         min_stock: "0",
       },
       errors: [],
+      new_category: null,
+      similar_to: null,
     },
   ],
+  new_categories: [],
+  ok_count: 2,
+  error_count: 0,
+};
+
+/**
+ * A file that adds two categories, one of them a near neighbour of an existing one (PRD §5): the
+ * server names both, warns about `BEVERAGES`, and still counts every row ready.
+ */
+export const OPENING_PREVIEW_NEW: OpeningStockPreview = {
+  rows: [
+    {
+      line: 1,
+      values: {
+        name: "Green Tea",
+        category: "BEVERAGES",
+        cost: "1.20",
+        qty: "10",
+        price: "2.00",
+        min_stock: "3",
+      },
+      errors: [],
+      new_category: "BEVERAGES",
+      similar_to: "BEVERAGE",
+    },
+    {
+      line: 2,
+      values: {
+        name: "Crisps",
+        category: "SNACKS",
+        cost: "0.75",
+        qty: "4",
+        price: "1.50",
+        min_stock: "0",
+      },
+      errors: [],
+      new_category: "SNACKS",
+      similar_to: null,
+    },
+  ],
+  new_categories: [{ name: "BEVERAGES", similar_to: "BEVERAGE" }, { name: "SNACKS" }],
   ok_count: 2,
   error_count: 0,
 };
@@ -286,20 +332,23 @@ export const OPENING_PREVIEW_DIRTY: OpeningStockPreview = {
       line: 2,
       values: {
         name: "Mystery Item",
-        category: "NOWHERE",
-        cost: "1.00",
+        category: "BEVERAGES",
+        cost: "abc",
         qty: "1",
         price: "2.00",
         min_stock: "0",
       },
       errors: [
         {
-          field: "category",
-          message: "the category NOWHERE does not exist; create it first.",
+          field: "cost",
+          message: "Enter a number.",
         },
       ],
+      new_category: null,
+      similar_to: null,
     },
   ],
+  new_categories: [],
   ok_count: 1,
   error_count: 1,
 };
@@ -307,6 +356,7 @@ export const OPENING_PREVIEW_DIRTY: OpeningStockPreview = {
 /** The batch a commit reports: the two products, their quantities and the batch's total cost. */
 export const OPENING_COMMIT: OpeningStockCommit = {
   rows: OPENING_PREVIEW.rows,
+  new_categories: OPENING_PREVIEW.new_categories,
   ok_count: 2,
   error_count: 0,
   committed: true,

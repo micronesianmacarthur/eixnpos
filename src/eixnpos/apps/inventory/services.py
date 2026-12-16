@@ -71,6 +71,7 @@ from eixnpos.core.pagination import DEFAULT_PAGE_SIZE, paginate
 from . import errors, validation
 from .models import (
     Category,
+    CategoryAuditEntry,
     Direction,
     FifoLayer,
     InventoryAuditEntry,
@@ -112,6 +113,13 @@ MAPPING_ROLES = ("MANAGER", "ADMIN")
 
 #: The opening-stock CSV columns, in PRD §5's order. The command refuses a file missing any.
 OPENING_STOCK_COLUMNS = ("name", "category", "cost", "qty", "price", "min_stock")
+
+#: The reason on every category the CSV import creates, and the two thresholds that make a name
+#: "similar" to an existing one: the same first four characters, an edit distance of two or less
+#: (PRD §5, spec §6).
+CATEGORY_IMPORT_REASON = "opening-stock import"
+_SIMILAR_PREFIX = 4
+_SIMILAR_DISTANCE = 2
 
 #: The fields a create may write. Stock and lifecycle are not among them: `on_hand_qty` comes
 #: from receiving/opening stock, and `is_active` changes only through archive and restore.
@@ -1843,11 +1851,18 @@ def _apply_master_update(
 
 @dataclass(frozen=True, slots=True)
 class _OpeningRow:
-    """One cleaned CSV row: the product to create and the layer its quantity lands on."""
+    """One cleaned CSV row: the product to create and the layer its quantity lands on.
+
+    The row carries the category's **name** as well as the resolved `Category`, because an
+    unknown name is created by the commit rather than refused (PRD §5): `category` is `None` for
+    a name the file adds, and that name is what the commit creates once. One plan drives both the
+    preview and the commit, so neither can disagree about which categories a file brings.
+    """
 
     row: int
     name: str
-    category: Category
+    category: Category | None
+    category_name: str
     cost: Decimal
     qty: Decimal
     price: Decimal
@@ -1931,12 +1946,18 @@ class OpeningStockRowVerdict:
     spreadsheet. `values` is the six cells as typed, so the preview shows the file's own figures
     beside the verdict; `plan` is the cleaned plan entry and is present only on a clean row, which
     is what lets the commit reuse the preview's work instead of validating a second time.
+
+    `new_category` is the name this row makes the import create, and `similar_to` the existing
+    category it resembles — the warning the preview shows, never a refusal (PRD §5). Both stay
+    `None` on a refused row: a row that is not imported adds nothing.
     """
 
     line: int
     values: dict[str, str]
     errors: tuple[OpeningStockRowError, ...] = ()
     plan: _OpeningRow | None = None
+    new_category: str | None = None
+    similar_to: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -1951,7 +1972,23 @@ class OpeningStockRowVerdict:
             "line": self.line,
             "values": dict(self.values),
             "errors": [error.as_dict() for error in self.errors],
+            "new_category": self.new_category,
+            "similar_to": self.similar_to,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class NewCategory:
+    """One category the file will add, as the preview lists it above the rows (PRD §5)."""
+
+    name: str
+    similar_to: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": self.name}
+        if self.similar_to is not None:
+            payload["similar_to"] = self.similar_to
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -2000,6 +2037,17 @@ class OpeningStockImport:
     @property
     def total_cost(self) -> Decimal:
         return quantize_money(sum((line.line_cost for line in self.lines), Decimal("0.00")))
+
+    @property
+    def new_categories(self) -> tuple[NewCategory, ...]:
+        """The categories the file adds, in first-appearance order (PRD §5, spec §7).
+
+        Derived from the verdicts rather than tracked beside them, so the preview, the commit and
+        `manage.py` all read the same answer: a row that adds a name contributes it once, at the
+        position of its first row; a refused row contributes nothing, because it is not imported;
+        and a replay (no verdicts) adds nothing.
+        """
+        return _new_category_plan(self.rows)
 
 
 def parse_opening_stock_csv(content: bytes) -> tuple[list[dict[str, str]], str]:
@@ -2056,9 +2104,13 @@ def validate_opening_stock_rows(
         raise TypeError("rows must be an iterable of column mappings")
 
     verdicts: list[OpeningStockRowVerdict] = []
-    seen: dict[tuple[int, str], int] = {}
-    known_names: dict[int, set[str]] = {}
-    categories: dict[str, Category | None] = {}
+    seen: dict[tuple[str, str], int] = {}
+    known_names: dict[str, set[str]] = {}
+    # The catalogue, keyed by upper-cased name: one read answers both "does this name exist?" and
+    # "what does a new name look like?" for every row (PRD §5's similarity warning).
+    categories: dict[str, Category | None] = {
+        category.name.upper(): category for category in Category.objects.all()
+    }
 
     for index, raw in enumerate(rows, start=1):
         verdict = _opening_verdict(index, raw, categories)
@@ -2105,10 +2157,11 @@ def opening_stock_import(
                 [verdict.as_dict() for verdict in verdicts],
                 result.ok_count,
                 result.error_count,
+                new_categories=[category.as_dict() for category in result.new_categories],
             )
 
         plan = [cast(_OpeningRow, verdict.plan) for verdict in verdicts]
-        products = _commit_plan(actor, plan)
+        products = _commit_plan(actor, plan, batch=digest)
         claim.complete(products[0])
 
     return OpeningStockImport(
@@ -2131,31 +2184,44 @@ def import_opening_stock_rows(actor: Any, rows: Iterable[Mapping[str, Any]]) -> 
     """Create one stocked product and its opening layer per CSV row, all or nothing (§6).
 
     Rows carry the six columns of `OPENING_STOCK_COLUMNS` as strings (the command has parsed and
-    stripped them). The import is **create-only** (decision I4): an unknown or archived category
-    is an error rather than an auto-create, a name that already exists in that category — in the
-    file or in the catalogue, archived included — is refused, and the whole file is one
-    transaction, so a bad row leaves no product, no layer and no movement behind.
+    stripped them). The import is **create-only** (decision I4): a category the file names and
+    the catalogue does not have is created here, once per name, and audited; an **archived**
+    category is still an error. A name that already exists in that category — in the file or in
+    the catalogue, archived included — is refused, and the whole file is one transaction, so a
+    bad row leaves no product, no category, no layer and no movement behind.
 
     `errors.OpeningStockImportError` names the 1-based data row (the header is line 1) and the
     column at fault; the command renders it as a `CommandError`, and a caller that runs the import
     from code gets the same detail. The command claims `inventory.opening_stock` around this call
-    (its default key is the file's digest); a direct caller owns its own guard.
+    (its default key is the file's digest); a direct caller owns its own guard. There is no file
+    here, so the categories this path creates carry no batch.
     """
     return _commit_plan(actor, _plan_opening_rows(rows))
 
 
-def _commit_plan(actor: Any, plan: list[_OpeningRow]) -> list[Product]:
-    """Write a validated plan: one product, layer and movement per row, in one transaction."""
+def _commit_plan(actor: Any, plan: list[_OpeningRow], *, batch: str | None = None) -> list[Product]:
+    """Write a validated plan: the categories it adds, then one product per row, in one transaction.
+
+    PRD §5: the categories the file names are created **once per distinct name, before the
+    products that reference them, inside this transaction**, so a row that fails while writing
+    takes the categories with it. Each creation is audited against the operator, the category, the
+    reason `CATEGORY_IMPORT_REASON` and the batch — the file's digest, the same identity the
+    replay guard keys on, so the trail names which import a name came in.
+    """
     posted_at = timezone.now()
     products: list[Product] = []
     with transaction.atomic():
+        created = _resolve_import_categories(actor, plan, batch)
         for row in plan:
+            category = (
+                row.category if row.category is not None else created[row.category_name.upper()]
+            )
             product = create_product(
                 actor,
                 {
                     "name": row.name,
                     "kind": Product.Kind.STOCKED,
-                    "category": row.category.pk,
+                    "category": category.pk,
                     "cost_price": row.cost,
                     "retail_price": row.price,
                     "min_stock_level": row.min_stock,
@@ -2171,6 +2237,35 @@ def _commit_plan(actor: Any, plan: list[_OpeningRow]) -> list[Product]:
             )
             products.append(product)
     return products
+
+
+def _resolve_import_categories(
+    actor: Any, plan: list[_OpeningRow], batch: str | None
+) -> dict[str, Category]:
+    """Resolve or create every category the plan names, keyed by its upper-cased name (§6).
+
+    The commit re-resolves rather than trusting an id the preview held: a name the catalogue
+    gained between preview and commit is used, not duplicated, and only a name still missing is
+    created — and audited — here.
+    """
+    resolved: dict[str, Category] = {}
+    for row in plan:
+        key = row.category_name.upper()
+        if row.category is not None or key in resolved:
+            continue
+        category = Category.objects.filter(name__iexact=row.category_name).first()
+        if category is None:
+            category = _create_category(row.category_name)
+            CategoryAuditEntry.record(
+                actor,
+                "created",
+                category,
+                reason=CATEGORY_IMPORT_REASON,
+                source=CategoryAuditEntry.Source.OPENING_STOCK_IMPORT,
+                batch=batch,
+            )
+        resolved[key] = category
+    return resolved
 
 
 def _plan_opening_rows(rows: Iterable[Mapping[str, Any]]) -> list[_OpeningRow]:
@@ -2196,36 +2291,43 @@ def _plan_opening_rows(rows: Iterable[Mapping[str, Any]]) -> list[_OpeningRow]:
 def _check_opening_duplicate(
     verdict: OpeningStockRowVerdict,
     plan: _OpeningRow,
-    seen: dict[tuple[int, str], int],
-    known_names: dict[int, set[str]],
+    seen: dict[tuple[str, str], int],
+    known_names: dict[str, set[str]],
 ) -> OpeningStockRowVerdict:
     """Refuse a name that repeats in the file or already exists in that category (PRD §5).
 
     Create-only means no silent merge: a match against the catalogue — archived rows included —
-    is an error, not an update.
+    is an error, not an update. The category half of the key is its name, not its id, because a
+    category the file adds has no id until the commit creates it; the name is what the import
+    groups by either way.
     """
-    key = (plan.category.pk, normalise_name(plan.name))
+    category_key = plan.category_name.upper()
+    # An existing category is named as the catalogue stores it; one the file adds as it will be
+    # created (uppercased), so both messages read the way the screen shows the name.
+    label = plan.category.name if plan.category is not None else category_key
+    key = (category_key, normalise_name(plan.name))
     first = seen.get(key)
     if first is not None:
         return verdict.refused(
             OpeningStockRowError(
                 "name",
-                f"{plan.name} already appears on row {first} in category {plan.category.name}.",
+                f"{plan.name} already appears on row {first} in category {label}.",
             )
         )
-    names = known_names.get(plan.category.pk)
+    names = known_names.get(category_key)
     if names is None:
-        names = {
-            normalise_name(product.name)
-            for product in Product.objects.filter(category=plan.category).only("name")
-        }
-        known_names[plan.category.pk] = names
+        names = set()
+        if plan.category is not None:
+            names = {
+                normalise_name(product.name)
+                for product in Product.objects.filter(category=plan.category).only("name")
+            }
+        known_names[category_key] = names
     if key[1] in names:
         return verdict.refused(
             OpeningStockRowError(
                 "name",
-                f"{plan.name} already exists in category {plan.category.name}; "
-                "the import is create-only.",
+                f"{plan.name} already exists in category {label}; the import is create-only.",
             )
         )
     seen[key] = verdict.line
@@ -2236,7 +2338,12 @@ def _check_opening_duplicate(
 def _opening_verdict(
     index: int, raw: Mapping[str, Any], categories: dict[str, Category | None]
 ) -> OpeningStockRowVerdict:
-    """Clean one CSV row, keeping **every** field error it produced (PRD §5's preview)."""
+    """Clean one CSV row, keeping **every** field error it produced (PRD §5's preview).
+
+    `categories` is the catalogue keyed by upper-cased name, read once per pass. An unknown name
+    is not an error any more: the verdict carries the plan with `new_category` set and, when the
+    name has a near neighbour, `similar_to` — the warning that never blocks (PRD §5).
+    """
     if not isinstance(raw, Mapping):
         return OpeningStockRowVerdict(
             index, {}, (OpeningStockRowError(None, "the row is not a mapping"),)
@@ -2266,22 +2373,21 @@ def _opening_verdict(
     )
 
     category: Category | None = None
+    new_category: str | None = None
+    similar_to: str | None = None
     if category_name is not None:
-        key = category_name.upper()
-        if key not in categories:
-            categories[key] = Category.objects.filter(name__iexact=category_name).first()
-        category = categories[key]
+        stored = category_name.upper()
+        category = categories.get(stored)
         if category is None:
-            found.append(
-                OpeningStockRowError(
-                    "category", f"the category {category_name} does not exist; create it first."
-                )
-            )
+            # PRD §5: the import creates a name the catalogue does not have — once, in the same
+            # transaction as the products. A name that looks like an existing one is flagged.
+            new_category = stored
+            similar_to = _similar_category(stored, _catalogue_names(categories))
         elif category.is_archived:
             found.append(
                 OpeningStockRowError(
                     "category",
-                    f"the category {category.name} is archived; choose an active one.",
+                    f"the category {category.name} is archived; restore it in Inventory first.",
                 )
             )
 
@@ -2295,12 +2401,15 @@ def _opening_verdict(
         _OpeningRow(
             row=index,
             name=cast(str, name),
-            category=cast(Category, category),
+            category=category,
+            category_name=cast(str, category_name),
             cost=cast(Decimal, cost),
             qty=cast(Decimal, qty),
             price=cast(Decimal, price),
             min_stock=cast(Decimal, min_stock),
         ),
+        new_category,
+        similar_to,
     )
 
 
@@ -2311,6 +2420,73 @@ def _opening_field(found: list[OpeningStockRowError], column: str, clean: Callab
     except ValidationError as exc:
         found.append(OpeningStockRowError(column, _validation_message(exc)))
         return None
+
+
+def _catalogue_names(categories: Mapping[str, Category | None]) -> list[str]:
+    """The names the catalogue already has — the neighbours a new name is measured against."""
+    return [name for name, category in categories.items() if category is not None]
+
+
+def _similar_category(name: str, existing_names: Iterable[str]) -> str | None:
+    """The existing category a new name looks like, or `None` — a warning, never a refusal (§6).
+
+    Two cleaned names are similar when they share their first four characters **and** their edit
+    distance is at most two: `BEVERAGES` beside `BEVERAGE` and `SPICES` beside `SPICE` warn,
+    `BREAD` beside `BED` does not (three characters cannot share a four-character prefix). The
+    nearest neighbour wins, alphabetical order breaking a tie, so the same file warns the same
+    way every time it is previewed.
+    """
+    cleaned = name.strip().upper()
+    best: tuple[int, str] | None = None
+    for candidate in existing_names:
+        other = candidate.strip().upper()
+        if other == cleaned:
+            continue
+        if len(other) < _SIMILAR_PREFIX or len(cleaned) < _SIMILAR_PREFIX:
+            continue
+        if other[:_SIMILAR_PREFIX] != cleaned[:_SIMILAR_PREFIX]:
+            continue
+        distance = _edit_distance(cleaned, other)
+        if distance > _SIMILAR_DISTANCE:
+            continue
+        if best is None or (distance, other) < best:
+            best = (distance, other)
+    return None if best is None else best[1]
+
+
+def _edit_distance(left: str, right: str) -> int:
+    """Levenshtein distance between two strings, one row of the matrix at a time."""
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    previous = list(range(len(right) + 1))
+    for row, character in enumerate(left, start=1):
+        current = [row]
+        for column, other in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (character != other),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _new_category_plan(rows: Iterable[OpeningStockRowVerdict]) -> tuple[NewCategory, ...]:
+    """The distinct categories a clean file adds, in first-appearance order (PRD §5, spec §7)."""
+    seen: set[str] = set()
+    plan: list[NewCategory] = []
+    for row in rows:
+        if not row.ok or row.new_category is None or row.new_category in seen:
+            continue
+        seen.add(row.new_category)
+        plan.append(NewCategory(row.new_category, row.similar_to))
+    return tuple(plan)
 
 
 def normalise_name(name: str) -> str:

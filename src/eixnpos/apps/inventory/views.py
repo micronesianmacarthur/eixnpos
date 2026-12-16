@@ -222,10 +222,13 @@ class OpeningStockImportView(APIView):
     `?dry_run=1` answers the per-row verdicts and writes nothing; a plain POST commits the same
     file all-or-nothing in one transaction. Both modes call `services.opening_stock_import`, so
     the preview and the commit are one validation pass and the screen's Commit cannot fail for a
-    reason the preview had the information to show. A refused file answers `422
-    opening_stock_invalid` carrying the same `rows`, which is what keeps the preview on screen;
-    re-submitting a file that already committed answers `replayed: true` with an empty batch,
-    because the run is idempotent under `inventory.opening_stock` (§6).
+    reason the preview had the information to show. `new_categories` lists the distinct category
+    names the file adds (with `similar_to` where a name has a near neighbour), so the operator
+    sees the catalogue the file will create before committing (PRD §5). A refused file answers
+    `422 opening_stock_invalid` carrying the same `rows` and `new_categories`, which is what
+    keeps the preview on screen; re-submitting a file that already committed answers
+    `replayed: true` with an empty batch, because the run is idempotent under
+    `inventory.opening_stock` (§6).
 
     This screen is manager/admin (PRD "Users and permissions": Opening stock), so the route is
     as well — the client parses nothing and never decides a verdict.
@@ -253,6 +256,7 @@ class OpeningStockImportView(APIView):
 
         payload: dict[str, Any] = {
             "rows": [row.as_dict() for row in result.rows],
+            "new_categories": [category.as_dict() for category in result.new_categories],
             "ok_count": result.ok_count,
             "error_count": result.error_count,
         }
