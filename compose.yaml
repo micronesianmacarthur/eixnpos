@@ -1,0 +1,88 @@
+# The shop's install: one app container and one database, started together by one command
+# (ADR 0026, docs/ops/deployment.md §1-§4). This file is the source of truth for both services —
+# the runbooks in docs/ops/ describe what it does, not something an operator has to improvise.
+#
+# No secret is written here: `.env` beside this file holds the six values ADR 0028 names, and the
+# `${VAR:?}` forms make a missing one a refusal to start instead of a default that ships.
+#
+#   docker compose build && docker compose up -d      # from a directory holding this file and .env
+
+name: eixnpos
+
+services:
+  db:
+    # Pinned to MySQL 8.4 LTS (deployment.md §9, ADR 0029 §4): the tag is the rollback, so it is
+    # never `latest` and never a bare major. The same tag is where the app image takes `mysqldump`
+    # from, so the client and the server are one version (ADR 0026 §4).
+    image: mysql:8.4.13
+    restart: unless-stopped
+    # No `ports:` on purpose. MySQL publishes nothing to the LAN; `app` reaches it by service name
+    # over the compose network (ADR 0026 §3, deployment.md §4).
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:?DB_NAME is missing from .env}
+      MYSQL_USER: ${DB_USER:?DB_USER is missing from .env}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is missing from .env}
+      # The restore runbook signs in as root *inside this container* (restore.md §2, §4), so the
+      # root password has to exist in the container's environment. It is the database password
+      # again rather than a seventh value, which keeps `.env` exactly the list ADR 0028 §2 names;
+      # the privilege boundary is the username, not a second file.
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is missing from .env}
+    volumes:
+      # The host path deployment.md §3 names. The database is the only state worth protecting
+      # (ADR 0026 §2): replacing the app image never touches it.
+      - ./data/mysql:/var/lib/mysql
+    healthcheck:
+      # `app` waits for this, so a first start does not race the database's initialization.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging:
+      # A log may not fill the host's disk (deployment.md §8).
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    # Pinned, like `db`: `up -d` after `pull` starts one known build, and the previous tag starts
+    # again without pulling anything (ADR 0029 §4).
+    image: eixnpos/app:0.1.0
+    build:
+      context: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # ADR 0028: one file beside the compose file holds every secret, and the image holds none.
+    env_file:
+      - .env
+    environment:
+      # Deployment facts, not secrets, and not the shop's to get wrong by copying a `.env` from a
+      # laptop: the database is `db` on the compose network, on its own port (deployment.md §3, §4).
+      DB_HOST: db
+      DB_PORT: "3306"
+      # ADR 0034: three sync workers. Raise it only for a shop host with more cores.
+      GUNICORN_WORKERS: "3"
+    ports:
+      # The one published port: staff open http://<host>:8080 (deployment.md §4).
+      - "8080:8000"
+    volumes:
+      # The backup export directory, host side (deployment.md §3 — `/export` in the container).
+      # The dump lands here, so the owner copies files off the machine without a second command.
+      - ./export:/export
+    healthcheck:
+      # `GET /healthz` answers `{"status":"ok","db":true}`, or 503 when the database does not
+      # (deployment.md §8). `docker compose ps` is therefore the answer to "is the till usable".
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

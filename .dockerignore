@@ -1,0 +1,25 @@
+# What the image build does not need. The build contexts are the repository root; `web/node_modules`
+# and `web/dist` are left out because the `web` stage installs and compiles them from the lockfile,
+# and `.env` is left out because ADR 0028 forbids an image that carries a secret.
+.git
+.gitignore
+.github
+.venv
+.tmp
+.worktrees
+.pytest_cache
+.ruff_cache
+docs
+tests
+staticfiles
+media
+data
+export
+.env
+.env.*
+**/__pycache__
+**/*.py[cod]
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
