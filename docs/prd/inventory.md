@@ -113,6 +113,7 @@ A product shall have, at minimum:
 #### 1.3 Product create/edit
 
 - The system shall provide a **Product create/edit screen** in Inventory.
+- The **retail price** field carries the default margin's **Suggested: $x** hint beside it — the same hint the receiving row shows (§2.6) — so a price typed by hand is informed rather than guessed. It comes from the server, it never fills the field, and it is absent for a pass-through token, whose price is its cost by rule (§2.4).
 - Receiving shall also support **inline new-product creation** for stocked products being received.
 - A product shall be creatable with cost and/or qty omitted when it is **non-stock** or when it is being created as a **child product for later mapping/migration**, provided required identity fields are present.
 - Editing a product shall not rewrite historical receiving line snapshots or FIFO layer history.
