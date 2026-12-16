@@ -85,8 +85,10 @@ export function statusBadge(isActive: boolean): {
 }
 
 /** The optional contact cell's "—" (PRD UI/UX: empty optionals render as "—"). */
-export function valueOrDash(value: string | null): string {
-  return value === null || value.trim() === "" ? "—" : value;
+export function valueOrDash(value: string | null | undefined): string {
+  // `undefined` too: a relayed row that omits an absent field must render "—", not throw
+  // (`undefined.trim()` blanked the supplier page once already).
+  return value == null || value.trim() === "" ? "—" : value;
 }
 
 /** The list's active-products cell; zero renders "—", as PRD §4.1 asks. */

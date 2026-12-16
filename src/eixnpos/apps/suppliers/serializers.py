@@ -21,6 +21,8 @@ from typing import Any
 from django.utils import timezone
 from rest_framework import serializers
 
+from eixnpos.core.money import quantize_money
+
 from . import services
 from .models import SupplierAuditEntry
 
@@ -126,7 +128,14 @@ class SupplierDetailSerializer(SupplierListSerializer):
     def get_recent_receivings(self, obj: Any) -> list[dict[str, Any]]:
         field = ShopDateTimeField()
         return [
-            {**row, "at": field.to_representation(row["at"])}
+            {
+                **row,
+                "at": field.to_representation(row["at"]),
+                # Money crosses the API as a 2dp string (base.md); a bare `Decimal` renders as a
+                # JSON number, and the client's `parseMoney` calls `.trim()` on it — the supplier
+                # page went white on `total_cost: 50.88` until this line existed.
+                "total_cost": f"{quantize_money(row['total_cost']):.2f}",
+            }
             for row in services.recent_receivings(obj, limit=10)
         ]
 
