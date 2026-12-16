@@ -39,7 +39,7 @@ export function ChangeDueDialog({
           onClose();
         }
       }}
-      maxWidth="xs"
+      maxWidth="sm"
       fullWidth
       aria-labelledby="change-due-title"
     >
@@ -49,9 +49,10 @@ export function ChangeDueDialog({
           variant="h2"
           component="p"
           data-testid="change-due-amount"
-          // 1.85rem = 29.6px: the theme's h2 (1.6rem / 25.6px) plus 3pt (4px at 96dpi).
+          // 7.4rem = 118.4px: four times the 1.85rem (29.6px) it was, read across a counter.
           sx={{
-            fontSize: "1.85rem",
+            fontSize: "7.4rem",
+            lineHeight: 1.05,
             fontWeight: 700,
             fontVariantNumeric: "tabular-nums",
             textAlign: "center",
