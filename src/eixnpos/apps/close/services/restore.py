@@ -68,7 +68,7 @@ from django.utils import timezone
 
 from .. import errors, maintenance
 from ..errors import RESTORE_CONFIRMATION
-from ..models import BackupStatus
+from ..models import BackupRun, BackupStatus
 from . import backups
 
 #: The database table both verifications read: the ledger's sale rows (`sales.Sale`). Written as
@@ -201,11 +201,12 @@ def restore(
     size_bytes, digest = _fingerprint(source)
     safety = _safety_dump(actor)
 
+    load_started = timezone.now()
     record = {
         "maintenance": True,
         "state": maintenance.RUNNING,
         "filename": source.name,
-        "started_at": timezone.now().isoformat(),
+        "started_at": load_started.isoformat(),
         "finished_at": None,
         "safety_dump": safety.filename,
         "sha256": digest,
@@ -239,6 +240,9 @@ def restore(
             safety=safety.filename,
         )
 
+    if not drill:
+        _retire_overtaken_runs(load_started)
+
     record["state"] = maintenance.SUCCEEDED
     record["maintenance"] = False
     record["finished_at"] = timezone.now().isoformat()
@@ -246,6 +250,28 @@ def restore(
     if not drill:
         maintenance.write(record)
     return status_of(record)
+
+
+def _retire_overtaken_runs(load_started: datetime) -> int:
+    """Fail the dump runs this load overtook, so the next backup is not refused for ever.
+
+    A run is `RUNNING` while its command works, and `running_marker` — the database's one-at-a-time
+    index (decision K4) — is what makes a second backup a `409`. If the load replaces the database
+    before that command writes its outcome, the dump's completion is lost with the database it was
+    written to: the row comes back `RUNNING`, the marker never clears, and every later backup is
+    refused with `backup_already_running`. A shop that restores a dump must still be able to take
+    the next one, so the load retires what it overtook and says so on the row (§6, ADR 0033 §5).
+
+    Only runs that began **before this load did** are retired: a dump started afterwards is not
+    something this restore overtook, and the panel's own refusal keeps two restores apart.
+    """
+    return BackupRun.objects.filter(
+        status=BackupStatus.RUNNING, started_at__lt=load_started
+    ).update(
+        status=BackupStatus.FAILED,
+        finished_at=timezone.now(),
+        error="Overtaken by a restore: the database was replaced before this dump finished.",
+    )
 
 
 def status_of(record: dict[str, Any]) -> RestoreStatus:

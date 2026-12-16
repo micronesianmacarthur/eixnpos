@@ -15,14 +15,14 @@ The sequence that moves the shop from the old till to this one. Read [ADR 0015](
 The old till keeps trading throughout. Nothing here touches stock or balances.
 
 1. Host prepared per [`deployment.md`](deployment.md) §6: containers up, `migrate`, `bootstrap-admin`.
-2. Sign in as admin and complete Business Info (name, phone, email, website, logo), localisation (`Pacific/Pohnpei`, USD) and the `STANDARD` tax category at 0%.
-3. Check the seeded denominations against the drawer actually in use; add or deactivate so the close register matches the coins and notes on hand.
-4. Create the categories. They drive the SKUs, and the opening-stock CSV needs each product's category by name.
-5. Type the suppliers, or leave them for quick-create during receiving.
-6. Create staff accounts: each cashier and manager, with a PIN, flagged to change the password at first sign-in.
-7. **Train on a staging copy, not on the live install.** A test sale, a void, a return, a count sheet and a close all write rows; running them on the install that goes live is how a test sale ends up in the shop's first day. Use the same image against a scratch database on the host or another machine, and repeat it until each cashier has done a sale and each manager a count.
-8. Confirm the two things that cannot be created for the owner later: the **cost per product** and the **outstanding credit per customer**.
-
+2. **Smoke-test the install before anyone types a real product** — `scripts/smoke-test.py` against the host ([`deployment.md`](deployment.md) §12): health, sign-in, a one-row CSV, a backup, that dump loaded back, a sale and a close. It proves the four things a shop cannot discover are broken at 17:00 on a Friday. On a fresh install its rows are obviously test rows; delete them (or start from a `down -v` and re-install) before the count.
+3. Sign in as admin and complete Business Info (name, phone, email, website, logo), localisation (`Pacific/Pohnpei`, USD) and the `STANDARD` tax category at 0%.
+4. Check the seeded denominations against the drawer actually in use; add or deactivate so the close register matches the coins and notes on hand.
+5. Create the categories. They drive the SKUs, and the opening-stock CSV needs each product's category by name.
+6. Type the suppliers, or leave them for quick-create during receiving.
+7. Create staff accounts: each cashier and manager, with a PIN, flagged to change the password at first sign-in.
+8. **Train on a staging copy, not on the live install.** A test sale, a void, a return, a count sheet and a close all write rows; running them on the install that goes live is how a test sale ends up in the shop's first day. Use the same image against a scratch database on the host or another machine, and repeat it until each cashier has done a sale and each manager a count.
+9. Confirm the two things that cannot be created for the owner later: the **cost per product** and the **outstanding credit per customer**.
 ## 3. Phase 2 — the go-live window
 
 Shop closed for trading. Expect an evening, not a day.
