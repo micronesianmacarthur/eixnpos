@@ -9,7 +9,10 @@
  *
  * **Import from CSV** is the bulk path, and it is a screen, not a command (PRD §5). The client
  * parses nothing: choosing a file posts it to `?dry_run=1`, and the table below is the server's
- * own per-row verdict — row number, the cells as typed, and the column that failed. **Commit**
+ * own per-row verdict — row number, the cells as typed, and the column that failed. Above the
+ * table the preview lists **New categories**: the distinct names the file will add, each with
+ * "similar to BEVERAGE" beside it when the server found a near neighbour. A name that resembles
+ * an existing category is a **warning** — it never disables Commit; only a refusal does. **Commit**
  * posts the same file to the same route and is disabled while any row has an error, so a file
  * that previewed clean is the only one that can be committed. A refused commit answers with the
  * same rows, so the preview survives it.
@@ -228,6 +231,7 @@ function ImportFromCsv() {
       setResult(answer);
       setPreview({
         rows: answer.rows,
+        new_categories: answer.new_categories,
         ok_count: answer.ok_count,
         error_count: answer.error_count,
       });
@@ -263,6 +267,8 @@ function ImportFromCsv() {
   // not the table's generic "Some values need fixing." (§4's `fields` surface, §7's 400).
   const fileError =
     dryRunPresented?.surface === "fields" ? dryRunPresented.fields["file"] : undefined;
+  // Only a refusal blocks the commit, and the server decides which rows are refusals: a
+  // similarity warning is text in a verdict and never a reason to disable this button (PRD §5).
   const blocked = preview === null || preview.error_count > 0;
 
   return (
@@ -308,8 +314,9 @@ function ImportFromCsv() {
             <code>name, category, cost, qty, price, min_stock</code>
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            One line looks like <code>Green Tea,BEVERAGES,1.20,10,2.00,3</code> — the category must
-            already exist.
+            One line looks like <code>Green Tea,BEVERAGES,1.20,10,2.00,3</code> — a category the
+            catalogue does not have is created with the batch, once per name; an archived one is
+            refused.
           </Typography>
           <Box>
             {/* A plain download link: the header comes from the importer's own column list, so the
@@ -391,6 +398,7 @@ function PreviewTable({ preview, testId }: { preview: OpeningStockPreview; testI
       <Typography variant="body2" data-testid={`${testId}-summary`}>
         {preview.ok_count} ready · {preview.error_count} to fix
       </Typography>
+      <NewCategoryList preview={preview} testId={testId} />
       <Table size="small" data-testid={testId}>
         <TableHead>
           <TableRow>
@@ -419,12 +427,55 @@ function PreviewTable({ preview, testId }: { preview: OpeningStockPreview; testI
   );
 }
 
-/** "Ready", or every refusal on the row with the column it belongs to named first. */
+/** "Ready", the category the row adds, or every refusal with the column it belongs to. */
 function verdict(row: OpeningStockRowVerdict): string {
-  if (row.errors.length === 0) {
+  if (row.errors.length > 0) {
+    return row.errors
+      .map((error) => (error.field === null ? error.message : `${error.field}: ${error.message}`))
+      .join(" ");
+  }
+  if (row.new_category === null) {
     return "Ready";
   }
-  return row.errors
-    .map((error) => (error.field === null ? error.message : `${error.field}: ${error.message}`))
-    .join(" ");
+  return row.similar_to === null
+    ? `Ready — adds category ${row.new_category}`
+    : `Ready — adds category ${row.new_category}, similar to ${row.similar_to}`;
+}
+
+/**
+ * The categories the file will add, above the table (spec §8, PRD §5).
+ *
+ * The one thing the operator cannot otherwise see is the catalogue the file is about to create,
+ * so it is its own block rather than a column: each name once, in the server's first-appearance
+ * order, and a name with a near neighbour says so — "similar to BEVERAGE" — because nothing
+ * merges two categories afterwards. The warning is text, never colour alone, and it never
+ * disables Commit: only a refusal does.
+ */
+function NewCategoryList({ preview, testId }: { preview: OpeningStockPreview; testId: string }) {
+  if (preview.new_categories.length === 0) {
+    return null;
+  }
+  return (
+    <Box data-testid={`${testId}-new-categories`}>
+      <Typography variant="body2" sx={{ fontWeight: 500 }}>
+        New categories
+      </Typography>
+      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+        {preview.new_categories.map((category) => (
+          <Chip
+            key={category.name}
+            size="small"
+            variant="outlined"
+            color={category.similar_to === undefined ? "default" : "warning"}
+            label={
+              category.similar_to === undefined
+                ? category.name
+                : `${category.name} · similar to ${category.similar_to}`
+            }
+            data-testid={`${testId}-new-category-${category.name}`}
+          />
+        ))}
+      </Stack>
+    </Box>
+  );
 }

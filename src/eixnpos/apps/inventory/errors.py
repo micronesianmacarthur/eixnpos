@@ -412,19 +412,32 @@ def opening_stock_required(product: Any) -> BusinessRule:
 class OpeningStockInvalid(BusinessRule):
     """422: the file has rows the import refuses, so nothing was written (PRD §5, decision I4).
 
-    Carries the preview itself — `rows`, `ok_count`, `error_count` — so the screen keeps the table
-    it showed instead of losing it to a bare refusal, and `manage.py` can name the first bad row
-    without validating the file a second time.
+    Carries the preview itself — `rows`, `ok_count`, `error_count` and the `new_categories` the
+    file would have added — so the screen keeps the table it showed instead of losing it to a
+    bare refusal, and `manage.py` can name the first bad row without validating the file a second
+    time.
     """
 
-    def __init__(self, rows: list[dict[str, Any]], ok_count: int, error_count: int) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        ok_count: int,
+        error_count: int,
+        new_categories: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.rows = list(rows)
         self.ok_count = ok_count
         self.error_count = error_count
+        self.new_categories = list(new_categories or [])
         super().__init__(
             OPENING_STOCK_INVALID,
             f"{error_count} of {len(self.rows)} rows cannot be imported; nothing was written.",
-            fields={"rows": self.rows, "ok_count": ok_count, "error_count": error_count},
+            fields={
+                "rows": self.rows,
+                "new_categories": self.new_categories,
+                "ok_count": ok_count,
+                "error_count": error_count,
+            },
         )
 
     def first_refusal(self) -> tuple[int, str | None, str]:
@@ -437,16 +450,22 @@ class OpeningStockInvalid(BusinessRule):
 
 
 def opening_stock_invalid(
-    rows: list[dict[str, Any]], ok_count: int, error_count: int
+    rows: list[dict[str, Any]],
+    ok_count: int,
+    error_count: int,
+    *,
+    new_categories: list[dict[str, Any]] | None = None,
 ) -> BusinessRule:
     """422: at least one CSV row cannot be imported, so the file commits nothing (PRD §5, I4).
 
     `rows` is the same per-row verdict the dry run answers — row number, the columns as typed
     and the failing field of each error — so the screen keeps the preview it already showed
-    instead of losing it to a bare refusal. The preview and this refusal come from one
-    validation pass, which is why the commit cannot fail for a reason the preview left out.
+    instead of losing it to a bare refusal. `new_categories` is the preview's own list, carried
+    so the states the file would have added stay named beside the errors. The preview and this
+    refusal come from one validation pass, which is why the commit cannot fail for a reason the
+    preview left out.
     """
-    return OpeningStockInvalid(rows, ok_count, error_count)
+    return OpeningStockInvalid(rows, ok_count, error_count, new_categories)
 
 
 def adjustment_blocked(blockers: list[dict[str, Any]]) -> BusinessRule:

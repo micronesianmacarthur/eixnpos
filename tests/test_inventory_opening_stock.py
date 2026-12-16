@@ -7,6 +7,7 @@ and decision I4's all-or-nothing import; the receiving rows live in
 `tests/test_inventory_receiving.py`.
 """
 
+import hashlib
 import io
 from decimal import Decimal
 from itertools import count
@@ -19,7 +20,14 @@ from rest_framework.exceptions import ValidationError
 
 from eixnpos.apps.app_settings.models import TaxCategory
 from eixnpos.apps.inventory import errors, services
-from eixnpos.apps.inventory.models import Category, FifoLayer, Product, Source, StockMovement
+from eixnpos.apps.inventory.models import (
+    Category,
+    CategoryAuditEntry,
+    FifoLayer,
+    Product,
+    Source,
+    StockMovement,
+)
 from eixnpos.core.errors import BusinessRule
 
 pytestmark = pytest.mark.django_db
@@ -196,24 +204,138 @@ def test_csv_import_creates_products_layers_and_movements(tmp_path):
     assert set(StockMovement.objects.values_list("operator_id", flat=True)) == {actor.pk}
 
 
+def test_csv_import_creates_an_unknown_category_once_and_audits_it():
+    """§9 CSV categories: an unknown name previews clean, is created once, and is audited."""
+    actor = make_actor()
+    content = (
+        b"name,category,cost,qty,price,min_stock\n"
+        b"Green Tea,BOTTLED,1.20,10,2.00,3\n"
+        b"Apple Juice,BOTTLED,2.00,4,3.50,0\n"
+        b"Crisps,SNACKS,0.75,4,1.50,0\n"
+    )
+
+    preview = services.opening_stock_import(actor, content, dry_run=True)
+
+    assert (preview.ok_count, preview.error_count) == (3, 0)
+    assert [row.as_dict()["new_category"] for row in preview.rows] == [
+        "BOTTLED",
+        "BOTTLED",
+        "SNACKS",
+    ]
+    assert [row.as_dict()["similar_to"] for row in preview.rows] == [None, None, None]
+    assert [category.as_dict() for category in preview.new_categories] == [
+        {"name": "BOTTLED"},
+        {"name": "SNACKS"},
+    ]
+    assert Category.objects.count() == 0, "a dry run creates nothing"
+
+    result = services.opening_stock_import(actor, content)
+
+    assert {line.name for line in result.lines} == {"GREEN TEA", "APPLE JUICE", "CRISPS"}
+    assert set(Category.objects.values_list("name", flat=True)) == {"BOTTLED", "SNACKS"}
+    assert Product.objects.get(name="GREEN TEA").category.name == "BOTTLED"
+    audit = CategoryAuditEntry.objects.get(subject__name="BOTTLED")
+    assert audit.actor == actor
+    assert audit.action == "created"
+    assert audit.reason == services.CATEGORY_IMPORT_REASON == "opening-stock import"
+    assert audit.source == CategoryAuditEntry.Source.OPENING_STOCK_IMPORT
+    assert audit.batch == hashlib.sha256(content).hexdigest()
+    assert CategoryAuditEntry.objects.count() == 2
+
+    replay = services.opening_stock_import(actor, content)
+
+    assert replay.replayed is True
+    assert Category.objects.count() == 2, "the replay creates no second category"
+    assert CategoryAuditEntry.objects.count() == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "existing", "expected"),
+    [
+        ("BEVERAGES", ["BEVERAGE"], "BEVERAGE"),
+        ("SPICES", ["SPICE"], "SPICE"),
+        ("BREAD", ["BED"], None),
+        ("BEVERAGES", ["SNACKS", "BEVERAGE", "BEVERAGES LINE"], "BEVERAGE"),
+        ("BUTCHER", ["BUTCHERY"], "BUTCHERY"),
+        ("DELICATESSEN", ["DELI"], None),
+    ],
+)
+def test_similar_category_is_the_shared_prefix_and_two_edits(name, existing, expected):
+    """§6: similar = the same first four characters and an edit distance of at most two."""
+    assert services._similar_category(name, existing) == expected
+
+
+def test_csv_similarity_warns_and_never_refuses():
+    """§9 CSV similarity: `BEVERAGES`/`BEVERAGE` warns and still commits; `BREAD`/`BED` does not."""
+    actor = make_actor()
+    make_category("BEVERAGE")
+    make_category("BED")
+    content = (
+        b"name,category,cost,qty,price,min_stock\n"
+        b"Green Tea,BEVERAGES,1.20,1,2.00,0\n"
+        b"Bread,BREAD,1.00,1,2.00,0\n"
+    )
+
+    preview = services.opening_stock_import(actor, content, dry_run=True)
+
+    first, second = preview.rows
+    assert (first.new_category, first.similar_to) == ("BEVERAGES", "BEVERAGE")
+    assert (second.new_category, second.similar_to) == ("BREAD", None)
+    assert preview.error_count == 0
+    assert [category.as_dict() for category in preview.new_categories] == [
+        {"name": "BEVERAGES", "similar_to": "BEVERAGE"},
+        {"name": "BREAD"},
+    ]
+
+    # The warning is a warning: the commit goes through and creates both names.
+    committed = services.opening_stock_import(actor, content)
+
+    assert {line.name for line in committed.lines} == {"GREEN TEA", "BREAD"}
+    assert set(Category.objects.values_list("name", flat=True)) == {
+        "BEVERAGE",
+        "BED",
+        "BEVERAGES",
+        "BREAD",
+    }
+
+
+def test_csv_import_refuses_an_archived_name_with_its_own_message():
+    """§9 CSV similarity: an archived name is still refused — there is nothing to create."""
+    actor = make_actor()
+    services.archive_category(make_category("BEVERAGES"))
+    content = b"name,category,cost,qty,price,min_stock\nGreen Tea,BEVERAGES,1.20,1,2.00,0\n"
+
+    preview = services.opening_stock_import(actor, content, dry_run=True)
+
+    (row,) = preview.rows
+    assert row.ok is False
+    assert [error.message for error in row.errors] == [
+        "the category BEVERAGES is archived; restore it in Inventory first."
+    ]
+    assert row.new_category is None, "an archived name is not a new category"
+    assert preview.new_categories == ()
+
+
 def test_csv_import_commits_nothing_on_a_bad_row(tmp_path):
-    """§9 / decision I4: one bad row rolls the whole file back."""
+    """§9 CSV rollback: one bad row rolls the whole file back — the category it would add too."""
     actor = make_actor()
     make_category("BEVERAGES")
     path = write_csv(
         tmp_path,
         [
             "Green Tea,BEVERAGES,1.20,10,2.00,3",
-            "Mystery Item,NOWHERE,1.00,1,2.00,0",
+            "Mystery Item,DELICATESSEN,abc,1,2.00,0",
         ],
     )
 
-    with pytest.raises(CommandError, match=r"row 2.*category"):
+    with pytest.raises(CommandError, match=r"row 2.*Enter a number"):
         import_csv(path, actor)
 
     assert Product.objects.count() == 0
     assert FifoLayer.objects.count() == 0
     assert StockMovement.objects.count() == 0
+    assert not Category.objects.filter(name="DELICATESSEN").exists()
+    assert CategoryAuditEntry.objects.count() == 0
 
 
 @pytest.mark.parametrize(
@@ -239,13 +361,12 @@ def test_csv_import_refuses_invalid_values(tmp_path, row, message):
 
 
 def test_csv_import_rolls_back_when_a_row_fails_while_writing(tmp_path, monkeypatch):
-    """Decision I4: the transaction covers the writes, not only the validation pass."""
+    """Decision I4 / §9 CSV rollback: the transaction covers the writes, categories included."""
     actor = make_actor()
-    make_category("BEVERAGES")
     rows = [
         {
             "name": "GREEN TEA",
-            "category": "BEVERAGES",
+            "category": "DELICATESSEN",
             "cost": "1.20",
             "qty": "1",
             "price": "2.00",
@@ -253,7 +374,7 @@ def test_csv_import_rolls_back_when_a_row_fails_while_writing(tmp_path, monkeypa
         },
         {
             "name": "BLACK TEA",
-            "category": "BEVERAGES",
+            "category": "DELICATESSEN",
             "cost": "1.30",
             "qty": "2",
             "price": "2.50",
@@ -275,6 +396,10 @@ def test_csv_import_rolls_back_when_a_row_fails_while_writing(tmp_path, monkeypa
     assert Product.objects.count() == 0
     assert FifoLayer.objects.count() == 0
     assert StockMovement.objects.count() == 0
+    assert not Category.objects.filter(name="DELICATESSEN").exists(), (
+        "the category the commit created goes back with the products it referenced"
+    )
+    assert CategoryAuditEntry.objects.count() == 0
 
 
 def test_csv_import_refuses_a_duplicate_inside_the_file(tmp_path):

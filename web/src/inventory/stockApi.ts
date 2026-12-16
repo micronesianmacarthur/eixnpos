@@ -247,17 +247,26 @@ export type OpeningStockRowError = { field: string | null; message: string };
  *
  * `line` is the 1-based data row — the header is line 1 — so it matches the spreadsheet the
  * operator is looking at. `values` is the row's six cells as typed: the preview echoes the file
- * rather than rendering money, because nothing here is accepted yet.
+ * rather than rendering money, because nothing here is accepted yet. `new_category` is the
+ * category name this row makes the import create (null when the row names an existing one, and
+ * on a refused row, which adds nothing); `similar_to` is the existing category it looks like —
+ * a warning that never blocks (PRD §5). The screen derives neither.
  */
 export type OpeningStockRowVerdict = {
   line: number;
   values: Record<string, string>;
   errors: OpeningStockRowError[];
+  new_category: string | null;
+  similar_to: string | null;
 };
 
-/** The dry run's answer: the preview table and its counts (spec §7, `services.opening_stock_import`). */
+/** One category the file adds, as the preview lists it above the rows (PRD §5, §7). */
+export type OpeningStockNewCategory = { name: string; similar_to?: string };
+
+/** The dry run's answer: the preview table, the categories the file adds and the counts (§7). */
 export type OpeningStockPreview = {
   rows: OpeningStockRowVerdict[];
+  new_categories: OpeningStockNewCategory[];
   ok_count: number;
   error_count: number;
 };
@@ -335,6 +344,7 @@ export function refusedOpeningStockPreview(error: unknown): OpeningStockPreview 
   }
   return {
     rows: fields.rows,
+    new_categories: Array.isArray(fields.new_categories) ? fields.new_categories : [],
     ok_count: fields.ok_count ?? 0,
     error_count: fields.error_count ?? 0,
   };

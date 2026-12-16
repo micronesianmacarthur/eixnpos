@@ -8,7 +8,8 @@ signed-in account are **string references** to tables other apps own, never impo
 
 Three shapes of mutability, all enforced in this module rather than left to a service:
 
-- `Product` and `Category` are editable master data (audited by `InventoryAuditEntry`).
+- `Product` and `Category` are editable master data (audited by `InventoryAuditEntry` and
+  `CategoryAuditEntry` respectively).
   `RepackMapping` is editable too — the card's §1 rule, and the only reason a mapping's ratio can
   be corrected without a new table.
 - Everything else is a posted record: `ImmutableRecord` refuses `save()` on an existing row and
@@ -30,6 +31,7 @@ the opening-stock import does not have — that flow has no header table in this
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any, ClassVar
 
@@ -1024,3 +1026,93 @@ class InventoryAuditEntry(AuditBase):
         related_name="audit_entries",
         help_text="The product this entry is about.",
     )
+
+
+class CategoryAuditEntry(AuditBase):
+    """One immutable line of a category's history (§1; PRD §1.6, §5).
+
+    `AuditBase` supplies actor, timestamp, action, changed field, old/new text and reason — one
+    row per changed field. This table adds the `PROTECT` subject FK to `Category`, so a category
+    with history cannot be hard-deleted behind its trail. It also adds where a create came from:
+    the opening-stock CSV import creates categories the file names, and PRD §5 requires each of
+    those creations to be traceable to the operator and to the batch — `source` names the import
+    and `batch` carries its identity (the file's SHA-256, the same value the replay guard keys
+    on). A category created on its own screen passes neither and both columns stay null.
+    """
+
+    class Source(models.TextChoices):
+        OPENING_STOCK_IMPORT = "opening_stock_import", "Opening-stock CSV import"
+
+    subject = models.ForeignKey(
+        Category,
+        on_delete=models.PROTECT,
+        related_name="audit_entries",
+        help_text="The category this entry is about.",
+    )
+    source = models.CharField(  # noqa: DJ001 - "not an import" is not the empty string
+        max_length=32,
+        null=True,
+        blank=True,
+        choices=Source.choices,
+        help_text="Where the create came from; null for a category created on its own screen.",
+    )
+    batch = models.CharField(  # noqa: DJ001
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="The import batch (the file's SHA-256) that created it; null outside an import.",
+    )
+
+    @classmethod
+    def record(  # type: ignore[override]
+        cls,
+        actor: Any,
+        action: str,
+        subject: Category,
+        changes: Mapping[str, tuple[Any, Any]] | None = None,
+        reason: str | None = None,
+        *,
+        source: str | None = None,
+        batch: str | None = None,
+    ) -> list[CategoryAuditEntry]:
+        """Write the history of one category action, tagging an import's source and batch (§5).
+
+        `AuditBase.record` owns the row-per-changed-field rule, the text rendering of values and
+        the append-only boundary. This subclass only adds `source` and `batch`, and checks the
+        source here at the table boundary so no caller can write a value the trail does not know.
+        """
+        if source is not None and source not in cls.Source.values:
+            raise ValueError(f"unknown category audit source {source!r} (PRD §5)")
+
+        if changes:
+            entries: list[CategoryAuditEntry] = [
+                cls(
+                    actor=actor,
+                    action=action,
+                    subject=subject,
+                    field=field,
+                    old_value=None if old is None else str(old),
+                    new_value=None if new is None else str(new),
+                    reason=reason,
+                    source=source,
+                    batch=batch,
+                )
+                for field, (old, new) in changes.items()
+            ]
+        else:
+            entries = [
+                cls(
+                    actor=actor,
+                    action=action,
+                    subject=subject,
+                    field=None,
+                    old_value=None,
+                    new_value=None,
+                    reason=reason,
+                    source=source,
+                    batch=batch,
+                )
+            ]
+        for entry in entries:
+            entry.save()
+        return entries

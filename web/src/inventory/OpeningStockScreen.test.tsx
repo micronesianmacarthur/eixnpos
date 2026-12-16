@@ -11,6 +11,7 @@ import {
   OPENING_COMMIT,
   OPENING_PREVIEW,
   OPENING_PREVIEW_DIRTY,
+  OPENING_PREVIEW_NEW,
   OPENING_RESULT,
 } from "../test/stock";
 import { renderApp } from "../test/render";
@@ -179,6 +180,44 @@ describe("the opening-stock screen's CSV import", () => {
     expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent("2 ready");
     expect(screen.getByTestId("opening-import-commit")).toBeEnabled();
     expect(screen.getByText("our-stock.csv")).toBeInTheDocument();
+    // Nothing is created, so the preview states no new categories (PRD §5).
+    expect(
+      screen.queryByTestId("opening-import-preview-new-categories"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("lists the categories the file adds, warning on a near neighbour without blocking Commit", async () => {
+    server.use(
+      http.post(apiUrl("/opening-stock/import"), () => HttpResponse.json(OPENING_PREVIEW_NEW)),
+    );
+    renderApp({ route: "/opening-stock" });
+
+    chooseFile(csvFile("our-stock.csv"));
+
+    const block = await screen.findByTestId("opening-import-preview-new-categories");
+    expect(block).toHaveTextContent("New categories");
+    expect(
+      within(block).getByTestId("opening-import-preview-new-category-BEVERAGES"),
+    ).toHaveTextContent("BEVERAGES · similar to BEVERAGE");
+    expect(
+      within(block).getByTestId("opening-import-preview-new-category-SNACKS"),
+    ).toHaveTextContent("SNACKS");
+    expect(
+      within(block).getByTestId("opening-import-preview-new-category-SNACKS"),
+    ).not.toHaveTextContent("similar to");
+
+    // Each row says what it adds; the similarity is a warning, so the verdict still reads Ready.
+    expect(screen.getByTestId("opening-import-preview-row-1")).toHaveTextContent(
+      "Ready — adds category BEVERAGES, similar to BEVERAGE",
+    );
+    expect(screen.getByTestId("opening-import-preview-row-2")).toHaveTextContent(
+      "Ready — adds category SNACKS",
+    );
+    expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent(
+      "2 ready · 0 to fix",
+    );
+    // A warning never disables Commit: only a refusal does (PRD §5).
+    expect(screen.getByTestId("opening-import-commit")).toBeEnabled();
   });
 
   it("names the bad row and its field and keeps Commit disabled", async () => {
@@ -191,8 +230,8 @@ describe("the opening-stock screen's CSV import", () => {
 
     const bad = await screen.findByTestId("opening-import-preview-row-2");
     expect(bad).toHaveTextContent("Mystery Item");
-    expect(bad).toHaveTextContent("NOWHERE");
-    expect(bad).toHaveTextContent("category: the category NOWHERE does not exist");
+    expect(bad).toHaveTextContent("abc");
+    expect(bad).toHaveTextContent("cost: Enter a number.");
     expect(screen.getByTestId("opening-import-preview-row-1")).toHaveTextContent("Ready");
     expect(screen.getByTestId("opening-import-preview-summary")).toHaveTextContent(
       "1 ready · 1 to fix",

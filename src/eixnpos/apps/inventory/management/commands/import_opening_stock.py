@@ -5,9 +5,12 @@ movement, all in one transaction: a bad row leaves no product, no layer and no m
 (decision I4). The parse, the column list and the validation live in
 `inventory.services.opening_stock_import` — this command is the terminal's way in, not a second
 copy of the rules. The columns are PRD §5's six — ``name,category,cost,qty,price,min_stock`` —
-and a file missing one, carrying an unknown one, or naming a category that does not exist is
-refused before anything is written. Names are create-only: a duplicate inside the file or against
-the catalogue (archived rows included) is an error, never a merge.
+and a file missing one or carrying an unknown one is refused before anything is written. A
+category the file names and the catalogue does not have is **created**, once per name, inside the
+same transaction and audited against the operator and the file (PRD §5); an **archived** category
+is refused, because its name is taken and restoring it is an Inventory decision. Names are
+create-only: a duplicate inside the file or against the catalogue (archived rows included) is an
+error, never a merge.
 
 The run is idempotent under `inventory.opening_stock`. Without `--idempotency-key` the key is the
 file's SHA-256, so re-running the same file replays the first run instead of duplicating it; the
@@ -85,6 +88,13 @@ class Command(BaseCommand):
             self.stdout.write(f"This file was already imported ({path!s}); nothing was changed.")
             return
 
+        created = result.new_categories
+        if created:
+            count = len(created)
+            self.stdout.write(
+                f"Created {count} {'category' if count == 1 else 'categories'}: "
+                f"{', '.join(category.name for category in created)}"
+            )
         self.stdout.write(
             self.style.SUCCESS(
                 f"Imported {len(result.lines)} products and wrote {len(result.lines)} "

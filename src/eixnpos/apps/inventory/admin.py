@@ -13,7 +13,12 @@ from django.contrib import admin
 
 from eixnpos.core.audit import AuditAdmin
 
-from .models import InventoryAuditEntry, StockAdjustment, StockAdjustmentLine
+from .models import (
+    CategoryAuditEntry,
+    InventoryAuditEntry,
+    StockAdjustment,
+    StockAdjustmentLine,
+)
 
 
 class PostedDocumentAdmin(admin.ModelAdmin):
@@ -56,5 +61,6 @@ class StockAdjustmentLineAdmin(PostedDocumentAdmin):
 
 
 admin.site.register(InventoryAuditEntry, AuditAdmin)
+admin.site.register(CategoryAuditEntry, AuditAdmin)
 admin.site.register(StockAdjustment, StockAdjustmentAdmin)
 admin.site.register(StockAdjustmentLine, StockAdjustmentLineAdmin)
