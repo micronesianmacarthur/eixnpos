@@ -49,7 +49,13 @@ export function ChangeDueDialog({
           variant="h2"
           component="p"
           data-testid="change-due-amount"
-          sx={{ fontWeight: 700, fontVariantNumeric: "tabular-nums", textAlign: "center" }}
+          // 1.85rem = 29.6px: the theme's h2 (1.6rem / 25.6px) plus 3pt (4px at 96dpi).
+          sx={{
+            fontSize: "1.85rem",
+            fontWeight: 700,
+            fontVariantNumeric: "tabular-nums",
+            textAlign: "center",
+          }}
         >
           <Money amount={changeDue} />
         </Typography>
