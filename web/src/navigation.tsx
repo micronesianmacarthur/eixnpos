@@ -10,9 +10,14 @@ import {
   IconUsers,
   type TablerIcon,
 } from "@tabler/icons-react";
-import type { ReactNode } from "react";
-import { Navigate } from "react-router";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import Typography from "@mui/material/Typography";
+import { Component, type ErrorInfo, type PropsWithChildren, type ReactNode } from "react";
+import { Link, Navigate } from "react-router";
 
+import { DASHBOARD_PATH } from "./auth/guards";
 import type { Role } from "./auth/session";
 import { CloseScreen } from "./close/CloseScreen";
 import { DashboardScreen } from "./dashboard/DashboardScreen";
@@ -317,4 +322,63 @@ export function matchRoute(pattern: string, pathname: string): boolean {
     return false;
   }
   return patternParts.every((part, index) => part.startsWith(":") || part === pathParts[index]);
+}
+
+/** What the boundary keeps instead of a white page when a screen throws while rendering. */
+type ScreenFailure = { error: unknown; failed: boolean };
+
+function failureMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return String(error);
+}
+
+/**
+ * The one route-level boundary of frontend.md §7 "A crash is contained": a screen that throws
+ * while rendering shows this in-shell panel instead of unmounting the frame into a white page.
+ *
+ * It wraps the routed element inside `App` (and therefore inside `AppShell`'s `<Outlet />`), so the
+ * rail and the header survive; `App` keys it on the location, so a crash on one screen does not
+ * poison the next. A failed *request* is §4's error table and never reaches here — this is for the
+ * failures nobody planned, which is why there is no per-component `try`/`catch` either.
+ */
+export class ScreenErrorBoundary extends Component<PropsWithChildren, ScreenFailure> {
+  state: ScreenFailure = { error: null, failed: false };
+
+  static getDerivedStateFromError(error: unknown): ScreenFailure {
+    return { error, failed: true };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo): void {
+    // The panel says what the operator can act on; the console keeps the stack, so the crash is
+    // reported rather than swallowed (frontend.md §7).
+    console.error("A screen failed to render:", error, info.componentStack);
+  }
+
+  render(): ReactNode {
+    if (!this.state.failed) {
+      return <>{this.props.children}</>;
+    }
+    return (
+      <Box component="section" role="alert" sx={{ maxWidth: 560, mx: "auto", py: { xs: 4, md: 8 } }}>
+        <Stack spacing={2}>
+          <Typography variant="overline" color="text.secondary">
+            Screen error
+          </Typography>
+          <Typography variant="h4" component="h1">
+            This screen failed.
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {failureMessage(this.state.error)}
+          </Typography>
+          <Box>
+            <Button component={Link} to={DASHBOARD_PATH} replace variant="contained">
+              Back to the dashboard
+            </Button>
+          </Box>
+        </Stack>
+      </Box>
+    );
+  }
 }

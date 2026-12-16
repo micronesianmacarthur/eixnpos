@@ -1,8 +1,14 @@
-import { Route, Routes } from "react-router";
+import { Route, Routes, useLocation } from "react-router";
 import type { ReactNode } from "react";
 
 import { RequireRole, RequireSession } from "./auth/guards";
-import { FRAME_ROUTES, ROUTE_TABLE, STAFF_ROLES, type RouteEntry } from "./navigation";
+import {
+  FRAME_ROUTES,
+  ROUTE_TABLE,
+  STAFF_ROLES,
+  ScreenErrorBoundary,
+  type RouteEntry,
+} from "./navigation";
 import { AppShell } from "./shell/AppShell";
 
 const PUBLIC_ROUTES = ROUTE_TABLE.filter((route) => route.guard === "public");
@@ -19,8 +25,14 @@ function framed(entry: RouteEntry): ReactNode {
  * The route table of frontend.md §2, declared once in `navigation.tsx` and mounted here:
  * the signed-out routes outside the frame, every screen inside it behind `RequireSession`, and the
  * 403 / not-found routes with no guard.
+ *
+ * Every framed screen renders through the one `ScreenErrorBoundary` (§7 "A crash is contained"),
+ * keyed on the location so a crash on one screen is cleared by navigating to the next. The boundary
+ * sits inside `AppShell`, so a failed screen keeps the rail and the header.
  */
 export function App() {
+  const location = useLocation();
+
   return (
     <Routes>
       {/* The signed-out routes sit outside the frame. The sign-in screen sends an already-signed-in
@@ -38,7 +50,13 @@ export function App() {
         }
       >
         {FRAME_ROUTES.map((route) => (
-          <Route key={route.path} path={route.path} element={framed(route)} />
+          <Route
+            key={route.path}
+            path={route.path}
+            element={
+              <ScreenErrorBoundary key={location.pathname}>{framed(route)}</ScreenErrorBoundary>
+            }
+          />
         ))}
       </Route>
 
