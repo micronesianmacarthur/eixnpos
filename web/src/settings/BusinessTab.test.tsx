@@ -7,7 +7,6 @@ import { apiRefusal, apiUrl, server } from "../test/msw";
 import { manager, renderApp } from "../test/render";
 import { BUSINESS, FIRST_RUN_DONE, LOCALISATION, LOCALISATION_OPTIONS } from "../test/settings";
 import type { BusinessDraft, BusinessSettings } from "./api";
-import { phoneForForm } from "./BusinessTab";
 
 /**
  * The Business tab on a fresh install (app-settings PRD §1; spec §1, §5, §7).
@@ -131,14 +130,5 @@ describe("the seed's not-set phone", () => {
     // Those fields are nullable by design, not marked "not set": a value stays a value.
     expect(screen.getByLabelText("Email")).toHaveValue("SHOP@EXAMPLE.COM");
     expect(screen.getByLabelText("Website")).toHaveValue("HTTPS://EXAMPLE.COM");
-  });
-});
-
-describe("phoneForForm", () => {
-  it("empties the seed's mark and leaves every real number as it is", () => {
-    expect(phoneForForm(SEED_PHONE)).toBe("");
-    expect(phoneForForm("")).toBe("");
-    expect(phoneForForm("555-0100")).toBe("555-0100");
-    expect(phoneForForm("+691 320 1234")).toBe("+691 320 1234");
   });
 });

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { apiUrl, server } from "../test/msw";
+import { apiRefusal, apiUrl, server } from "../test/msw";
 import { manager, renderApp } from "../test/render";
 import {
   BUSINESS,
@@ -24,7 +24,15 @@ import {
   backupRuns,
   page,
 } from "../test/settings";
-import type { BackupDestination, BackupFile, BackupRun, RestoreStatus, TaxCategoryRow } from "./api";
+import type {
+  BackupDestination,
+  BackupFile,
+  BackupRun,
+  BusinessDraft,
+  BusinessSettings,
+  RestoreStatus,
+  TaxCategoryRow,
+} from "./api";
 
 /**
  * `/settings` — the tab matrix, the frozen localisation tab, the first-run card, the tax archive
@@ -35,8 +43,15 @@ import type { BackupDestination, BackupFile, BackupRun, RestoreStatus, TaxCatego
 let requests: URL[] = [];
 let posted: { path: string; body: unknown }[] = [];
 let firstRun = FIRST_RUN_DUE;
+let business: BusinessSettings = BUSINESS;
 let destination = BACKUP_DESTINATION;
 let restore: RestoreStatus = RESTORE_IDLE;
+
+/** The seed's phone (`app_settings.models.SEED_PHONE`), a display mark rather than a number. */
+const SEED_PHONE = "—";
+
+/** The refusal an empty phone earns (`app_settings.validation.clean_phone`). */
+const PHONE_REQUIRED = "Enter a phone number.";
 
 /** The sentence a refused save answers with — the dump's own words (PRD §6.3). */
 const DESTINATION_REFUSAL = "the export directory /nope does not exist";
@@ -49,11 +64,27 @@ function serveSettings(overrides: {
   destinationRefused?: boolean;
 } = {}): void {
   server.use(http.get(apiUrl("/settings/first-run"), () => HttpResponse.json(firstRun)));
-  server.use(http.get(apiUrl("/settings/business"), () => HttpResponse.json(BUSINESS)));
+  server.use(http.get(apiUrl("/settings/business"), () => HttpResponse.json(business)));
   server.use(
     http.patch(apiUrl("/settings/business"), async ({ request }) => {
-      posted.push({ path: "business", body: await request.json() });
-      return HttpResponse.json({ ...BUSINESS, business_name: "ACME STORE", version: 4 });
+      const body = (await request.json()) as BusinessDraft & { version: number };
+      posted.push({ path: "business", body });
+      // The service's required rule (`app_settings.validation.clean_phone`): the seed's mark
+      // arrives as an empty field when the form is right, and an empty phone is refused.
+      if (body.phone.trim() === "") {
+        return apiRefusal(422, "validation_error", "Some values need fixing.", {
+          phone: PHONE_REQUIRED,
+        });
+      }
+      business = {
+        ...business,
+        business_name: body.business_name,
+        phone: body.phone,
+        email: body.email === "" ? null : body.email,
+        website: body.website === "" ? null : body.website,
+        version: business.version + 1,
+      };
+      return HttpResponse.json(business);
     }),
   );
   server.use(http.get(apiUrl("/settings/localisation"), () => HttpResponse.json(LOCALISATION)));
@@ -146,6 +177,7 @@ beforeEach(() => {
   requests = [];
   posted = [];
   firstRun = FIRST_RUN_DUE;
+  business = BUSINESS;
   destination = BACKUP_DESTINATION;
   restore = RESTORE_IDLE;
 });
@@ -239,6 +271,7 @@ describe("the first-run card", () => {
 
     await user.clear(within(card).getByLabelText("Business name"));
     await user.type(within(card).getByLabelText("Business name"), "ACME STORE");
+    await user.type(within(card).getByLabelText("Phone"), "555-0100");
     await user.click(screen.getByTestId("settings-first-run-save"));
 
     await waitFor(() => expect(posted.map((row) => row.path)).toContain("first-run-skip"));
@@ -246,7 +279,8 @@ describe("the first-run card", () => {
       path: "business",
       body: {
         business_name: "ACME STORE",
-        phone: BUSINESS.phone,
+        // The number the operator typed — never the seed's "—" (spec §1, §5).
+        phone: "555-0100",
         email: "",
         website: "",
         version: BUSINESS.version,
@@ -255,6 +289,59 @@ describe("the first-run card", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("settings-first-run-card")).not.toBeInTheDocument(),
     );
+  });
+
+  it("opens the phone empty on a fresh install while the read still carries the mark", async () => {
+    serveSettings();
+    renderApp({ route: "/settings", session: asManager() });
+
+    const card = await screen.findByTestId("settings-first-run-card");
+    // The read is the seed's, untouched: readers and documents still see "not set".
+    expect(business.phone).toBe(SEED_PHONE);
+    // The card is the operator's form, so the mark is not in the field (spec §1, §5).
+    expect(within(card).getByLabelText("Phone")).toHaveValue("");
+  });
+
+  it("refuses a save with the phone empty, with the required message, and stores nothing", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderApp({ route: "/settings", session: asManager() });
+
+    const card = await screen.findByTestId("settings-first-run-card");
+    const name = within(card).getByLabelText("Business name");
+    await user.clear(name);
+    await user.type(name, "ACME STORE");
+    await user.click(screen.getByTestId("settings-first-run-save"));
+
+    await waitFor(() => expect(posted.map((row) => row.path)).toContain("business"));
+    // The mark is not sent as the number: the empty field goes up as empty.
+    const save = posted.find((row) => row.path === "business")?.body as { phone: string };
+    expect(save.phone).toBe("");
+    expect(await screen.findByText(PHONE_REQUIRED)).toBeInTheDocument();
+    // Refused, so the card is still due, nothing was stamped and the store keeps its mark.
+    expect(screen.getByTestId("settings-first-run-card")).toBeInTheDocument();
+    expect(posted.map((row) => row.path)).not.toContain("first-run-skip");
+    expect(business.phone).toBe(SEED_PHONE);
+  });
+
+  it("saves a typed number, and a reload shows it instead of the mark", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const { unmount } = renderApp({ route: "/settings", session: asManager() });
+
+    const card = await screen.findByTestId("settings-first-run-card");
+    await user.type(within(card).getByLabelText("Phone"), "555-0100");
+    await user.click(screen.getByTestId("settings-first-run-save"));
+
+    await waitFor(() => expect(business.phone).toBe("555-0100"));
+    await waitFor(() => expect(posted.map((row) => row.path)).toContain("first-run-skip"));
+    unmount();
+
+    // The card is due again on the next visit; it reads the record the save wrote.
+    firstRun = FIRST_RUN_DUE;
+    renderApp({ route: "/settings", session: asManager() });
+    const again = await screen.findByTestId("settings-first-run-card");
+    expect(within(again).getByLabelText("Phone")).toHaveValue("555-0100");
   });
 
   it("is absent once the first run is complete, and the banner is gone too", async () => {
