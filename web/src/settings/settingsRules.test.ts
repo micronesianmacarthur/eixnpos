@@ -6,11 +6,13 @@ import {
   canWriteTab,
   didNotFinish,
   formatBytes,
+  phoneForForm,
   rateCell,
   readOnlyReason,
   restoreOutcome,
   restoreRunning,
   restoreStalled,
+  SEED_NOT_SET,
   tabFromHash,
   tabsFor,
 } from "./settingsRules";
@@ -149,5 +151,14 @@ describe("the restore panel's reading rules", () => {
       tone: "error",
       text: "The restore did not complete: the load exited with status 1 The safety dump is eixnpos-20261214-220100.sql.",
     });
+  });
+});
+
+describe("phoneForForm", () => {
+  it("empties the seed's mark and leaves every real number as it is", () => {
+    expect(phoneForForm(SEED_NOT_SET)).toBe("");
+    expect(phoneForForm("")).toBe("");
+    expect(phoneForForm("555-0100")).toBe("555-0100");
+    expect(phoneForForm("+691 320 1234")).toBe("+691 320 1234");
   });
 });

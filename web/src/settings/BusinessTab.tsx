@@ -33,26 +33,15 @@ import {
   type BusinessDraft,
   type BusinessSettings,
 } from "./api";
-import { canWriteTab } from "./settingsRules";
+import { canWriteTab, phoneForForm } from "./settingsRules";
 import { useShopSettings } from "./shopSettings";
 import { useDirtyReport, useTabEdits } from "./useTabEdits";
 
 /**
- * The seed's mark for a business field nobody has set yet (`app_settings.models.SEED_PHONE`).
- *
- * It is a *display* mark, not a value: a fresh install stores `phone = "—"` and the API returns it
- * as the number. Loading that into the field would let a Save persist it as the shop's phone, so
- * the form starts empty and the required rule asks for the real number (spec §1, §5).
+ * The seed's mark never reaches the form: `phoneForForm` (in `settingsRules`, one rule for every
+ * form that edits the phone) empties it, so a Save of an untouched field is refused by the
+ * required rule instead of storing "—" as the shop's number (spec §1, §5).
  */
-const SEED_NOT_SET = "—";
-
-/**
- * The phone as the form holds it: the seed's "—" becomes empty; anything else is the operator's.
- */
-export function phoneForForm(value: string): string {
-  return value === SEED_NOT_SET ? "" : value;
-}
-
 function toDraft(record: BusinessSettings): BusinessDraft {
   return {
     business_name: record.business_name,

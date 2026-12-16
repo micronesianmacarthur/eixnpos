@@ -11,6 +11,11 @@
  * save when the actor may make it and the completion stamp: the card's own "saved" fact is the
  * stamp, because a business save alone does not complete the first run (spec §5's skip route is
  * the only writer of `first_run_completed_at`).
+ *
+ * The phone is required (PRD §1), and a fresh install's read carries the seed's "—" — a display
+ * mark, not a number. The field therefore opens empty through `phoneForForm` (the Business tab's
+ * rule, in `settingsRules`), so an untouched save is refused by the server's required rule rather
+ * than persisting "—" as the shop's number (spec §1, §5).
  */
 
 import Alert from "@mui/material/Alert";
@@ -24,7 +29,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { ErrorPanel } from "../api/ErrorPanel";
-import { presentApiError } from "../api/errors";
+import { inputErrorProps, presentApiError } from "../api/errors";
 import { useIntentKey } from "../api/idempotency";
 import { invalidateResources, useResourceQuery } from "../api/query";
 import type { Role } from "../auth/session";
@@ -38,6 +43,7 @@ import {
   updateBusiness,
   updateLocalisation,
 } from "./api";
+import { phoneForForm } from "./settingsRules";
 
 export function FirstRunCard({ role }: { role: Role | undefined }) {
   const queryClient = useQueryClient();
@@ -64,7 +70,9 @@ export function FirstRunCard({ role }: { role: Role | undefined }) {
       await updateBusiness(
         {
           business_name: name ?? record.business_name,
-          phone: phone ?? record.phone,
+          // The seed's "—" is a mark, not a number: an untouched field goes up empty and the
+          // server's required rule refuses it (one rule with the Business tab — `phoneForForm`).
+          phone: phone ?? phoneForForm(record.phone),
           email: record.email ?? "",
           website: record.website ?? "",
         },
@@ -168,8 +176,9 @@ export function FirstRunCard({ role }: { role: Role | undefined }) {
         <UppercaseTextField
           name="phone"
           label="Phone"
-          value={phone ?? record.phone}
+          value={phone ?? phoneForForm(record.phone)}
           onValueChange={setPhone}
+          {...(presented === null ? { error: false } : inputErrorProps(presented, "phone"))}
           data-testid="settings-first-run-phone"
         />
         {admin && local !== undefined && !localisationFrozen ? (

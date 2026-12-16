@@ -1,6 +1,6 @@
 /**
- * The settings page's rules: which tabs exist for a role, where the hash points and how a run
- * reads (app-settings PRD §4, §6, UI/UX; spec §5, §6).
+ * The settings page's rules: which tabs exist for a role, where the hash points, what a form does
+ * with the seed's not-set phone, and how a run reads (app-settings PRD §4, §6, UI/UX; spec §5, §6).
  *
  * The tab matrix is PRD §4's, row for row. It decides what the screen *offers*; every route
  * behind a tab is gated again server-side (`app_settings.views`), because the matrix is an
@@ -84,6 +84,29 @@ export function readOnlyReason(role: Role | undefined, tab: SettingsTab): string
     return "Only an admin manages the denomination set.";
   }
   return null;
+}
+
+// ------------------------------------------------------------------------------ the business form
+
+/**
+ * The seed's mark for a business field nobody has set yet (`app_settings.models.SEED_PHONE`).
+ *
+ * It is a *display* mark, not a value: a fresh install stores `phone = "—"` and the API returns it
+ * as the number. Loading that into a field would let a Save persist it as the shop's phone, so
+ * every form that edits the business starts empty and the required rule asks for the real number
+ * (spec §1, §5). Email and website are nullable by design and carry no mark, so only the phone
+ * needs this.
+ */
+export const SEED_NOT_SET = "—";
+
+/**
+ * The phone as a form holds it: the seed's "—" becomes empty; anything else is the operator's.
+ *
+ * One rule, both forms that edit the phone — the Business tab and the first-run card — so neither
+ * can reintroduce the mark by reading `record.phone` straight into a field.
+ */
+export function phoneForForm(value: string): string {
+  return value === SEED_NOT_SET ? "" : value;
 }
 
 /** A `RUNNING` row older than ten minutes "did not finish" (PRD §6.1). */
