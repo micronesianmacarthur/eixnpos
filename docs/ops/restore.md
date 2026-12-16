@@ -1,6 +1,6 @@
 # Restore runbook
 
-Two procedures: a **drill** (restore into a scratch database, prove the dump loads) and an **in-place restore** (the machine or the data is gone). Read [ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md) for why both exist and [ADR 0028](../adr/0028-one-env-file-holds-the-secrets.md) for what a dump does **not** contain.
+Three procedures: a **drill** (restore into a scratch database, prove the dump loads), an **in-place restore from the panel** (the normal case, one click, no shell), and an **in-place restore from the command line** for when the app itself will not start. Read [ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md) for why both exist, [ADR 0033](../adr/0033-restore-runs-in-process-behind-maintenance-mode.md) for how the panel's restore runs, and [ADR 0028](../adr/0028-one-env-file-holds-the-secrets.md) for what a dump does **not** contain.
 
 A dump is a copy of the database only. It has no `SECRET_KEY`, no database password, no compose file. Restoring onto a bare host is `.env` first, then the dump — in that order, or the app will not start and it will look like a broken backup.
 
@@ -35,7 +35,20 @@ Every command below is the same in `cmd`, PowerShell and a POSIX shell: the file
 4. Drop the scratch database: `docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE eixnpos_drill"'`.
 5. Write the result in the log below. A failed drill **blocks the next upgrade** until it passes.
 
-## 3. In-place restore
+## 3. In-place restore — from the panel (the normal case)
+
+The app is up and the owner (or a manager with the admin's help) wants last night's data back. No shell, no compose commands.
+
+1. **Close the trading session first.** The panel refuses to restore while one is open, and says so; closing is the till's normal end-of-day step.
+2. **App Settings → Backups.** The dump appears in the file list with its name, size, time and SHA-256 — pick it, or upload a file if it came from off-box.
+3. **Type `RESTORE`** in the confirmation. It names the file and its size, and says plainly that every record after it will be lost.
+4. **The app takes a safety dump, then goes into maintenance mode.** Cashiers see "the shop is being restored" and no write is accepted; the panel polls the progress.
+5. **Read the result.** A success states the verified sale count and the last sale number — the moment the shop returns to. A failure names the safety dump and leaves the shop in maintenance: §5 is the way back, and nothing retries by itself.
+6. **After a success:** ring a test sale, void it, open the close screen, then take a fresh dump and copy it off the machine. The restore is not a backup.
+
+The panel cannot help when the app is down, which is why §4 still exists.
+
+## 4. In-place restore — from the command line (the app is down)
 
 1. **Stop trading.** The till is closed for the duration; say so before starting.
 2. Stop the app, leave the database running: `docker compose stop app`.
@@ -52,7 +65,7 @@ Every command below is the same in `cmd`, PowerShell and a POSIX shell: the file
 6. Start the app: `docker compose start app`. Sign in, ring a test sale, void it, open the close screen.
 7. Take a fresh dump immediately and copy it off the machine. The restore itself is not a backup.
 
-## 4. When it goes wrong
+## 5. When it goes wrong
 
 | Symptom | Cause | Do |
 | --- | --- | --- |
@@ -62,7 +75,7 @@ Every command below is the same in `cmd`, PowerShell and a POSIX shell: the file
 | text arrives as `????????` | loaded without `utf8mb4` | reload with `--default-character-set=utf8mb4` |
 | the dump is older than the last trading day | the off-box copy was never refreshed | data after that dump is **lost**; tell the owner plainly, then fix the weekly copy |
 
-## 5. Drill log
+## 6. Drill log
 
 One line per drill and per real restore. The point is that the next person can see whether the procedure is being exercised.
 
