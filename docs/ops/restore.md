@@ -74,6 +74,7 @@ The panel cannot help when the app is down, which is why §4 still exists.
 | counts differ a lot, or tables are missing | a partial load — the file was truncated or the shell closed mid-pipe | reload from a different dump; never "repair" a half-loaded database |
 | text arrives as `????????` | loaded without `utf8mb4` | reload with `--default-character-set=utf8mb4` |
 | the dump is older than the last trading day | the off-box copy was never refreshed | data after that dump is **lost**; tell the owner plainly, then fix the weekly copy |
+| the app says "the shop is being restored" but nothing is running | a failed load left the flag sticky (ADR 0033 §5) | read `/export/.restore.json`: it states the failure, the safety dump and the actor. Fix the cause, then retry from the panel — a successful restore clears the flag. If the app cannot start at all, deleting that file clears it |
 
 ## 6. Drill log
 
@@ -81,4 +82,4 @@ One line per drill and per real restore. The point is that the next person can s
 
 | Date | Dump used | Result | Counts matched | By |
 | --- | --- | --- | --- | --- |
-| — | — | not yet run | — | — |
+| 2026-12-16 | `eixnpos-20261216-124744.sql` (drill stack, 2 products) | **first attempt FAILED**, and it was the image's fault: `app` carried `mysqldump` but not `mysql`, so the load answered `could not run 'mysql'` and the shop stayed in maintenance (exactly as ADR 0033 §5 says it must). `mysql` needed `libncurses6` too. After the Dockerfile carried both: **SUCCEEDED**, verified against the dump, maintenance cleared on retry | yes — 2 products before and after; the marker product created after the dump was gone | Hermes |
