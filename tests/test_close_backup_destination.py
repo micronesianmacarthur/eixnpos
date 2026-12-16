@@ -245,7 +245,7 @@ def test_the_stored_path_is_what_the_export_copy_and_hash_resolve(tmp_path, sett
 
     assert result.filename == run.filename
     assert result.size_bytes == len(DUMP_BYTES)
-    assert result.sha256 == backups._sha256(chosen / run.filename)
+    assert result.sha256 == backups.sha256_of(chosen / run.filename)
     assert (chosen / run.filename).read_bytes() == DUMP_BYTES
     assert not any(deployed.iterdir())
 

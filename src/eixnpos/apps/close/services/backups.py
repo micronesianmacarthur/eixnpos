@@ -43,7 +43,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -78,6 +78,10 @@ DESTINATION_PK = 1
 
 #: What the nightly cron entry records as its source (`docs/ops/deployment.md` §8, ADR 0030).
 SCHEDULE_SOURCE = "SCHEDULE"
+
+#: The safety dump a restore takes before it loads one (`POST /api/backups/restore`, ADR 0033 §4).
+#: Recorded as a run like any other, so the panel's list says "a restore asked for this dump".
+RESTORE_SOURCE = "RESTORE"
 
 #: Read size for hashing and copying: large enough that a few-hundred-megabyte dump is a few
 #: thousand reads rather than a million, small enough to never hold the dump in memory.
@@ -167,6 +171,21 @@ class BackupDestinationView:
     updated_by: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class BackupFileView:
+    """One dump sitting in the export directory, as the restore list renders it (§6, PRD §6.6).
+
+    The hash is of the bytes on disk, computed when the list is read: the point of showing it is
+    that an operator can compare a file against the copy they keep off the machine (ADR 0030)
+    before choosing it, and a name and a size cannot tell two dumps apart.
+    """
+
+    name: str
+    size_bytes: int
+    modified_at: datetime
+    sha256: str
+
+
 # ------------------------------------------------------------------------------------ the run
 
 
@@ -244,7 +263,7 @@ def run_dump(run: BackupRun) -> BackupRunView:
     directory = export_directory()
     target = _path(run)
     try:
-        _assert_export_directory(directory)
+        assert_export_directory(directory)
         with target.open("wb") as output:
             _dump(output)
         size_bytes = target.stat().st_size
@@ -327,7 +346,7 @@ def destination() -> BackupDestinationView:
 def set_destination(path: Any, actor: Any) -> BackupDestinationView:
     """Test an absolute export path with the dump's helper, then store and audit it (§6).
 
-    The refusal **is** the run's: `_assert_export_directory` is the same function `run_dump`
+    The refusal **is** the run's: `assert_export_directory` is the same function `run_dump`
     calls, so its `DumpFailed` sentence is passed to the caller unchanged (PRD §6.3, "refused
     with the sentence the run would have failed with"). Only a path that passes is written, and
     the write is audited old → new, where "old" is the path that was in force — the deployment's
@@ -338,7 +357,7 @@ def set_destination(path: Any, actor: Any) -> BackupDestinationView:
     """
     target = _clean_destination(path)
     try:
-        _assert_export_directory(target)
+        assert_export_directory(target)
     except DumpFailed as exc:
         raise errors.destination_invalid(str(exc)) from None
     resolved = str(target)
@@ -355,6 +374,47 @@ def set_destination(path: Any, actor: Any) -> BackupDestinationView:
         stored.save()
         BackupDestinationAuditEntry.record(actor, "updated", stored, {"path": (current, resolved)})
     return _stored_view(stored)
+
+
+# ------------------------------------------------------------------------------- the dumps on disk
+
+
+def files() -> tuple[BackupFileView, ...]:
+    """The dumps in the export directory in force, newest first (spec §6, app-settings PRD §6.6).
+
+    This is the restore panel's list: for each regular file, the name, the size, when it was last
+    written and the SHA-256 of the bytes — the facts that let an operator pick the right dump and
+    compare it with the copy kept off the machine (ADR 0030). Dot-files are skipped, so the
+    restore's own flag (`close.maintenance`) never appears as a backup somebody could load.
+
+    A directory that cannot take a dump cannot be listed either, and it says so with the run's own
+    sentence: an empty list would read as "there are no backups", which is the one thing it must
+    never mean.
+    """
+    directory = export_directory()
+    try:
+        assert_export_directory(directory)
+        entries = sorted(
+            (
+                entry
+                for entry in directory.iterdir()
+                if entry.is_file() and not entry.name.startswith(".")
+            ),
+            key=lambda entry: entry.stat().st_mtime,
+            reverse=True,
+        )
+        listed = [
+            BackupFileView(
+                name=entry.name,
+                size_bytes=entry.stat().st_size,
+                modified_at=datetime.fromtimestamp(entry.stat().st_mtime, UTC),
+                sha256=sha256_of(entry),
+            )
+            for entry in entries
+        ]
+    except (DumpFailed, OSError) as exc:
+        raise errors.backup_files_unavailable(str(exc)) from None
+    return tuple(listed)
 
 
 # --------------------------------------------------------------------- export and download
@@ -387,13 +447,13 @@ def export(
     if not source.is_file():
         raise errors.export_unverified(f"{entity.filename} is not in {source.parent}.", entity)
     try:
-        digest = _sha256(source)
+        digest = sha256_of(source)
     except OSError as exc:
         raise errors.export_unverified(str(exc), entity) from None
     temporary = source.with_name(f".{source.name}.copy-{os.getpid()}")
     try:
         _copy(source, temporary)
-        written = _sha256(temporary)
+        written = sha256_of(temporary)
         if written != digest:
             raise errors.export_unverified(
                 f"{entity.filename} read back as {written}, not {digest}.", entity
@@ -434,7 +494,7 @@ def download(
     entity = _run(run)
     approver = _authorise(actor, approver_username, approver_pin, client_ip)
     path = _ready_file(entity)
-    digest = _sha256(path)
+    digest = sha256_of(path)
     size_bytes = path.stat().st_size
     try:
         handle = path.open("rb")
@@ -566,7 +626,7 @@ def _dump_invocation() -> tuple[list[str], dict[str, str]]:
     return argv, env
 
 
-def _assert_export_directory(directory: Path) -> None:
+def assert_export_directory(directory: Path) -> None:
     """Refuse a dump destination that cannot take one, with a sentence naming the path.
 
     Checked before `mysqldump` starts rather than after it fails: the run's `error` should say
@@ -704,7 +764,7 @@ def _filename(started_at: datetime) -> str:
     return name
 
 
-def _sha256(path: Path) -> str:
+def sha256_of(path: Path) -> str:
     """The file's SHA-256, read in chunks — the digest K5 demands is of the bytes on disk."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -784,21 +844,26 @@ def _clean_source(source: Any) -> str:
 __all__ = [
     "DEFAULT_SOURCE",
     "MANAGER_ROLES",
+    "RESTORE_SOURCE",
     "SCHEDULE_SOURCE",
     "STORED_SOURCE",
     "BackupDestinationView",
     "BackupDownload",
     "BackupExport",
+    "BackupFileView",
     "BackupRunView",
     "DumpFailed",
+    "assert_export_directory",
     "claim",
     "destination",
     "download",
     "export",
     "export_directory",
+    "files",
     "list_runs",
     "run_dump",
     "set_destination",
+    "sha256_of",
     "start",
     "view",
 ]

@@ -57,6 +57,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # The restore's gate, before the session gates and after authentication (ADR 0033 §2): while a
+    # dump is being loaded the shop answers one maintenance sentence instead of trading into a
+    # database that is being replaced, and the session rules do not get to answer first.
+    "eixnpos.middleware.MaintenanceModeMiddleware",
     # The session gates run after authentication (they read request.user) and before the views:
     # no session is a 401/redirect, a 12-hour-old session ends, and the forced-change flag
     # blocks every other route (users.md §3, PRD §3.6).
@@ -150,7 +154,14 @@ MEDIA_ROOT = BASE_DIR / "media"
 # §3, ADR 0030). Both are environment facts of a deployment, not code, so both are overridable
 # from the environment and the defaults are the runbook's.
 MYSQLDUMP_BIN = os.environ.get("MYSQLDUMP_BIN", "mysqldump")
+#: The client a restore loads a dump with (ADR 0026 §4, ADR 0033 §3): the client that can dump is
+#: the client that can load, so one prerequisite in the image covers both directions.
+MYSQL_RESTORE_BIN = os.environ.get("MYSQL_RESTORE_BIN", "mysql")
 BACKUP_EXPORT_DIR = os.environ.get("BACKUP_EXPORT_DIR", "/export")
+#: The restore's maintenance flag and its outcome, as one JSON file (ADR 0033 §2). It sits on the
+#: export volume rather than in a table because the database is exactly what a restore replaces;
+#: `close.maintenance` owns the file and `eixnpos.middleware` reads it on every request.
+MAINTENANCE_STATE_FILE = os.environ.get("MAINTENANCE_STATE_FILE", "/export/.restore.json")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

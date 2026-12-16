@@ -58,6 +58,16 @@ urlpatterns = [
         views.BackupDestinationView.as_view(),
         name="backup-destination",
     ),
+    # The restore (app-settings §6.6, ADR 0033): the dumps on disk, the run, and the poll that
+    # answers from inside maintenance mode. The status route is last of the three literal paths
+    # because the listing has shorter prefixes, and all three are declared before `<int:run>`.
+    path("backups/files", views.BackupFilesView.as_view(), name="backup-files"),
+    path("backups/restore", views.BackupRestoreView.as_view(), name="backup-restore"),
+    path(
+        "backups/restore/status",
+        views.BackupRestoreStatusView.as_view(),
+        name="backup-restore-status",
+    ),
     path("backups/<int:run>/export", views.BackupExportView.as_view(), name="backup-export"),
     path("backups/<int:run>/download", views.BackupDownloadView.as_view(), name="backup-download"),
 ]
