@@ -60,6 +60,10 @@ RUN apt-get update \
         libfontconfig1 \
         fonts-dejavu-core \
         libmariadb3 \
+        # `mysql` (the client the restore loads with, ADR 0033 §3) links this from the OL9 image it
+        # is copied from; `mysqldump` does not, which is why the backup worked and the first restore
+        # failed on a missing libncurses.so.6. Named explicitly so the purge-and-autoremove keeps it.
+        libncurses6 \
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first, on their own layer: a source change must not reinstall them.
@@ -72,10 +76,13 @@ RUN uv sync --frozen --no-dev --no-install-project \
 # ADR 0026 §4: the dump runs inside `app`, so the client `mysqldump` invokes is part of this image.
 # It is MySQL's own client, copied from the same pinned image the `db` service runs — not Debian's
 # `mariadb-dump`, which refuses the dump's `--set-gtid-purged=OFF` ("unknown variable") and would
-# fail every backup. The version check turns an incompatible base image into a build failure
-# instead of a failed backup the night after a deploy.
-COPY --from=mysql:8.4.13 /usr/bin/mysqldump /usr/local/bin/mysqldump
-RUN mysqldump --version
+# fail every backup. **`mysql` comes with it**: ADR 0033 §3 loads a restore with the same client
+# (`MYSQL_RESTORE_BIN`, default `mysql`), and shipping only the dumper made every restore fail with
+# "could not run 'mysql'" — the drill that found it restored nothing on the first attempt. The
+# version checks turn an incompatible base image into a build failure instead of a failed backup or
+# a failed restore the night after a deploy.
+COPY --from=mysql:8.4.13 /usr/bin/mysqldump /usr/bin/mysql /usr/local/bin/
+RUN mysqldump --version && mysql --version
 
 COPY manage.py ./
 COPY src ./src
