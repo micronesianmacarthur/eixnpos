@@ -39,7 +39,7 @@ export function ChangeDueDialog({
           onClose();
         }
       }}
-      maxWidth="sm"
+      maxWidth="xs"
       fullWidth
       aria-labelledby="change-due-title"
     >
