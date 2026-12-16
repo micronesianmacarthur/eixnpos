@@ -49,9 +49,9 @@ export function ChangeDueDialog({
           variant="h2"
           component="p"
           data-testid="change-due-amount"
-          // 7.4rem = 118.4px: four times the 1.85rem (29.6px) it was, read across a counter.
+          // 4rem = 64px: four figures still fit, and it reads across a counter without shouting.
           sx={{
-            fontSize: "7.4rem",
+            fontSize: "4rem",
             lineHeight: 1.05,
             fontWeight: 700,
             fontVariantNumeric: "tabular-nums",
