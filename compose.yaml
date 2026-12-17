@@ -51,6 +51,11 @@ services:
     # Pinned, like `db`: `up -d` after `pull` starts one known build, and the previous tag starts
     # again without pulling anything (ADR 0029 §4).
     image: eixnpos/app:0.1.0
+    # The app image is built or carried in, **never pulled**: there is no registry on a shop LAN
+    # (ADR 0029 §4). Saying so turns a missing image into `no such image` instead of Docker Hub's
+    # "pull access denied, you may need docker login", which sends an operator looking for a
+    # password that does not exist (deployment.md §5).
+    pull_policy: never
     build:
       context: .
     restart: unless-stopped

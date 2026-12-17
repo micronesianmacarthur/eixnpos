@@ -56,6 +56,26 @@ The close report PDF is rendered in the app image, so the renderer's native libr
 
 **The image serves with gunicorn — three sync workers, WhiteNoise for static files, never `runserver`** ([ADR 0034](../adr/0034-gunicorn-serves-the-shop.md)). `gunicorn` is a runtime dependency pinned by `uv.lock`; the worker count is the shop host's core count with one spare, and a hung request is timed out rather than left holding a worker. The container's start path runs `migrate` and then `collectstatic`, and a failed migration stops the container instead of serving a schema the code does not match.
 
+**How the image gets onto the shop host — it is built or carried, never pulled.** There is no registry on a shop LAN ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md) §4), so `docker compose up -d` on a host that has never seen the image cannot fetch one; `pull_policy: never` on the `app` service makes that say `No such image` rather than Docker Hub's "pull access denied, you may need docker login", which sends an operator hunting for a password that does not exist. Two ways to satisfy it:
+
+*Built on the host.* A source checkout on the machine with `.env` beside `compose.yaml`, then `docker compose build` (or plain `up -d`, which builds when the image is missing). The build runs `npm ci` and `uv sync`, so it needs the internet; `compose.yaml`'s header says the same.
+
+*Carried from the machine that built it.* The shop host then needs neither the source nor an uplink:
+
+```sh
+# on the build machine, in the source tree
+docker compose build
+docker save eixnpos/app:0.1.0 mysql:8.4.13 | gzip > eixnpos-0.1.0-images.tar.gz
+sha256sum eixnpos-0.1.0-images.tar.gz          # carry this line with the file
+
+# on the shop host, in the deployment directory (compose.yaml + .env, nothing else)
+docker load -i eixnpos-0.1.0-images.tar.gz
+docker image inspect eixnpos/app:0.1.0 mysql:8.4.13 >/dev/null && echo "images ready"
+docker compose up -d
+```
+
+**Carry both images.** The database image is pulled from Docker Hub unless it is already on the host, and a shop host with no uplink cannot pull it — `mysql:8.4.13` travelling in the same archive is what makes the carry path work offline. The tag is the rollback ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md) §4): a new version travels as a new archive and the old tag stays on the host.
+
 Build-time guards that belong to the build, not to review:
 
 - a check that no built HTML, CSS or JS contains an `http(s)://` reference, so a reintroduced CDN fails the build. It runs as the last step of `npm run build` (`web/scripts/check-external-urls.mjs`), and it holds three things harmless that are not references to an origin: XML namespace identifiers (`http://www.w3.org/2000/svg` and friends, which React emits and no browser fetches), an origin on the machine itself (`localhost`), and the documentation links a bundled dependency prints inside an error message. Every other URL fails, including the icon services the template used to call;
@@ -65,6 +85,9 @@ Build-time guards that belong to the build, not to review:
 
 ```sh
 cd <deployment-dir>
+# the app image is built or carried in, never pulled (§5); if this line prints nothing, do one of
+# the two: `docker compose build` in a source tree, or `docker load` the archive
+docker image inspect eixnpos/app:0.1.0 >/dev/null || docker compose build
 docker compose up -d          # starts db, waits for it, then app
 docker compose exec app python manage.py migrate
 docker compose exec app python manage.py bootstrap-admin   # interactive, first admin only
@@ -101,6 +124,7 @@ Do it on a **throwaway** stack first, then again on the real one before trading,
 ```sh
 # 1. a throwaway install, from the same image the shop will run
 cd <deployment-dir>
+docker image inspect eixnpos/app:0.1.0 >/dev/null || docker compose build   # or carry it in (§5)
 docker compose up -d
 docker compose exec app python manage.py migrate
 docker compose exec app python manage.py bootstrap-admin      # interactive: ADMIN account
