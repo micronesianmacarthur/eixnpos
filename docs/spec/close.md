@@ -105,6 +105,7 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 ## 6. Backups
 
 - `POST /api/backups` `{source}` → creates a `BackupRun` (`RUNNING`), spawns `mysqldump` to the configured export directory via a management command, updates the row on exit. One run at a time: a unique index over a generated column `running_marker = IF(status = 'RUNNING', 1, NULL)`, since MySQL has no partial index.
+- **A missing client names its remedy.** When `mysqldump` cannot be started, the `FAILED` row's `error` is not just the `FileNotFoundError`: it names the binary and the two ways out — *"could not run 'mysqldump': the MySQL client is not on PATH. Install it (package `mysql-client` or `mariadb-client`), or point `MYSQLDUMP_BIN` at it (docs/ops/deployment.md §3); the deployed image carries `/usr/local/bin/mysqldump`."* The same sentence covers `mysql` on restore. A developer running the app straight from the host meets this first, and the sentence is the whole difference between "backups are broken" and "this machine has no client" — every FAILED row on a host without one must be readable by the person who caused it.
 - `POST /api/backups/{id}/export` → copies to the export directory, re-reads it and compares SHA-256 before returning success (`422 export_unverified` otherwise).
 - `GET /api/backups/{id}/download` → streams the file; **admin, or manager/admin approving a cashier** through the standard approval modal; audit with actor, approver, hash.
 - `GET /api/backups` → one page of runs, newest first, in README §6's page shape; **manager and admin only** (the operational panel of app-settings §6.1). Every role may trigger a run (§7's prompt); reading the list is the supervisors' view.
@@ -126,7 +127,7 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 | Freeze hook | committing sets `localisation_frozen_at` in the same transaction |
 | Post-commit | completing a sale on that session is 409; a close report regenerates identical figures |
 | PDF | bytes begin `%PDF`, filename is `close-S-000012.pdf`, no storage on disk |
-| Backup | one run at a time; export verifies by hash; a missing directory fails loudly |
+| Backup | one run at a time; export verifies by hash; a missing directory fails loudly; a missing client names its remedy and the two settings that point at one |
 | Backup destination | a missing path, a file and an unwritable path are each refused with the sentence the dump would fail with; a valid one saves and the next run writes there; the change is audited old → new |
 | Restore rails | a manager, a wrong confirmation and an open trading session each refuse; the safety dump runs first and a failure stops the restore; a verification mismatch is reported as a failure, not a success |
 | Authority | every role may run the three steps; managers see the run list; cashier download needs approval |
