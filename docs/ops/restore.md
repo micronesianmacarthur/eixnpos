@@ -40,14 +40,14 @@ Every command below is the same in `cmd`, PowerShell and a POSIX shell: the file
 The app is up and the owner (or a manager with the admin's help) wants last night's data back. No shell, no compose commands.
 
 1. **Close the trading session first.** The panel refuses to restore while one is open, and says so; closing is the till's normal end-of-day step.
-2. **App Settings → Backups.** The dump appears in the file list with its name, size, time and SHA-256 — pick it, or upload a file if it came from off-box.
-3. **Type `RESTORE`** in the confirmation. It names the file and its size, and says plainly that every record after it will be lost.
-4. **The app takes a safety dump, then goes into maintenance mode.** Cashiers see "the shop is being restored" and no write is accepted; the panel polls the progress.
-5. **Read the result.** A success states the verified sale count and the last sale number — the moment the shop returns to. A failure names the safety dump and leaves the shop in maintenance: §5 is the way back, and nothing retries by itself.
-6. **After a success:** ring a test sale, void it, open the close screen, then take a fresh dump and copy it off the machine. The restore is not a backup.
+2. **Expect to sign in again.** A successful restore ends your session with the load — the database that answers is not the one you signed in to.
+3. **App Settings → Backups.** The dump appears in the file list with its name, size, time and SHA-256 — pick it, or upload a file if it came from off-box.
+4. **Type `RESTORE`** in the confirmation. It names the file and its size, and says plainly that every record after it will be lost.
+5. **The app takes a safety dump, then goes into maintenance mode.** Cashiers see "the shop is being restored" and no write is accepted; the panel polls the progress.
+6. **Read the result.** A success states the verified sale count and the last sale number — the moment the shop returns to. A failure names the safety dump and leaves the shop in maintenance: §5 is the way back, and nothing retries by itself.
+7. **After a success:** ring a test sale, void it, open the close screen, then take a fresh dump and copy it off the machine. The restore is not a backup.
 
 The panel cannot help when the app is down, which is why §4 still exists.
-
 ## 4. In-place restore — from the command line (the app is down)
 
 1. **Stop trading.** The till is closed for the duration; say so before starting.

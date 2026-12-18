@@ -19,7 +19,8 @@ Restoring replaces the whole database under a running application. Three shapes 
 4. **The safety dump comes first and its failure stops everything.** It is a `BackupRun` with source `RESTORE`, named on the screen, and it is the recovery path if the load fails half-way.
 5. **A failed restore is a loud, sticky failure.** The shop stays in maintenance mode, the screen says the load did not complete and names the safety dump. Nothing retries automatically and nothing pretends to have succeeded.
 6. **Verification is part of the restore, not a separate step.** After the load the app compares the sale count and the last sale number against what the dump reported; a mismatch is a failure (§5), not a warning.
-7. **The drill uses this path.** The quarterly drill ([`../prd/app-settings.md`](../prd/app-settings.md) §6.5) restores a dump into a scratch install through the same code, so the recovery path is exercised on a schedule rather than during an incident.
+7. **The caller's session ends with the load.** The database the admin signed in to is not the one that answers afterwards: a session created after the dump is gone with the load, and Django's session middleware would turn its failed save into a `400 SessionInterrupted` *after* a load that succeeded. The route therefore ends the caller's session itself once the load verifies (`request.session.flush()`), so a successful restore answers its `SUCCEEDED` status and the operator signs in again. Found in the upgrade rehearsal: a restore from a dump taken before the sign-in answered 400 although the database was fully restored.
+8. **The drill uses this path.** The quarterly drill ([`../prd/app-settings.md`](../prd/app-settings.md) §6.5) restores a dump into a scratch install through the same code, so the recovery path is exercised on a schedule rather than during an incident.
 
 ## Consequences
 
