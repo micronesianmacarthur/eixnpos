@@ -32,7 +32,7 @@ from rest_framework.views import APIView
 
 from eixnpos.core.auth import require_role
 
-from . import serializers, services
+from . import maintenance, serializers, services
 
 #: The roles that read the operational backup list (app-settings §6.1, close spec §7 "Authority").
 BACKUP_LIST_ROLES = ("MANAGER", "ADMIN")
@@ -271,6 +271,15 @@ class BackupRestoreView(RegisterView):
 
     The request **runs the restore**: it answers when the load has finished, with the same shape
     the status route polls, and a failure answers `error.fields.safety_dump` naming the way back.
+
+    **A successful load ends the caller's session** (ADR 0033 §7). The database that answers is
+    not the one this session's row lived in — a session created after the dump was taken is gone
+    with the load — so the session middleware would try to save a row that no longer exists and
+    turn a restore that worked into a bare `400 SessionInterrupted`, answered *after* this view had
+    already returned its `SUCCEEDED`. Ending the session here leaves the middleware nothing to
+    save; the operator signs in again (`docs/ops/restore.md` §3 step 2). A **failed** restore
+    leaves the session alone, which is what keeps the admin signed in to read the error naming the
+    safety dump.
     """
 
     def post(self, request):
@@ -282,7 +291,10 @@ class BackupRestoreView(RegisterView):
             upload=_uploaded(request, payload),
             confirm=payload.get("confirm"),
         )
-        return Response(serializers.RestoreStatusSerializer(restored).data)
+        data = serializers.RestoreStatusSerializer(restored).data
+        if restored.state == maintenance.SUCCEEDED:
+            request.session.flush()
+        return Response(data)
 
 
 class BackupRestoreStatusView(APIView):
