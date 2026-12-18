@@ -2,8 +2,9 @@
 
 Two things are worth proving without a Docker daemon:
 
-- the image's start path runs `migrate`, then `collectstatic`, then the server, and stops when a
-  step fails — the whole of deployment.md §5's "a failed migration stops the container";
+- the image's start path runs `collectstatic` and then the server — never `migrate`, which is an
+  explicit step of a first start, a deploy and an upgrade (deployment.md §7) — and stops when a
+  step fails, so it never serves without its static files;
 - `compose.yaml` says what docs/ops/deployment.md §3-§4 says: no published database port, pinned
   tags, the two host paths, `.env` consumed and no secret written into the file.
 
@@ -79,38 +80,39 @@ def _run_entrypoint(tmp_path: Path, *, failing: str | None = None) -> tuple[int,
     return completed.returncode, log.read_text(encoding="utf-8").splitlines()
 
 
-def test_the_start_path_migrates_then_collects_static_then_serves(tmp_path):
-    """deployment.md §5: migrate, then collectstatic, then the server — in that order."""
+def test_the_start_path_collects_static_then_serves(tmp_path):
+    """deployment.md §5/§7: collectstatic, then the server — and no `migrate` anywhere."""
     status, calls = _run_entrypoint(tmp_path)
 
     assert status == 0
-    assert [call.split()[:3] for call in calls[:2]] == [
-        ["python", "manage.py", "migrate"],
-        ["python", "manage.py", "collectstatic"],
-    ]
-    assert calls[2].startswith("gunicorn eixnpos.wsgi:application")
+    assert [call.split()[:3] for call in calls[:1]] == [["python", "manage.py", "collectstatic"]]
+    assert calls[1].startswith("gunicorn eixnpos.wsgi:application")
+    # ADR 0034 §6: migrations are never applied by the start path, so a restart cannot move the
+    # schema and `up -d` cannot run ahead of the dump that guards an upgrade (ADR 0029 §3).
+    assert not any("migrate" in call for call in calls)
     # ADR 0034: sync workers, three by default, and a request timeout instead of a held worker.
-    assert "--worker-class sync" in calls[2]
-    assert "--workers 3" in calls[2]
-    assert "--timeout 120" in calls[2]
+    assert "--worker-class sync" in calls[1]
+    assert "--workers 3" in calls[1]
+    assert "--timeout 120" in calls[1]
 
 
-def test_a_failed_migration_stops_the_container_before_anything_else(tmp_path):
-    """deployment.md §5: the container stops, it never serves a schema the code does not match."""
-    status, calls = _run_entrypoint(tmp_path, failing="migrate")
+def test_the_entrypoint_never_migrates():
+    """deployment.md §7: putting `migrate` back into the script is the defect, so check the text."""
+    text = ENTRYPOINT.read_text(encoding="utf-8")
 
-    assert status == 7
-    assert [call.split()[:3] for call in calls] == [["python", "manage.py", "migrate"]]
+    assert "manage.py migrate" not in text
+    # Stronger than the literal: no line the shell would run may mention a migration at all.
+    executed = [
+        line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert not any("migrate" in line for line in executed), executed
 
 
 def test_a_failed_collectstatic_stops_the_container_before_the_server(tmp_path):
     status, calls = _run_entrypoint(tmp_path, failing="collectstatic")
 
     assert status == 7
-    assert [call.split()[:2] for call in calls] == [
-        ["python", "manage.py"],
-        ["python", "manage.py"],
-    ]
+    assert [call.split()[:2] for call in calls] == [["python", "manage.py"]]
     assert not any(call.startswith("gunicorn") for call in calls)
 
 
