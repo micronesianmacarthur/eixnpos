@@ -54,7 +54,7 @@ One multi-stage build, reproducible from a clean checkout:
 
 The close report PDF is rendered in the app image, so the renderer's native libraries are part of it: WeasyPrint needs the pango/cairo family (`libpango-1.0-0`, `libpangoft2-1.0-0`, `libcairo2`, `libgdk-pixbuf-2.0-0`, `libharfbuzz0b`, `libffi8`, `fonts-dejavu-core`) in the runtime stage ([ADR 0008](../adr/0008-close-report-pdf.md)). WeasyPrint itself is pinned by `uv.lock` (70.0); the system packages are pinned through the image's base tag, and the run stage installs those distributions' versions rather than a floating meta-package. They are not optional: without them `/api/close/{session}/report.pdf` fails with `500 pdf_render_failed`. Pinning both layers is what keeps a report regenerated years later identical to the one the shop filed, so a rebuild must not float the font or layout stack.
 
-**The image serves with gunicorn — three sync workers, WhiteNoise for static files, never `runserver`** ([ADR 0034](../adr/0034-gunicorn-serves-the-shop.md)). `gunicorn` is a runtime dependency pinned by `uv.lock`; the worker count is the shop host's core count with one spare, and a hung request is timed out rather than left holding a worker. The container's start path runs `migrate` and then `collectstatic`, and a failed migration stops the container instead of serving a schema the code does not match.
+**The image serves with gunicorn — three sync workers, WhiteNoise for static files, never `runserver`** ([ADR 0034](../adr/0034-gunicorn-serves-the-shop.md)). `gunicorn` is a runtime dependency pinned by `uv.lock`; the worker count is the shop host's core count with one spare, and a hung request is timed out rather than left holding a worker. The container's start path runs `collectstatic` and then `exec`s gunicorn, and a failed `collectstatic` stops the container instead of serving without its static files. **It does not migrate.** A restart must never change the schema, and an upgrade's `up -d` must not apply a migration before the dump that guards it — migrations are an explicit step of a first start (§6), a deploy and an upgrade ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md) §3, §7 below).
 
 **How the image gets onto the shop host — it is built or carried, never pulled.** There is no registry on a shop LAN ([ADR 0029](../adr/0029-upgrades-are-manual-dump-first.md) §4), so `docker compose up -d` on a host that has never seen the image cannot fetch one; `pull_policy: never` on the `app` service makes that say `No such image` rather than Docker Hub's "pull access denied, you may need docker login", which sends an operator hunting for a password that does not exist. Two ways to satisfy it:
 
@@ -106,6 +106,22 @@ Then open `http://<host>:8080`, sign in, and complete the first-run Business Inf
 - Both containers log to stdout; the compose file caps the json-file driver (`max-size`, `max-file`) so a log cannot fill the disk. To look: `docker compose logs --since 2h app`.
 - No log ships anywhere in v1. The export directory and the dashboard's backup card are the only outbound records.
 - **The nightly dump is a scheduler entry on the host** — cron on Linux or macOS, Task Scheduler on Windows — calling the app's backup management command ([`../spec/close.md`](../spec/close.md) §6), not something the app schedules for itself. The entry lives beside the compose file, so a rebuilt host recreates it; the app records the run and verifies the hash, and the 30-day rule in [ADR 0030](../adr/0030-dumps-live-30-days-and-leave-the-machine.md) applies to what that job writes.
+
+  The entry, at 23:30 in the *host's* time, `-T` because a scheduler has no terminal, and the compose file named by absolute path because cron's working directory is not yours:
+
+  ```sh
+  # crontab -e for the shop account on Linux/macOS:
+  30 23 * * * cd /srv/eixnpos && docker compose exec -T app python manage.py backup_database >> /srv/eixnpos/logs/backup.log 2>&1
+  ```
+
+  ```
+  # Windows Task Scheduler — Create Basic Task, daily 23:30, "Start a program":
+  #   Program/script:  cmd
+  #   Add arguments:   /c docker compose exec -T app python manage.py backup_database >> logs\backup.log 2>&1
+  #   Start in:        C:\eixnpos
+  ```
+
+  Create the `logs/` directory beside the compose file first. The command exits non-zero on a failed dump, so a cron mailer or the log's own lines are the alert, and the run row in the panel (§6.1 of the app-settings PRD) says the same thing in the UI. Prove it once by hand before trusting the clock: run the command above as the shop account, confirm a new `SUCCEEDED` row and a file in `export/`, and confirm the line lands in `logs/backup.log`. A dump is one run at a time: a nightly that starts while a manual backup is still going is refused (`409 backup_already_running`) and the refusal is written in the log, so a 23:30 entry never collides silently.
 
 ## 9. MySQL
 

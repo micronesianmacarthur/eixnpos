@@ -16,6 +16,7 @@
 3. **WhiteNoise keeps serving static files** ([`0014`](0014-single-origin-deployment.md) — no second web server), so gunicorn never handles a file it can serve itself.
 4. **No `--preload`.** The import cost is trivial next to a restart that silently reuses a stale module.
 5. **The workers are reaped on timeout**: a hung request is killed rather than holding a worker through the trading day.
+6. **The start path does not migrate.** It runs `collectstatic` and `exec`s gunicorn; migrations are an explicit step of a first start, a deploy and an upgrade ([`0029`](0029-upgrades-are-manual-dump-first.md) §3, [`../ops/deployment.md`](../ops/deployment.md) §7). A restart must never change the schema, and an upgrade's `up -d` must not apply a migration before the dump that guards it. *Amended 2026-12-17: the first entrypoint ran `migrate` then `collectstatic` then gunicorn, which contradicted §7 and the upgrade order; the migrate step was removed.*
 
 ## Consequences
 
