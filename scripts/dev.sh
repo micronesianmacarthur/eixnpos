@@ -30,6 +30,41 @@ set -euo pipefail
 SELF="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
 ROOT="$(cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
+# --- backups: give the host a client and somewhere to write ----------------
+#
+# The app can run straight from the host, where there is no MySQL client on PATH and no
+# /export on the filesystem: a backup there fails with "could not run 'mysqldump'".
+# When docker is present the wrappers in scripts/ run the pinned image's own client
+# (ADR 0026 §4) and dumps land in .tmp/export, so backups work the way the shop's do.
+# A value the caller exported wins; nothing here overwrites one.
+configure_backups() {
+  local note=""
+  if ! command -v mysqldump >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+    if [[ -z "${MYSQLDUMP_BIN:-}" ]]; then
+      MYSQLDUMP_BIN="$ROOT/scripts/mysqldump-dev.sh"
+      note="no mysqldump on PATH; using the pinned image's client $MYSQLDUMP_BIN"
+    fi
+    MYSQL_RESTORE_BIN="${MYSQL_RESTORE_BIN:-$ROOT/scripts/mysql-dev.sh}"
+    export MYSQLDUMP_BIN MYSQL_RESTORE_BIN
+  fi
+  if [[ -z "${BACKUP_EXPORT_DIR:-}" ]]; then
+    BACKUP_EXPORT_DIR="$ROOT/.tmp/export"
+    export BACKUP_EXPORT_DIR
+    mkdir -p "$BACKUP_EXPORT_DIR"
+  fi
+  if [[ -z "$note" && -n "${MYSQLDUMP_BIN:-}" ]]; then
+    note="using MYSQLDUMP_BIN=$MYSQLDUMP_BIN"
+  fi
+  if [[ -z "$note" ]] && command -v mysqldump >/dev/null 2>&1; then
+    note="using mysqldump on PATH"
+  fi
+  if [[ -n "$note" ]]; then
+    echo "==> backups: $note; dumps land in $BACKUP_EXPORT_DIR"
+  else
+    echo "!!  backups: no mysqldump on PATH and no docker; set MYSQLDUMP_BIN or the dump will fail." >&2
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Start the eixnpos development servers, each in its own terminal.
@@ -162,6 +197,7 @@ main() {
     if [[ ! -f "$ROOT/.env" ]]; then
       echo "!!  No .env found; copy .env.example to .env and set the DB values." >&2
     fi
+    configure_backups
   fi
 
   if (( run_frontend )); then

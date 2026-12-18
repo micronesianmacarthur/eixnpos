@@ -12,7 +12,8 @@ Every test here holds one note of this card, and the two acceptance rows the car
 No test runs a real `mysqldump`. The success and failure paths use a two-line shell script as
 `MYSQLDUMP_BIN`, so the real process runner is exercised (streaming, exit status, stderr) without
 a database client or a database; the "missing binary" path is proved by pointing the setting at a
-path that does not exist and requiring the run to fail loudly with that path in its error.
+path that does not exist and requiring the run to fail with the remedy's sentence — the binary,
+`MYSQLDUMP_BIN` and the image's own path (spec §6).
 
 A failed dump leaves a closed session and its close record untouched — the PRD's "a failure never
 affects the close" — and that is asserted against the stored record, not inferred from a status.
@@ -220,17 +221,46 @@ def test_claim_adopts_the_named_running_row_and_refuses_the_rest():
     assert missing.value.code == errors.BACKUP_NOT_FOUND
 
 
-def test_the_missing_binary_fails_loudly_with_its_path_on_the_run(tmp_path, export_dir, settings):
-    """§6: no `mysqldump` is a FAILED run naming the binary — never a silent success."""
-    settings.MYSQLDUMP_BIN = str(tmp_path / "no-such-mysqldump")
+def test_the_missing_client_names_its_remedy_on_the_run(tmp_path, export_dir, settings):
+    """§6: no `mysqldump` is a FAILED run whose sentence names the binary, the setting and the path.
+
+    The pair of tests — this one and `test_close_restore.py`'s missing `mysql` — covers both
+    settings a host can point at a client (`MYSQLDUMP_BIN`, `MYSQL_RESTORE_BIN`) and both paths
+    the deployed image carries, because the sentence is the whole difference between "backups are
+    broken" and "this machine has no MySQL client" (spec §6).
+    """
+    binary = tmp_path / "no-such-mysqldump"
+    settings.MYSQLDUMP_BIN = str(binary)
+
+    run = backups.claim(None, source="CLOSE", actor=make_actor())
+    view = backups.run_dump(run)
+
+    expected = (
+        f"could not run '{binary}': the MySQL client is not on PATH. "
+        "Install it (package 'mysql-client' or 'mariadb-client'), or point MYSQLDUMP_BIN at it "
+        "(docs/ops/deployment.md §3); the deployed image carries /usr/local/bin/mysqldump."
+    )
+    assert view.status == BackupStatus.FAILED
+    assert view.error.startswith(expected)
+    # The operating system's own words stay, at the end in parentheses: they are the evidence.
+    assert view.error.endswith(f"([Errno 2] No such file or directory: '{binary}')")
+    assert view.size_bytes is None
+    assert not any(export_dir.iterdir()), "a failed dump must leave no file behind"
+
+
+def test_a_present_client_that_cannot_start_keeps_its_own_sentence(tmp_path, export_dir, settings):
+    """§6: the remedy is for a missing binary; a file that cannot execute is not "not on PATH"."""
+    script = fake_client(tmp_path, "#!/bin/sh\nexit 0\n")
+    script.chmod(0o644)  # present, and not executable: an OSError, not a FileNotFoundError
+    settings.MYSQLDUMP_BIN = str(script)
 
     run = backups.claim(None, source="CLOSE", actor=make_actor())
     view = backups.run_dump(run)
 
     assert view.status == BackupStatus.FAILED
-    assert "no-such-mysqldump" in view.error
-    assert view.size_bytes is None
-    assert not any(export_dir.iterdir()), "a failed dump must leave no file behind"
+    assert view.error.startswith(f"could not run '{script}': ")
+    assert "the MySQL client is not on PATH" not in view.error
+    assert "MYSQLDUMP_BIN" not in view.error
 
 
 # ------------------------------------------------------------------------ the command (§6)

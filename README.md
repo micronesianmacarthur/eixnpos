@@ -55,6 +55,19 @@ uv run python manage.py runserver
 
 Local development needs MySQL 8.4; the connection values and the Django secret live in a gitignored `.env`.
 
+### Backups on a dev machine
+
+A host that runs the app straight from the repository has no MySQL client on `PATH` and no `/export` directory, so a backup there fails — and the `FAILED` run says which setting was wrong. `scripts/dev.sh` wires it: the wrappers in `scripts/` run the pinned image's own client ([ADR 0026](docs/adr/0026-mysql-is-its-own-container.md) §4), the same binary the deployed image carries, and dumps land in the gitignored `.tmp/export`. Starting Django without `dev.sh` means setting the three yourself, in `.env` or the environment:
+
+```sh
+export MYSQLDUMP_BIN="$PWD/scripts/mysqldump-dev.sh"
+export MYSQL_RESTORE_BIN="$PWD/scripts/mysql-dev.sh"
+export BACKUP_EXPORT_DIR="$PWD/.tmp/export"
+mkdir -p "$BACKUP_EXPORT_DIR"
+```
+
+`uv run python manage.py backup_database` then writes a dump there and the run ends `SUCCEEDED`. [`.env.example`](.env.example) carries the same block, commented out.
+
 ### The SPA
 
 Requires Node ≥ 22. Django serves the built SPA on the same origin (ADR 0014), so a client route is

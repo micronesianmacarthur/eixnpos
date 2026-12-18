@@ -13,6 +13,8 @@ Every test here holds one rail the card names, quoted from the spec's row:
 - **a verification mismatch is reported as a failure, not a success** — and the shop stays closed;
 - **a failed load leaves maintenance on and names the safety dump** — ADR 0033 §5's sticky failure,
   while the status route and the health check keep answering;
+- **a missing client names its remedy** — no `mysql` on the host is a failure whose sentence names
+  the binary, `MYSQL_RESTORE_BIN` and the image's own path (spec §6), not a bare `Errno 2`;
 - **a successful load clears maintenance** — with the verified sale count and last sale number.
 
 Two shapes of client stand in for `mysql`, because this host has none (ADR 0026 §4 records that a
@@ -506,7 +508,8 @@ def test_a_successful_restore_clears_maintenance_and_states_the_figures(
 
 @pytest.mark.django_db
 def test_a_load_retires_the_run_it_overtook(export_dir):
-    """A dump still `RUNNING` when the database is replaced comes back cleared, not blocking for ever.
+    """A dump still `RUNNING` when the database is replaced comes back cleared, not blocking for
+    ever.
 
     This is the shape a real install hit: backup N's dump contains row N as `RUNNING`, because the
     row is written before the dump and finished after it. Restoring that dump puts the `RUNNING` row
@@ -534,7 +537,9 @@ def test_a_load_retires_the_run_it_overtook(export_dir):
 @pytest.mark.django_db
 def test_a_run_that_started_after_the_load_is_left_alone():
     """Only what the load overtook is retired: a dump that began afterwards is not its business."""
-    later = BackupRun.objects.create(filename="eixnpos-20261214-220100.sql", trigger_source="manual")
+    later = BackupRun.objects.create(
+        filename="eixnpos-20261214-220100.sql", trigger_source="manual"
+    )
 
     assert restore._retire_overtaken_runs(timezone.now() - timedelta(minutes=1)) == 0
 
@@ -596,6 +601,43 @@ def test_a_failed_load_leaves_maintenance_on_and_names_the_safety_dump(
     healthy = APIClient().get("/healthz")
     assert healthy.status_code == 200, healthy.content
     assert healthy.json()["status"] == "maintenance"
+
+
+def test_a_missing_client_names_its_remedy_on_the_restore(
+    export_dir, dumping_client, tmp_path, settings
+):
+    """§6: no `mysql` is a sticky failure naming the binary, `MYSQL_RESTORE_BIN` and the image path.
+
+    The dump's half of the same sentence is `test_close_backups.py`'s missing `mysqldump`; between
+    them both settings and both paths the deployed image carries are on the record the operator
+    reads, which is the whole difference between "backups are broken" and "this machine has no
+    MySQL client".
+    """
+    binary = tmp_path / "definitely-not-a-mysql"
+    settings.MYSQL_RESTORE_BIN = str(binary)
+    dump = listed_dump(export_dir)
+
+    response = signed_in(make_user()).post(
+        "/api/backups/restore",
+        {"filename": dump.name, "confirm": "RESTORE"},
+        format="json",
+    )
+
+    expected = (
+        f"could not run '{binary}': the MySQL client is not on PATH. "
+        "Install it (package 'mysql-client' or 'mariadb-client'), or point MYSQL_RESTORE_BIN at "
+        "it (docs/ops/deployment.md §3); the deployed image carries /usr/local/bin/mysql."
+    )
+    assert response.status_code == 500, response.content
+    body = response.json()["error"]
+    assert body["code"] == errors.RESTORE_FAILED
+    assert expected in body["message"]
+    assert expected in body["fields"]["error"]
+
+    stored = maintenance.read()
+    assert stored["state"] == maintenance.FAILED
+    assert stored["maintenance"] is True, "a failed load is sticky (clause 5)"
+    assert expected in stored["error"]
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)

@@ -534,6 +534,12 @@ def _load(source: Path, *, database: str, panel: bool) -> tuple[int, int]:
             env=env,
             check=False,
         )
+    except FileNotFoundError as exc:
+        raise _LoadFailed(
+            backups.missing_client_message(
+                argv[0], "MYSQL_RESTORE_BIN", backups.MYSQL_IMAGE_PATH, exc
+            )
+        ) from None
     except OSError as exc:
         raise _LoadFailed(f"could not run {argv[0]!r}: {exc}") from None
     finally:
