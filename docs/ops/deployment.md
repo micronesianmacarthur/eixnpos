@@ -178,7 +178,7 @@ It asks for the password on the console (never a flag — argv lands in the proc
 
 Any `FAIL` line carries the server's own sentence — read it, not the stack trace: the refusals are written for an operator (`could not run 'mysqldump'`, `restore_failed` naming the safety dump, `removal_exceeds_count`). The script exits non-zero, so a deploy script can gate on it.
 
-What it costs: one `SMOKE`-prefixed category and product, one backup and its restore, one sale, and a closed session.
+What it costs: one `SMOKE`-prefixed category and product, one backup and its restore, one sale, and a closed session. It is **not** an upgrade check: the restore step replaces the database, so on a live shop an upgrade uses the short smoke in [`upgrade.md`](upgrade.md) §2 step 5 instead.
 
 **`down -v` does not empty a bind-mounted database.** `compose.yaml` mounts `./data/mysql` (deployment §3), and `-v` only removes *named* volumes, so the second `up` finds the first install's data — and its files are owned by the container's `mysql` user, so your login may not be able to delete them either. To start genuinely clean: `docker compose down`, then empty the directory from inside a container that runs as root (the `docker run` line above, or `docker compose run --rm --user 0 app sh -c 'rm -rf /var/lib/mysql/*'`), then `up`. A fresh deployment directory is simpler still and is what a second install should use. **Do not run it against a database with real history**: the restore step replaces whatever is in it with the dump it just took. A restore is also refused while a session is open, which is why the drill runs before the day's first sale.
 
