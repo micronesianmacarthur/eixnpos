@@ -84,7 +84,9 @@ export function AppHeader({
 
   return (
     <AppBar
-      position="sticky"
+      // Positioned by the shell's layout, not by `sticky`: the header is a flex row above the
+      // only scroller (`main`), so nothing ever moves under it (frontend.md §7).
+      position="static"
       color="inherit"
       sx={{ borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}
     >
