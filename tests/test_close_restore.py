@@ -50,6 +50,7 @@ import pytest
 from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
+from django.contrib.sessions.models import Session
 from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -498,18 +499,62 @@ def test_a_successful_restore_clears_maintenance_and_states_the_figures(
     assert stored["maintenance"] is False
     assert stored["actor"].startswith("RESTORER")
 
-    # The shop trades again, and the panel's poll agrees with the POST's answer.
-    assert api.get(wall()).status_code == 200
+    # The shop trades again — under a new sign-in, because the restore ended this admin's session
+    # (ADR 0033 §7, restore.md §3 step 2) — and the panel's poll agrees with the POST's answer.
+    assert api.get(wall()).status_code == 401, "the load ended the caller's session"
+    assert signed_in(make_user()).get(wall()).status_code == 200
     polled = APIClient().get("/api/backups/restore/status")
     assert polled.status_code == 200, polled.content
     assert polled.json()["state"] == maintenance.SUCCEEDED
     assert polled.json()["maintenance"] is False
 
 
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_a_restore_that_loses_the_session_answers_succeeded_and_signs_the_caller_out(
+    export_dir, dumping_client, figure_client, monkeypatch
+):
+    """ADR 0033 §7: the load ends the caller's session, and the answer is still `SUCCEEDED`.
+
+    The rehearsal's shape (upgrade.md §5, the 2026-12-19 row): the admin signed in, then restored
+    a dump taken **before** that sign-in. The load replaced the database, the admin's session row —
+    written after the dump was taken — went with it, and Django's session middleware tried to save
+    a row that no longer existed. It raised `SessionInterrupted` *after* this view had answered
+    `SUCCEEDED`, and Django rendered it as a bare `400` for a restore that had worked. The route
+    ends the session itself instead, so the middleware has nothing stale to save.
+    """
+    listed_dump(export_dir)
+    api = signed_in(make_user())
+    held = api.session.session_key
+    assert held, "the fixture signed in, so the client holds a database session"
+
+    original = restore._load
+
+    def load_after_losing_the_session(source, *, database, panel):
+        # The load replaces the database: a session created after the dump was taken is not in it.
+        Session.objects.filter(**{"session_key": held}).delete()
+        return original(source, database=database, panel=panel)
+
+    monkeypatch.setattr(restore, "_load", load_after_losing_the_session)
+
+    response = api.post(
+        "/api/backups/restore",
+        {"filename": "eixnpos-20261214-220000.sql", "confirm": "RESTORE"},
+        format="json",
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json()["state"] == maintenance.SUCCEEDED
+    assert response.json()["maintenance"] is False
+
+    # The session is gone deliberately, not accidentally: the public shell read still answers, and
+    # the register — an authenticated route — answers `401` rather than serving the old session.
+    assert api.get("/api/shop").status_code == 200
+    assert api.get("/api/close").status_code == 401
+
+
 @pytest.mark.django_db
 def test_a_load_retires_the_run_it_overtook(export_dir):
-    """A dump still `RUNNING` when the database is replaced comes back cleared, not blocking for
-    ever.
+    """A dump still `RUNNING` when the database is replaced comes back cleared, not for ever.
 
     This is the shape a real install hit: backup N's dump contains row N as `RUNNING`, because the
     row is written before the dump and finished after it. Restoring that dump puts the `RUNNING` row
@@ -638,6 +683,47 @@ def test_a_missing_client_names_its_remedy_on_the_restore(
     assert stored["state"] == maintenance.FAILED
     assert stored["maintenance"] is True, "a failed load is sticky (clause 5)"
     assert expected in stored["error"]
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_a_failed_restore_leaves_the_caller_signed_in(
+    export_dir, dumping_client, tmp_path, settings
+):
+    """ADR 0033 §7 ends the session on success only: a failure leaves the admin signed in.
+
+    The refusal names the safety dump and the shop stays in maintenance (§5), so the admin has to
+    be able to read it and try again with another dump — signing in again must not be a second
+    casualty of a load that never touched the database. `/api/auth/` is the one authenticated
+    prefix maintenance leaves open (ADR 0033 §2), which is where a usable session can be proved
+    while `/api/close` answers `503`.
+    """
+    settings.MYSQL_RESTORE_BIN = str(
+        client_script(
+            tmp_path,
+            "#!/bin/sh\necho 'mysql: Got error: 1049: Unknown database' >&2\nexit 1\n",
+        )
+    )
+    dump = listed_dump(export_dir)
+    user = make_user()
+    api = signed_in(user)
+
+    response = api.post(
+        "/api/backups/restore",
+        {"filename": dump.name, "confirm": "RESTORE"},
+        format="json",
+    )
+
+    # The failure is the answer, named as today: the code, the sentence and the way back.
+    assert response.status_code == 500, response.content
+    body = response.json()["error"]
+    assert body["code"] == errors.RESTORE_FAILED
+    assert body["fields"]["safety_dump"] in body["message"]
+    assert "Unknown database" in body["message"]
+
+    # The same client is still signed in afterwards: the session was not ended by a failed load.
+    me = api.get("/api/auth/me")
+    assert me.status_code == 200, me.content
+    assert me.json()["username"] == user.username
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
