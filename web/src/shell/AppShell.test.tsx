@@ -229,6 +229,34 @@ describe("the top bar's user menu", () => {
   });
 });
 
+describe("the fixed shell (frontend.md §7)", () => {
+  it("is one clipped viewport tall, with the routed area as its only scroller", () => {
+    renderApp({ route: "/inventory", session: signedIn(manager()) });
+
+    const main = screen.getByRole("main");
+    const column = main.parentElement as HTMLElement;
+    const shell = column.parentElement as HTMLElement;
+
+    // A viewport tall and clipped, so the window never scrolls. jsdom resolves both `vh` and
+    // `dvh` to the viewport height, so the unit is asserted against the injected rule: `dvh`,
+    // not `vh`, keeps the header on screen while a mobile browser's toolbar is showing.
+    expect(getComputedStyle(shell).height).toBe(`${window.innerHeight}px`);
+    const css = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .map((rule) => rule.cssText)
+      .join("\n");
+    expect(css).toContain("100dvh");
+    expect(getComputedStyle(shell).overflow).toBe("hidden");
+    // A flex child needs `min-height: 0` to shrink to its parent; without it the column keeps its
+    // content's height and `main` never gets a scrollbar.
+    expect(getComputedStyle(column).minHeight).toBe("0px");
+    expect(getComputedStyle(main).minHeight).toBe("0px");
+    expect(getComputedStyle(main).overflowY).toBe("auto");
+    // The header is held by the layout, not by `position: sticky`.
+    expect(getComputedStyle(screen.getByRole("banner")).position).toBe("static");
+  });
+});
+
 describe("the route table", () => {
   it("declares every path of frontend.md §2 and nothing else", () => {
     expect(ROUTE_TABLE.map((route) => route.path)).toEqual([
