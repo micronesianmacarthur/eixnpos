@@ -94,6 +94,11 @@ NAME_PREFIX = "eixnpos"
 #: `BackupRun.error` is a `TEXT` column; the tail of a `mysqldump` traceback is not worth storing.
 ERROR_LIMIT = 4000
 
+#: Where the deployed image keeps the MySQL client (ADR 0026 §4). The dump and the load run the
+#: client copied into `app`, so a sentence about a missing one can name the path it would have had.
+MYSQLDUMP_IMAGE_PATH = "/usr/local/bin/mysqldump"
+MYSQL_IMAGE_PATH = "/usr/local/bin/mysql"
+
 
 class DumpFailed(RuntimeError):
     """The dump did not produce a usable file, with the sentence the run's `error` records.
@@ -554,7 +559,9 @@ def _dump(output: BinaryIO) -> None:
     `stderr` goes to a temporary file rather than a pipe: a pipe nobody reads fills up and the
     dump deadlocks, and a chatty `mysqldump` warning is exactly the situation where that happens.
     A non-zero exit carries the client's own message onto the run's `error`, which is the only
-    place an operator will look.
+    place an operator will look. A binary that is not there gets the one sentence this module
+    translates (`missing_client_message`): the run's `error` leads with the remedy and keeps the
+    operating system's words in parentheses (spec §6).
     """
     argv, env = _dump_invocation()
     diagnostics = tempfile.TemporaryFile()
@@ -567,6 +574,10 @@ def _dump(output: BinaryIO) -> None:
                 stderr=diagnostics,
                 env=env,
             )
+        except FileNotFoundError as exc:
+            raise DumpFailed(
+                missing_client_message(argv[0], "MYSQLDUMP_BIN", MYSQLDUMP_IMAGE_PATH, exc)
+            ) from None
         except OSError as exc:
             raise DumpFailed(f"could not run {argv[0]!r}: {exc}") from None
         stdout = process.stdout
@@ -646,6 +657,29 @@ def assert_export_directory(directory: Path) -> None:
         raise DumpFailed(f"the export path {directory} is not a directory")
     if not os.access(directory, os.W_OK):
         raise DumpFailed(f"the export directory {directory} is not writable")
+
+
+def missing_client_message(binary: str, setting: str, image_path: str, detail: OSError) -> str:
+    """The sentence a run (or a load) records when the MySQL client cannot be started (spec §6).
+
+    The bare `FileNotFoundError` is true and useless to the person who meets it: "backups are
+    broken" instead of "this machine has no MySQL client", and every FAILED row on a host without
+    one reads that way. So the sentence leads with the remedy — the binary it could not run, the
+    two packages that install one, the setting that points at one and the path the deployed image
+    carries (ADR 0026 §4) — because a developer running the app straight from the host meets this
+    first, and the sentence is the whole difference for them. The operating system's own words
+    stay at the end in parentheses: they are the evidence, not the instruction.
+
+    Only a binary that is not there gets this remedy. A client that exists but cannot start (no
+    execute bit, a broken interpreter) keeps its own `OSError` sentence, because "not on PATH"
+    would be false for it.
+    """
+    return (
+        f"could not run {binary!r}: the MySQL client is not on PATH. "
+        "Install it (package 'mysql-client' or 'mariadb-client'), "
+        f"or point {setting} at it (docs/ops/deployment.md §3); "
+        f"the deployed image carries {image_path}. ({detail})"
+    )
 
 
 # --------------------------------------------------------------------------------- plumbing
@@ -844,6 +878,8 @@ def _clean_source(source: Any) -> str:
 __all__ = [
     "DEFAULT_SOURCE",
     "MANAGER_ROLES",
+    "MYSQLDUMP_IMAGE_PATH",
+    "MYSQL_IMAGE_PATH",
     "RESTORE_SOURCE",
     "SCHEDULE_SOURCE",
     "STORED_SOURCE",
@@ -861,6 +897,7 @@ __all__ = [
     "export_directory",
     "files",
     "list_runs",
+    "missing_client_message",
     "run_dump",
     "set_destination",
     "sha256_of",

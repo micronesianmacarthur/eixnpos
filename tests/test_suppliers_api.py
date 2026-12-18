@@ -562,5 +562,7 @@ def test_detail_relays_receiving_totals_as_money_strings():
     body = signed_in(actor).get(f"/api/suppliers/{supplier.pk}").json()
 
     row = body["recent_receivings"][0]
-    assert isinstance(row["total_cost"], str), f"total_cost is {type(row['total_cost'])}: {row['total_cost']}"
+    assert isinstance(row["total_cost"], str), (
+        f"total_cost is {type(row['total_cost'])}: {row['total_cost']}"
+    )
     assert row["total_cost"] == "7.00"
