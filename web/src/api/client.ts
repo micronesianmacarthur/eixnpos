@@ -147,7 +147,7 @@ async function parseJson(response: Response, path: string): Promise<unknown> {
     throw new ApiError(
       response.status,
       "invalid_response",
-      "The server answered with something that is not JSON.",
+      `The server answered ${response.status} with a page instead of JSON — check the server's log.`,
       undefined,
       path,
     );
