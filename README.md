@@ -82,7 +82,7 @@ uv run python manage.py collectstatic --noinput
 uv run python manage.py runserver
 ```
 
-For screen work, run Vite's dev server instead — it proxies `/api`, `/admin`, `/media` and
+For screen work, run Vite's dev server instead — it proxies `/api`, `/admin`, `/static`, `/media` and
 `/healthz` to Django on port 8000, so cookies, CSRF and the API behave as they do in the image:
 
 ```sh

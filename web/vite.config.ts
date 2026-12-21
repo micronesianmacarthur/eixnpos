@@ -4,7 +4,8 @@ import { defineConfig } from "vitest/config";
 
 // The SPA is served by Django from `staticfiles` on the same origin (ADR 0014 §4), so a
 // production build references its assets under `/static/`. In dev the Vite server owns `/`,
-// and `/api`, `/media` and `/admin` are proxied to Django so both halves share one origin.
+// and `/api`, `/media`, `/admin` and `/static` are proxied to Django so both halves share one
+// origin — `/static` because the Django admin's own CSS and JS live there.
 export default defineConfig(({ command }) => ({
   base: command === "build" ? "/static/" : "/",
   plugins: [react()],
@@ -26,6 +27,11 @@ export default defineConfig(({ command }) => ({
     proxy: {
       "/api": { target: "http://127.0.0.1:8000", changeOrigin: false },
       "/admin": { target: "http://127.0.0.1:8000", changeOrigin: false },
+      // The Django admin's own CSS and JS. Without this line `/admin/` is proxied (the page
+      // answers) but its assets are not: Vite answers them with the SPA's index.html, so the
+      // admin opened through the dev server arrives unstyled and without JS. In the image Django
+      // serves `/admin/` and `/static/` from one origin, so this entry is dev-only.
+      "/static": { target: "http://127.0.0.1:8000", changeOrigin: false },
       "/media": { target: "http://127.0.0.1:8000", changeOrigin: false },
       "/healthz": { target: "http://127.0.0.1:8000", changeOrigin: false },
     },
