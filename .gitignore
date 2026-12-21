@@ -228,5 +228,7 @@ media/
 .tmp/
 # database dumps never belong in the tree
 *.sql
+export/
+data/
 # kanban worktrees that land inside the repo
 .worktrees/
