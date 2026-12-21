@@ -646,6 +646,7 @@ def test_a_failed_load_leaves_maintenance_on_and_names_the_safety_dump(
     healthy = APIClient().get("/healthz")
     assert healthy.status_code == 200, healthy.content
     assert healthy.json()["status"] == "maintenance"
+    assert "schema" not in healthy.json(), "the database is being replaced — no schema verdict"
 
 
 def test_a_missing_client_names_its_remedy_on_the_restore(

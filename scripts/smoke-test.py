@@ -119,9 +119,17 @@ def main() -> int:
     till = Till(args.url)
     print(f"\nsmoke test — {args.url} as {args.user}\n")
 
-    # 1. The container is alive and its database answers — what the compose healthcheck asks.
+    # 1. The container is alive, its database answers and its schema is applied — what the compose
+    # healthcheck asks. A connection alone is not a working till (deployment.md §8).
     status, health = till.call("GET", "/healthz")
-    record("health", status == 200 and health == {"status": "ok", "db": True}, f"{status} {health}")
+    record(
+        "health",
+        status == 200
+        and (health or {}).get("status") == "ok"
+        and health.get("db") is True
+        and health.get("schema") is True,
+        f"{status} {health}",
+    )
 
     # 2. The admin can sign in. Wrong-password refusal is the suite's job; this proves the door.
     status, body = till.call("POST", "/api/auth/login", {"username": args.user, "secret": password})
