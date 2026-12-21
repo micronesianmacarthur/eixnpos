@@ -60,6 +60,7 @@ One module, `web/src/api/client.ts`, used by every screen:
 | `422` | field errors bound to their inputs; the rest of the form keeps its state |
 | network / `5xx` | offline banner with Retry; the form keeps its values |
 
+- **A body that is not JSON names the status.** When the response is not the API's JSON envelope — an HTML page from gunicorn, Django's own error handler or a proxy — the `ApiError` says what came back and with which status: `"The server answered 500 with a page instead of JSON — check the server's log."` The status is in the sentence and stays on the error; a 2xx that is not JSON is still a defect, and a 5xx still maps to the table's offline banner with Retry. This exists because a fresh install that was never migrated answered the sign-in POST with Django's HTML 500, and the old sentence — "something that is not JSON" — sent the operator looking at the wrong thing; the status names the log to read.
 - Nothing but the client talks to `fetch`. A component that calls `fetch` directly is a defect.
 
 ## 5. Money, quantity, time
