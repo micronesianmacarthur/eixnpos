@@ -226,6 +226,19 @@ def test_the_app_image_and_the_database_image_share_one_mysql_version(tmp_path):
     assert copied == [server]
 
 
+def test_the_image_asserts_the_app_settings_reference_data_is_present():
+    """deployment.md §5 build-time guards: the image carries the currency and timezone fixtures.
+
+    An image built without `src/eixnpos/apps/app_settings/data/` passes every start-up check and
+    then answers the close report — and the localisation tab — with a 500 (the report looks the
+    currency symbol up in `currencies.json`), which is how it was found: on a live install, after
+    a closed day. The Dockerfile's `RUN test -f ...` lines turn that into a build failure.
+    """
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    assert "test -f src/eixnpos/apps/app_settings/data/currencies.json" in dockerfile
+    assert "test -f src/eixnpos/apps/app_settings/data/timezones.json" in dockerfile
+
+
 # ------------------------------------------------------------------------------- the env example
 
 
