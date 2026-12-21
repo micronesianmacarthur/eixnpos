@@ -263,7 +263,7 @@ def test_the_healthcheck_is_reachable_without_a_session():
     response = Client().get("/healthz")
 
     assert response.status_code == 200
-    assert response.json()["db"] is True
+    assert response.json() == {"status": "ok", "db": True, "schema": True}
 
 
 def test_the_absolute_limit_ends_the_session_even_with_activity():

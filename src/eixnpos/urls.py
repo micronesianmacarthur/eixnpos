@@ -2,6 +2,7 @@
 
 from django.contrib import admin
 from django.db import Error, connection
+from django.db.migrations.executor import MigrationExecutor
 from django.http import JsonResponse
 from django.urls import include, path, re_path
 
@@ -12,14 +13,34 @@ from eixnpos.apps.suppliers.views import SupplierListView
 from eixnpos.apps.users.views import StaffListView
 
 
+def schema_ready() -> bool:
+    """Whether every migration this code knows about is applied (docs/ops/deployment.md §8).
+
+    An empty plan for the code's leaf nodes means nothing is left to apply. Reading the plan fails
+    where the schema has never been created at all — a virgin database has no `django_migrations`
+    table — and that is a pending schema, not a broken health check: `schema = False`, not a 500.
+    """
+    try:
+        executor = MigrationExecutor(connection)
+        return not executor.migration_plan(executor.loader.graph.leaf_nodes())
+    except Error:
+        return False
+
+
 def healthz(request):
     """Compose's healthcheck and the owner's smoke test (docs/ops/deployment.md §8).
+
+    Two questions, because they fail differently: `db` is whether the database answers, and
+    `schema` whether its migrations are applied. A connection alone is not a working till — a
+    database that was never migrated answers the probe and refuses every API call — so that
+    install reads `503` here.
 
     While a restore holds the shop in maintenance mode this answers `200` with `status:
     "maintenance"` instead of a `503` on the database probe: the load is a deliberate, supervised
     state, not a failure, and a container that reports itself unhealthy mid-load is one a
     supervisor might restart — over a database that is half-replaced. The `db` flag still tells the
-    truth, so the smoke test can see the difference.
+    truth, so the smoke test can see the difference. No `schema` key is reported there: the
+    database is exactly what is being replaced.
     """
     from eixnpos.apps.close import maintenance
 
@@ -31,8 +52,10 @@ def healthz(request):
     if maintenance.is_on():
         return JsonResponse({"status": "maintenance", "db": db})
     if not db:
-        return JsonResponse({"status": "error", "db": False}, status=503)
-    return JsonResponse({"status": "ok", "db": True})
+        return JsonResponse({"status": "error", "db": False, "schema": False}, status=503)
+    if not schema_ready():
+        return JsonResponse({"status": "error", "db": True, "schema": False}, status=503)
+    return JsonResponse({"status": "ok", "db": True, "schema": True})
 
 
 urlpatterns = [

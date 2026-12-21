@@ -1,15 +1,18 @@
 """The deployment surface: the container's start path and the compose file (ADR 0034).
 
-Two things are worth proving without a Docker daemon:
+Three things are worth proving without a Docker daemon:
 
 - the image's start path runs `collectstatic` and then the server — never `migrate`, which is an
   explicit step of a first start, a deploy and an upgrade (deployment.md §7) — and stops when a
   step fails, so it never serves without its static files;
 - `compose.yaml` says what docs/ops/deployment.md §3-§4 says: no published database port, pinned
-  tags, the two host paths, `.env` consumed and no secret written into the file.
+  tags, the two host paths, `.env` consumed and no secret written into the file;
+- `/healthz` says whether the till is usable, which is a question about the schema and not only
+  about the connection (deployment.md §8): a pending migration reads `503`.
 
 The compose half shells out to `docker compose config`, which parses and interpolates without a
-daemon, so it runs in CI as well as on a machine that has Compose.
+daemon, so it runs in CI as well as on a machine that has Compose. The health check reads the test
+database the rest of the suite uses.
 """
 
 from __future__ import annotations
@@ -22,6 +25,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from django.db import OperationalError, connection
+from django.db.migrations.recorder import MigrationRecorder
+from django.test import Client
 
 REPO = Path(__file__).resolve().parent.parent
 ENTRYPOINT = REPO / "scripts" / "docker-entrypoint.sh"
@@ -232,3 +238,53 @@ def test_the_env_example_lists_exactly_the_documented_variables():
     }
 
     assert assigned == DOCUMENTED_VARIABLES
+
+
+# ------------------------------------------------------------------------------- the health report
+
+
+@pytest.mark.django_db
+def test_the_healthcheck_reports_a_migrated_schema():
+    """§8: a ready till is the connection **and** an applied schema, in one answer."""
+    response = Client().get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "db": True, "schema": True}
+
+
+@pytest.mark.django_db
+def test_a_pending_migration_reads_unhealthy_rather_than_ready():
+    """§8: an unmigrated install answered the connection and refused every API call.
+
+    The migration's record is removed inside this test's transaction (the shipped schema itself is
+    untouched), so the plan the check computes is the one a database with that migration pending
+    produces — Django's own machinery, unpatched, exactly as the deployed check runs it.
+    """
+    applied = MigrationRecorder(connection).migration_qs.order_by("-applied").first()
+    assert applied is not None, "the test database is migrated, so it has a record to unapply"
+
+    client = Client()
+    assert client.get("/healthz").json() == {"status": "ok", "db": True, "schema": True}
+
+    MigrationRecorder.Migration.objects.filter(pk=applied.pk).delete()
+
+    response = client.get("/healthz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "error", "db": True, "schema": False}
+
+
+@pytest.mark.django_db
+def test_a_database_that_does_not_answer_is_unhealthy_with_no_schema_verdict(monkeypatch):
+    """§8: with no connection there is no schema to ask about, so both flags are false."""
+
+    class Unreachable:
+        @staticmethod
+        def ensure_connection():
+            raise OperationalError("the database is gone")
+
+    monkeypatch.setattr("eixnpos.urls.connection", Unreachable())
+    response = Client().get("/healthz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "error", "db": False, "schema": False}
