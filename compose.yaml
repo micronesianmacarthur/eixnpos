@@ -74,15 +74,21 @@ services:
       GUNICORN_WORKERS: "3"
     ports:
       # The one published port: staff open http://<host>:8080 (deployment.md §4).
-      - "8080:8000"
+      - "8089:8000"
     volumes:
       # The backup export directory, host side (deployment.md §3 — `/export` in the container).
       # The dump lands here, so the owner copies files off the machine without a second command.
       - ./export:/export
     healthcheck:
-      # `GET /healthz` answers `{"status":"ok","db":true}`, or 503 when the database does not
-      # (deployment.md §8). `docker compose ps` is therefore the answer to "is the till usable".
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      # `GET /healthz` answers `{"status":"ok","db":true,"schema":true}`, or 503 when the database
+      # does not or its migrations are pending (deployment.md §8). `docker compose ps` is
+      # therefore the answer to "is the till usable".
+      #
+      # The probe wears `Host: localhost` because that is what deployment.md §3 puts in
+      # `DJANGO_ALLOWED_HOSTS` (`<host-ip>,localhost`): a bare `127.0.0.1` request is refused
+      # with Django's `DisallowedHost` 400 before the view runs, which reads as permanently
+      # unhealthy on an install whose `.env` follows the runbook.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/healthz', headers={'Host': 'localhost'}), timeout=5)"]
       interval: 15s
       timeout: 10s
       retries: 5
