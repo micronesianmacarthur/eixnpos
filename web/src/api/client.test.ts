@@ -90,17 +90,43 @@ describe("the API client (frontend.md §4)", () => {
     expect(error.code).toBe("forbidden");
   });
 
-  it("returns undefined for 204, and a typed error for a 200 that is not JSON", async () => {
-    server.use(
-      http.delete(apiUrl("/sales/1"), () => new HttpResponse(null, { status: 204 })),
-      http.get(apiUrl("/receipt/1"), () => new HttpResponse("<html>", { status: 200 })),
-    );
+  it("returns undefined for 204", async () => {
+    server.use(http.delete(apiUrl("/sales/1"), () => new HttpResponse(null, { status: 204 })));
 
     await expect(apiFetch("/sales/1", { method: "DELETE" })).resolves.toBeUndefined();
+  });
+
+  it("names the status of a 200 that is not JSON", async () => {
+    server.use(http.get(apiUrl("/receipt/1"), () => new HttpResponse("<html>", { status: 200 })));
 
     const error = (await apiFetch("/receipt/1").catch((failure: unknown) => failure)) as ApiError;
+    expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe("invalid_response");
     expect(error.status).toBe(200);
+    expect(error.message).toBe(
+      "The server answered 200 with a page instead of JSON — check the server's log.",
+    );
+  });
+
+  it("names the status of a 500 HTML page", async () => {
+    server.use(
+      http.post(apiUrl("/auth/sign-in"), () =>
+        new HttpResponse(
+          "<html><body><h1>500 Internal Server Error</h1></body></html>",
+          { status: 500 },
+        ),
+      ),
+    );
+
+    const error = (await apiFetch("/auth/sign-in", { method: "POST", body: {} }).catch(
+      (failure: unknown) => failure,
+    )) as ApiError;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("invalid_response");
+    expect(error.status).toBe(500);
+    expect(error.message).toBe(
+      "The server answered 500 with a page instead of JSON — check the server's log.",
+    );
   });
 
   it("reports a request that never reached the server as status 0 and network_error", async () => {
