@@ -7,9 +7,14 @@
 # script runs, in the only order that works on an empty database:
 #
 #   1. the app image — built here when the source tree is present, or a refusal naming `docker load`
-#   2. `docker compose up -d`, waiting until the app reports healthy
+#   2. `docker compose up -d`, then waits only for the app container to be *running*
 #   3. `manage.py migrate` — the container does not migrate on start (deployment.md §7, ADR 0029 §3)
 #   4. `manage.py bootstrap-admin` — only when no active admin exists; it prompts on the terminal
+#   5. waits for the app to report healthy, and says so when it does not
+#
+# Steps 3 and 4 run before the health wait on purpose: a migration needs the container running, not
+# gunicorn answering, and on a slow first boot the health check can lag by minutes — gating on it
+# left a fresh VM install unmigrated (the login page loaded, the sign-in POST answered an HTML 500).
 #
 # Safe to run again: an image already on the host is not rebuilt, migrate answers "No migrations
 # to apply", and an existing admin is left alone.
@@ -46,7 +51,7 @@ if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "== image $IMAGE is on this host"
 elif [ -f Dockerfile ]; then
   echo "== building $IMAGE (docker compose build)"
-  docker compose build
+  docker compose build </dev/null
 else
   echo "first-start: $IMAGE is not on this host and there is no Dockerfile here to build it." >&2
   echo "  Carry it in: docker load -i eixnpos-<version>-images.tar.gz, then run this again" >&2
@@ -57,22 +62,21 @@ fi
 echo "== docker compose up -d"
 docker compose up -d </dev/null
 
-echo "== waiting for the app to be healthy"
 container="$(docker compose ps -q app </dev/null | head -n 1)"
-state=""
+status=""
 for _ in $(seq 1 60); do
-  state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)"
-  [ "$state" = "healthy" ] && break
-  if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
+  status="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || true)"
+  [ "$status" = "running" ] && break
+  if [ "$status" = "exited" ] || [ "$status" = "dead" ]; then
     echo "first-start: the app container stopped:" >&2
     docker compose logs --tail 20 app >&2
     exit 1
   fi
   sleep 2
 done
-if [ "$state" != "healthy" ]; then
-  echo "first-start: the app did not become healthy in 120s:" >&2
-  docker compose logs --tail 30 app >&2
+if [ "$status" != "running" ]; then
+  echo "first-start: the app container did not start:" >&2
+  docker compose logs --tail 20 app >&2
   exit 1
 fi
 
@@ -94,6 +98,19 @@ else
   else
     docker compose exec -T app python manage.py bootstrap-admin
   fi
+fi
+
+echo "== waiting for the app to report healthy"
+state=""
+for _ in $(seq 1 150); do
+  state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)"
+  [ "$state" = "healthy" ] && break
+  sleep 2
+done
+if [ "$state" != "healthy" ]; then
+  echo "first-start: migrations are applied and the admin exists, but the app is not reporting" >&2
+  echo "  healthy yet (state: $state). Check 'docker compose ps' and 'docker compose logs --tail 30 app'." >&2
+  exit 1
 fi
 
 echo
