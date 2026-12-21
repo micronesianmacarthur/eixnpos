@@ -86,10 +86,10 @@ Build-time guards that belong to the build, not to review:
 The whole of this section is **one command** when you are in the directory that holds `compose.yaml`, `.env` and (for a build) the source tree:
 
 ```sh
-scripts/first-start.sh          # build if needed → up -d → wait healthy → migrate → bootstrap-admin
+scripts/first-start.sh          # build if needed → up -d → migrate → bootstrap-admin → wait healthy
 ```
 
-It builds the app image when the source tree is present and stops — naming `docker load` — when the image is missing and there is nothing to build it from (§5); waits for the app to report healthy; runs `migrate`; and runs `bootstrap-admin` only when no active admin exists, so running it a second time changes nothing. It is a **first start only**: an upgrade never uses it (§7, [`upgrade.md`](upgrade.md) — a restart must not migrate).
+It builds the app image when the source tree is present and stops — naming `docker load` — when the image is missing and there is nothing to build it from (§5); starts the stack and runs `migrate` as soon as the app container is **running** (deliberately not gated on the health check: a migration needs the container, not gunicorn answering, and on a slow first boot the health check can lag by minutes); runs `bootstrap-admin` only when no active admin exists, so running it a second time changes nothing; and finally waits for the app to report healthy, failing with the logs if it does not. It is a **first start only**: an upgrade never uses it (§7, [`upgrade.md`](upgrade.md) — a restart must not migrate).
 
 By hand it is the same four steps:
 
