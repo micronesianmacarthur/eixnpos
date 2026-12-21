@@ -86,6 +86,14 @@ RUN mysqldump --version && mysql --version
 
 COPY manage.py ./
 COPY src ./src
+# The reference data the currency and timezone lists are read from (`app_settings/fixtures.py`)
+# is committed under `src/eixnpos/apps/app_settings/data/`. An image built without it passes every
+# start-up check and then answers the close report — and the localisation tab — with a 500, because
+# the report looks the currency symbol up there: `FileNotFoundError: .../data/currencies.json` inside
+# `_currency_symbol`, rendered as `pdf_render_failed` (found on a live install, after a closed day).
+# The build asserts the two files, the way the mysqldump check above asserts the client.
+RUN test -f src/eixnpos/apps/app_settings/data/currencies.json \
+    && test -f src/eixnpos/apps/app_settings/data/timezones.json
 RUN uv sync --frozen --no-dev \
     && .venv/bin/python -c "import pathlib, eixnpos; p = pathlib.Path(eixnpos.__file__).resolve(); assert str(p).startswith('/app/src/'), p"
 
