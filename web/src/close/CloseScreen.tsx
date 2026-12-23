@@ -312,6 +312,16 @@ function ClosedSessions({ records }: { records: RecordRow[] }) {
                     >
                       Open report
                     </Button>
+                    {record.report_file_error === null ? null : (
+                      <Typography
+                        variant="caption"
+                        component="p"
+                        data-testid={`closed-report-error-${record.ref}`}
+                        sx={{ mt: 0.5, maxWidth: 260, color: "warning.main" }}
+                      >
+                        Accountant&rsquo;s file not written: {record.report_file_error}
+                      </Typography>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -892,6 +902,13 @@ function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void
         <Money amount={record.expected_cash} /> — {record.direction}{" "}
         <Money amount={absoluteMoney(record.difference)} />.
       </Alert>
+
+      {/* A failed side-effect says so; a written file says nothing (spec §5.2, frontend §7). */}
+      {record.report_file_error === null ? null : (
+        <Alert severity="warning" data-testid="closed-report-error">
+          The accountant&rsquo;s file was not written: {record.report_file_error}
+        </Alert>
+      )}
 
       <Paper sx={{ p: 2 }} data-testid="closed-record">
         <Stack direction={{ xs: "column", sm: "row" }} spacing={4}>

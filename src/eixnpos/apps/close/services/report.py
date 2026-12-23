@@ -1,29 +1,38 @@
-"""The close report PDF — spec §5: one immutable record, one template, WeasyPrint.
+"""The close report — spec §5: one immutable record, two documents, WeasyPrint and JSON.
 
-Every figure printed here comes from `CloseRecord` and its `CloseRecordLine`s. The module never
-imports or queries a sales table (decision K3, spec §7 "Coupling"): the takings-by-method rows,
-the cash walk, the counted/removed/kept counts, the difference and — in the costs section —
-revenue, cost of goods sold and gross profit were all frozen into the record by `services.commit()`.
-Rendering the same record twice therefore prints the same figures even after the session, a sale
-or the denomination set has moved on.
+Every figure printed or written here comes from `CloseRecord` and its `CloseRecordLine`s. The
+module never imports or queries a sales table (decision K3, spec §7 "Coupling"): the
+takings-by-method rows, the cash walk, the counted/removed/kept counts, the difference and — in
+the costs section — revenue, cost of goods sold and gross profit were all frozen into the record
+by `services.commit()`. Rendering or rewriting the same record twice therefore produces the same
+figures even after the session, a sale or the denomination set has moved on.
 
 The only reads outside the record are the two facts a document needs and a close cannot own:
-the shop's identity — business name, logo and currency formatting — from App Settings'
-service, and the session's number behind the record's `session` foreign key. Neither is a
-figure and neither can change the report's arithmetic.
+the shop's identity — business name, logo, currency and timezone — from App Settings' service,
+and the session's number behind the record's `session` foreign key. Neither is a figure and
+neither can change the report's arithmetic.
 
-Nothing is written: `weasyprint.HTML(...).write_pdf()` with no target returns the bytes, so a
-report is produced on demand and never stored (PRD §6, ADR 0008). A renderer failure is a logged
-exception and a `500 pdf_render_failed`; an empty or non-PDF buffer is treated the same way, so
-a caller can never receive a blank document.
+**The PDF (§5.1)** is produced on demand and never stored: `weasyprint.HTML(...).write_pdf()`
+with no target returns the bytes (PRD §6, ADR 0008). A renderer failure is a logged exception and
+a `500 pdf_render_failed`; an empty or non-PDF buffer is treated the same way, so a caller can
+never receive a blank document.
+
+**The accountant's file (§5.2)** is the one document this app writes: `write()` puts
+`close-S-000012.json` under the export directory's `reports/` after the close transaction has
+committed, through a temporary file and `os.replace`, and records the outcome on the record's
+`CloseReportFile` row — `WRITTEN`, or `FAILED` with the sentence. It never raises, because a file
+that could not be written must not fail a close that already posted (ADR 0035 §6).
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import mimetypes
-from datetime import datetime
+import os
+import tempfile
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -34,12 +43,24 @@ from django.utils import timezone as dj_timezone
 from eixnpos.core.money import quantize_money
 
 from .. import errors
-from ..models import CloseRecord
+from ..models import CloseRecord, CloseReportFile, CloseReportStatus
 
 logger = logging.getLogger(__name__)
 
 #: The one template both the PDF and the summary's print view read (spec §5).
 TEMPLATE = "close/report.html"
+
+#: The subdirectory of the export directory the accountant's files live in (spec §5.2, K9). It is
+#: inside the volume the owner already copies off the machine, with no setting of its own.
+REPORTS_DIRECTORY = "reports"
+
+#: The document's contract (§5.2): `report` names the shape, `version` its generation. A change to
+#: a key or its meaning bumps the version, because the accountant's agent reads neither our docs.
+REPORT_KIND = "close"
+REPORT_VERSION = 1
+
+#: The longest sentence a `FAILED` row keeps — the same ceiling `BackupRun.error` uses.
+ERROR_LIMIT = 4000
 
 #: How a stored tender method reads on paper. The values are Sales' vocabulary, held here as
 #: data so this module still imports no sales code; an unknown method falls back to its label.
@@ -195,6 +216,212 @@ def _revenue(record: CloseRecord) -> Decimal:
     )
 
 
+# ------------------------------------------------------------------------ the accountant's file
+
+
+def document(record: CloseRecord) -> dict[str, Any]:
+    """The accountant's JSON document, built from `record` alone — the keys of spec §5.2.
+
+    Every figure is the record's own snapshot (decision K3): the takings rows in their stored
+    order, the cash walk's stored components, the signed difference with its direction restated
+    and the denomination lines. Money leaves as a 2dp **string** and timestamps as ISO-8601 with
+    the shop's offset, so the accountant's agent parses neither a float nor a UTC guess.
+
+    `generated_at` is the record's `closed_at` rather than the moment of writing: the document's
+    bytes must not depend on when a retry ran, and §5.2 makes a second write from the same record
+    byte-identical. The instant the close committed *is* when this document was produced.
+
+    A record written before the costs section existed has no `cogs`, and §5.2 keeps `revenue`,
+    `cogs` and `gross_profit` always present — so such a record has no complete document, and
+    `write()` refuses it with a sentence instead of inventing a figure here.
+    """
+    from zoneinfo import ZoneInfo
+
+    from eixnpos.apps.app_settings import services as settings_services
+
+    if record.cogs is None:
+        raise ValueError(f"close record {record.pk} predates the costs section and has no cogs")
+
+    store = settings_services.get()
+    shop_tz = ZoneInfo(str(store.timezone))
+    revenue = _revenue(record)
+    cogs = quantize_money(record.cogs)
+    return {
+        "report": REPORT_KIND,
+        "version": REPORT_VERSION,
+        "business_name": store.business_name,
+        "currency": str(store.currency),
+        "session": _session_reference(record),
+        "opened_at": _instant(record.opened_at, shop_tz),
+        "opened_by": _display_name(record.opened_by),
+        "closed_at": _instant(record.closed_at, shop_tz),
+        "closed_by": _display_name(record.closed_by),
+        "recounts": int(record.recounts),
+        "denomination_set_version": int(record.denomination_set_version),
+        "revenue": _amount(revenue),
+        "cogs": _amount(cogs),
+        "gross_profit": _amount(revenue - cogs),
+        "takings": [
+            {
+                "method": str(row.get("method", "")),
+                "tendered": _amount(_decimal(row.get("tendered"))),
+                "refunded": _amount(_decimal(row.get("refunded"))),
+                "net": _amount(_decimal(row.get("net"))),
+            }
+            for row in record.takings
+            if isinstance(row, dict)
+        ],
+        "cash_walk": {
+            "opening_float": _amount(record.opening_float),
+            "cash_tendered": _amount(record.cash_tendered),
+            "cash_refunded": _amount(record.cash_refunded),
+            "payments_received": _amount(record.payments_received),
+            "expected_cash": _amount(record.expected_cash),
+            "counted_total": _amount(record.counted_total),
+        },
+        "difference": {
+            "amount": _amount(record.difference),
+            "direction": str(record.direction),
+            "reason": record.reason,
+        },
+        "denominations": [
+            {
+                "kind": str(line.kind),
+                "label": line.label,
+                "value": _amount(line.value),
+                "counted_qty": int(line.counted_qty),
+                "removed_qty": int(line.removed_qty),
+                "kept_qty": int(line.kept_qty),
+            }
+            for line in record.lines.all()
+        ],
+        "generated_at": _instant(record.closed_at, shop_tz),
+    }
+
+
+def encode(document: dict[str, Any]) -> bytes:
+    """The document's bytes: indented UTF-8 with a trailing newline, stable for one record.
+
+    Byte-identity is the contract (§5.2): the keys are inserted in the documented order, every
+    figure is already a string, and `generated_at` comes from the record — so a retry rewrites the
+    same file rather than a new one carrying a new stamp.
+    """
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def report_file(record: CloseRecord) -> str:
+    """`close-S-000012.json` — the file's name inside the export directory's `reports/` (§5.2)."""
+    return f"close-{_session_reference(record)}.json"
+
+
+def write(record: CloseRecord) -> CloseReportFile | None:
+    """Write the accountant's file and record its outcome; never raise (spec §4 step 9, §5.2).
+
+    The caller is `transaction.on_commit`, so the close has already committed: a failure here
+    changes nothing about it (ADR 0035 §6). The file goes under the export directory **in force**
+    — `backups.export_directory()`, the stored destination or the deployment's setting — into
+    `reports/`, created if missing, through a temporary file and `os.replace` so a reader never
+    sees a partial document. The outcome lands on the record's one `CloseReportFile` row: `WRITTEN`
+    with the file's name, or `FAILED` with the sentence, which is what the screen shows.
+
+    A record with no frozen `cogs` (written before the costs section existed) has no complete
+    document to write, so its row is `FAILED` with that sentence rather than a file missing three
+    of its documented keys — the same reason `--all` reaches it as a record without a `WRITTEN` row.
+
+    `None` is answered only when even the outcome row could not be written; the exception is logged
+    and the close stands, because the operator's session is already posted.
+    """
+    name = report_file(record)
+    target = _reports_directory() / name
+    if record.cogs is None:
+        return _record(record, CloseReportStatus.FAILED, name, _predates_costs(record))
+    try:
+        _replace(target, encode(document(record)))
+    except Exception as exc:  # the boundary: every write failure is this FAILED row
+        return _record(record, CloseReportStatus.FAILED, name, _sentence(target, exc))
+    return _record(record, CloseReportStatus.WRITTEN, name, None)
+
+
+def _reports_directory() -> Path:
+    """`<export directory>/reports` — read per call, so a moved destination is honoured (§5.2).
+
+    Imported inside the function for the same reason every cross-module call is: this module loads
+    no other app's modules, and `close.services` loads this one before `backups`.
+    """
+    from .backups import export_directory
+
+    return export_directory() / REPORTS_DIRECTORY
+
+
+def _replace(target: Path, payload: bytes) -> None:
+    """Put `payload` at `target` atomically, creating `reports/` when it is missing (§5.2).
+
+    The temporary file lives in the same directory as the target, because `os.replace` is only
+    atomic within one filesystem, and it is made 0644 before the bytes go in: the accountant's
+    agent reads this directory from the host, and a file the shop's own login account cannot read
+    is not delivered (deployment.md §3 — a dump lands 0644 for the same reason).
+
+    Only `reports/` is created, never the export directory above it: a missing export directory is
+    the operator's fact to fix — the dump refuses it with its own sentence (spec §6) — so the write
+    fails here and says which path it could not reach.
+    """
+    target.parent.mkdir(exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _record(
+    record: CloseRecord,
+    status: str,
+    filename: str,
+    error: str | None,
+) -> CloseReportFile | None:
+    """Write the outcome on the record's one row, replacing what a retry found there (K8)."""
+    try:
+        row, _ = CloseReportFile.objects.update_or_create(
+            record=record,
+            defaults={
+                "status": status,
+                "filename": filename,
+                "error": None if error is None else str(error)[:ERROR_LIMIT],
+                "at": dj_timezone.now(),
+            },
+        )
+    except Exception:  # pragma: no cover - the row is the outcome; losing it must not fail a close
+        logger.exception("close report file: could not record the outcome for record %s", record.pk)
+        return None
+    # `update_or_create` does not refresh the reverse one-to-one cache on a record instance the
+    # caller already holds, so a retry would leave that instance reading the previous outcome.
+    record.report_file = row
+    if error is not None:
+        logger.warning("close report file %s was not written: %s", filename, error)
+    return row
+
+
+def _sentence(target: Path, exc: Exception) -> str:
+    """The reason a failed write records — the path it could not write and the system's words."""
+    return f"could not write the accountant's file {target}: {exc}"
+
+
+def _predates_costs(record: CloseRecord) -> str:
+    """The reason a record from before the costs section has no complete document (§5.2)."""
+    return (
+        f"the close record of {_session_reference(record)} was written before the costs section "
+        "existed, so the accountant's file would carry no cost of goods sold"
+    )
+
+
 def _session_reference(record: CloseRecord) -> str:
     """`S-000012` from the record's session — the one sales fact the record names by key."""
     session = record.session
@@ -218,6 +445,22 @@ def _stamp(value: datetime, shop_tz: Any) -> str:
 def _money(value: Decimal, symbol: str) -> str:
     """A 2dp amount with the configured currency symbol, grouped for reading."""
     return f"{symbol}{quantize_money(value):,.2f}"
+
+
+def _amount(value: Decimal) -> str:
+    """A 2dp money string for the JSON — `"73.50"`, never a number or a symbol (§5.2)."""
+    return f"{quantize_money(value):.2f}"
+
+
+def _instant(value: datetime, shop_tz: Any) -> str:
+    """One instant for the JSON: ISO-8601 carrying the shop's offset (§5.2), never a UTC `Z`.
+
+    Whole seconds, as §5.2's example prints them (`2026-12-22T14:35:00+11:00`): a document an
+    accountant's agent parses should not need to care about the microsecond a row was written.
+    """
+    if dj_timezone.is_naive(value):  # a hand-written fixture is UTC rather than a guess
+        value = dj_timezone.make_aware(value, UTC)
+    return value.astimezone(shop_tz).isoformat(timespec="seconds")
 
 
 def _decimal(value: Any) -> Decimal:
@@ -263,4 +506,15 @@ def _logo_data_uri(store: Any) -> str | None:
     return f"data:{media_type};base64,{base64.b64encode(content).decode('ascii')}"
 
 
-__all__ = ["TEMPLATE", "html", "render"]
+__all__ = [
+    "REPORTS_DIRECTORY",
+    "REPORT_KIND",
+    "REPORT_VERSION",
+    "TEMPLATE",
+    "document",
+    "encode",
+    "html",
+    "render",
+    "report_file",
+    "write",
+]

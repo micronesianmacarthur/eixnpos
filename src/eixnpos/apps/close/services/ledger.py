@@ -39,7 +39,7 @@ from eixnpos.core.money import quantize_money
 from eixnpos.core.pagination import page_params, paginate
 
 from .. import errors
-from ..models import CloseAttempt, CloseRecord, Denomination
+from ..models import CloseAttempt, CloseRecord, CloseReportStatus, Denomination
 
 #: Zero at the money boundary: the prefill of a shop that has never closed a session.
 ZERO = Decimal("0.00")
@@ -110,6 +110,9 @@ class RecordRow:
     Everything is the record's own snapshot (PRD §5): the times and names, the floats, the
     counted and expected figures and the signed difference with its direction. `report_filename`
     is `close-S-000012.pdf` — the name the PDF route serves and PRD §6 fixes for it.
+    `report_file_error` is the *other* document's fate: the sentence the accountant's JSON write
+    recorded when it failed, and `null` when the file was written or never attempted — the screen
+    says nothing unless there is something to say (spec §5.2, frontend §7).
     """
 
     id: int
@@ -130,6 +133,7 @@ class RecordRow:
     reason: str | None
     recounts: int
     report_filename: str
+    report_file_error: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +355,7 @@ def suggested_float() -> Decimal:
 
 def _records() -> Any:
     """The close records with the names and the session reference every row prints."""
-    return CloseRecord.objects.select_related("session", "opened_by", "closed_by")
+    return CloseRecord.objects.select_related("session", "opened_by", "closed_by", "report_file")
 
 
 def _record_for(session_id: int) -> CloseRecord | None:
@@ -405,7 +409,7 @@ def _posted_row(record: CloseRecord) -> SessionRow:
 
 
 def _record_row(record: CloseRecord) -> RecordRow:
-    """One record's row: the snapshot, plus the report's name."""
+    """One record's row: the snapshot, the report's name and the accountant's file's fate."""
     return RecordRow(
         id=record.pk,
         session_id=record.session_id,
@@ -425,7 +429,22 @@ def _record_row(record: CloseRecord) -> RecordRow:
         reason=record.reason,
         recounts=record.recounts,
         report_filename=report_filename(record),
+        report_file_error=_report_file_error(record),
     )
+
+
+def _report_file_error(record: CloseRecord) -> str | None:
+    """Why the accountant's file is not there, or `None` — a written file says nothing (§5.2).
+
+    The outcome lives on the record's `CloseReportFile` row (decision K8), not on the record, so
+    this reads the reverse one-to-one and answers `None` for a record with no row yet: a close
+    whose write ran before this table existed, or one whose outcome could not be recorded, is not a
+    failure the shop can see — only a row that says `FAILED` is.
+    """
+    row = getattr(record, "report_file", None)
+    if row is None or row.status != CloseReportStatus.FAILED:
+        return None
+    return row.error
 
 
 def _attempt_status(attempt: CloseAttempt) -> AttemptStatus:

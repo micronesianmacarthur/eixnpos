@@ -1,0 +1,439 @@
+"""The accountant's JSON file — close spec §5.2, proved against spec §7's three rows.
+
+Three rows of that table are this file's whole subject, and each is a group below:
+
+* **Accountant's file** — a committed close writes `reports/close-S-000012.json` under the export
+  directory from the record alone, with the documented keys; money is a 2dp string and timestamps
+  carry the shop's offset; a second write from the same record is the same bytes.
+* **Accountant's file failure** — an unwritable or missing `reports/` leaves the session closed and
+  the record written, records the row `FAILED` with the sentence, and the record row the screen
+  reads carries `report_file_error`; a written file leaves it `null`.
+* **Accountant's file retry** — `manage.py export_close_report <session>` writes a failed record's
+  file and turns the row `WRITTEN`; `--all` covers records with no row; the notice clears.
+
+The commit path is exercised the way a request runs it: `transaction.on_commit` executes the write
+only after the close has committed, so the service tests capture the callback
+(`django_capture_on_commit_callbacks(execute=True)`) and the one test that reads the outcome off
+the commit's own HTTP response uses a transactional database, where the atomic block really ends
+before the view serialises the record.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import stat
+from datetime import UTC, datetime
+from decimal import Decimal
+from io import StringIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from django.core.management import CommandError, call_command
+
+from eixnpos.apps.app_settings.models import StoreSettings
+from eixnpos.apps.close.models import CloseRecord, CloseReportFile, CloseReportStatus
+from eixnpos.apps.close.services import backups, ledger, report
+from eixnpos.apps.sales.models import TenderMethod
+from tests.test_close_api import add_cash_sale, drive_steps, make_user, open_session, signed_in
+from tests.test_close_report import SHORT_COUNT, closed_record, make_actor, make_session
+
+pytestmark = pytest.mark.django_db
+
+#: `close-S-000012.json` inside the export directory — the one path §5.2 fixes.
+REPORT_PATH = Path(report.REPORTS_DIRECTORY) / "close-S-000012.json"
+
+#: The one money shape the file may carry: a 2dp string, never a JSON number (§5.2, README §3).
+MONEY = re.compile(r"^-?\d+\.\d{2}$")
+
+#: The one timestamp shape: ISO-8601 with seconds and the shop's offset, never a UTC `Z` (§5.2).
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
+
+#: The document's keys, in the order §5.2 prints them.
+KEYS = [
+    "report",
+    "version",
+    "business_name",
+    "currency",
+    "session",
+    "opened_at",
+    "opened_by",
+    "closed_at",
+    "closed_by",
+    "recounts",
+    "denomination_set_version",
+    "revenue",
+    "cogs",
+    "gross_profit",
+    "takings",
+    "cash_walk",
+    "difference",
+    "denominations",
+    "generated_at",
+]
+
+
+@pytest.fixture
+def export_dir(tmp_path, settings):
+    """The export directory in force: an empty one, with no stored destination overriding it."""
+    directory = tmp_path / "export"
+    directory.mkdir()
+    settings.BACKUP_EXPORT_DIR = str(directory)
+    return directory
+
+
+def legacy_record(number: int = 13) -> CloseRecord:
+    """A record written before `cogs` existed: inserted directly, as a close cannot be re-saved."""
+    actor = make_actor("MANAGER")
+    session = make_session(number=number)
+    moment = datetime(2026, 12, 10, 5, 0, tzinfo=UTC)
+    return CloseRecord.objects.create(
+        session=session,
+        opened_at=session.opened_at,
+        opened_by=actor,
+        closed_by=actor,
+        closed_at=moment,
+        opening_float=Decimal("100.00"),
+        counted_total=Decimal("100.00"),
+        kept_float=Decimal("100.00"),
+        cash_tendered=Decimal("0.00"),
+        cash_refunded=Decimal("0.00"),
+        payments_received=Decimal("0.00"),
+        expected_cash=Decimal("100.00"),
+        difference=Decimal("0.00"),
+        direction="BALANCED",
+        reason=None,
+        recounts=0,
+        takings=[],
+        denomination_set_version=1,
+        cogs=None,
+    )
+
+
+def shop_zone() -> ZoneInfo:
+    """The shop's IANA zone, the offset every timestamp in the file must carry."""
+    return ZoneInfo(str(StoreSettings.objects.get(pk=1).timezone))
+
+
+def row_for(record: CloseRecord) -> ledger.RecordRow:
+    """The record as a route reads it — a fresh instance, with its file row joined (spec §3.1)."""
+    fresh = CloseRecord.objects.select_related("session", "report_file").get(pk=record.pk)
+    return ledger.record_row(fresh)
+
+
+# ------------------------------------------------------------------------ the accountant's file
+
+
+def test_a_committed_close_writes_the_file_under_the_export_directory(
+    export_dir, django_capture_on_commit_callbacks
+):
+    """Spec §7 "Accountant's file", first clause: the close writes it, and nothing else does."""
+    with django_capture_on_commit_callbacks(execute=True):
+        record = closed_record(lines={TenderMethod.CASH: ("2", "4.25")})
+
+    path = export_dir / REPORT_PATH
+    assert path.is_file()
+    # A dump lands 0644 and this file is read the same way: by the host's own login account.
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    # No partial document is ever left behind under a temporary name.
+    assert [entry.name for entry in path.parent.iterdir()] == ["close-S-000012.json"]
+
+    row = CloseReportFile.objects.get(record=record)
+    assert (row.status, row.filename, row.error) == (
+        CloseReportStatus.WRITTEN,
+        "close-S-000012.json",
+        None,
+    )
+
+
+def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir):
+    """Spec §5.2's example: every key, every figure, all of it from the record alone."""
+    record = closed_record(lines={TenderMethod.CASH: ("2", "4.25")})
+    document = report.document(record)
+
+    assert list(document) == KEYS
+    assert (document["report"], document["version"]) == ("close", 1)
+    assert (document["business_name"], document["currency"]) == ("MY STORE", "USD")
+    assert document["session"] == "S-000012"
+    assert document["opened_at"] == "2026-12-11T12:30:00+11:00"  # 01:30 UTC, shop UTC+11
+    assert document["opened_by"] == record.opened_by.display_name
+    assert document["closed_by"] == record.closed_by.display_name
+    assert document["closed_at"] == record.closed_at.astimezone(shop_zone()).isoformat(
+        timespec="seconds"
+    )
+    # The document must not be stamped with the moment it was written: a retry writes these bytes.
+    assert document["generated_at"] == document["closed_at"]
+    assert (document["recounts"], document["denomination_set_version"]) == (0, 1)
+    # Two cash at 4.25 each, plus a card sale with no costed line: revenue is the takings' net.
+    assert (document["revenue"], document["cogs"], document["gross_profit"]) == (
+        "75.00",
+        "8.50",
+        "66.50",
+    )
+    assert document["takings"] == [
+        {"method": "CASH", "tendered": "50.00", "refunded": "0.00", "net": "50.00"},
+        {"method": "CARD", "tendered": "25.00", "refunded": "0.00", "net": "25.00"},
+        {"method": "CHEQUE", "tendered": "0.00", "refunded": "0.00", "net": "0.00"},
+        {"method": "ON_ACCOUNT", "tendered": "0.00", "refunded": "0.00", "net": "0.00"},
+    ]
+    assert document["cash_walk"] == {
+        "opening_float": "100.00",
+        "cash_tendered": "50.00",
+        "cash_refunded": "0.00",
+        "payments_received": "0.00",
+        "expected_cash": "150.00",
+        "counted_total": "150.00",
+    }
+    assert document["difference"] == {"amount": "0.00", "direction": "BALANCED", "reason": None}
+    # The denomination lines are the record's own rows, in the record's order.
+    assert [line["label"] for line in document["denominations"]] == [
+        line.label for line in record.lines.all()
+    ]
+    assert document["denominations"][-1] == {
+        "kind": "BILL",
+        "label": "$100",
+        "value": "100.00",
+        "counted_qty": 1,
+        "removed_qty": 0,
+        "kept_qty": 1,
+    }
+    # What is on disk is the document, not a second rendering of it.
+    report.write(record)
+    stored = json.loads((export_dir / REPORT_PATH).read_text(encoding="utf-8"))
+    assert stored == document
+
+
+def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export_dir):
+    """Spec §5.2's two formatting rules, including a signed discrepancy."""
+    record = closed_record(counted=SHORT_COUNT, reason="A note went missing.", lines={})
+    document = report.document(record)
+
+    money = [
+        document["revenue"],
+        document["cogs"],
+        document["gross_profit"],
+        *(row[field] for row in document["takings"] for field in ("tendered", "refunded", "net")),
+        *document["cash_walk"].values(),
+        document["difference"]["amount"],
+        *(line["value"] for line in document["denominations"]),
+    ]
+    assert money and all(MONEY.match(value) for value in money)
+    # The difference is the record's signed figure, so a short drawer reads negative.
+    assert document["difference"] == {
+        "amount": "-5.00",
+        "direction": "SHORT",
+        "reason": "A note went missing.",
+    }
+
+    offset = "+11:00"  # the seeded shop zone, Pacific/Pohnpei
+    for field in ("opened_at", "closed_at", "generated_at"):
+        assert document[field].endswith(offset), document[field]
+        assert STAMP.match(document[field]), document[field]
+    # Quantities stay whole numbers: JSON ints, never strings.
+    assert all(
+        isinstance(line[field], int)
+        for line in document["denominations"]
+        for field in ("counted_qty", "removed_qty", "kept_qty")
+    )
+
+
+def test_a_second_write_from_the_same_record_is_the_same_bytes(export_dir):
+    """Spec §5.2: the record is the only input, so a retry rewrites the identical file."""
+    record = closed_record()
+
+    first = report.write(record)
+    path = export_dir / REPORT_PATH
+    written = path.read_bytes()
+    second = report.write(record)
+
+    assert (first.status, second.status) == (CloseReportStatus.WRITTEN, CloseReportStatus.WRITTEN)
+    assert path.read_bytes() == written
+    assert CloseReportFile.objects.filter(record=record).count() == 1
+
+
+def test_a_missing_export_directory_is_a_failed_row_too(export_dir):
+    """`reports/` is created if missing; the export directory above it is the operator's to fix."""
+    record = closed_record()
+
+    export_dir.rmdir()  # the destination in force no longer exists
+    row = report.write(record)
+
+    assert row.status == CloseReportStatus.FAILED
+    assert row.error is not None and "No such file or directory" in row.error
+    assert str(export_dir / REPORT_PATH) in row.error
+    assert not export_dir.exists()  # nothing was invented under the configured path
+
+
+def test_the_reports_directory_is_not_a_restorable_dump(export_dir):
+    """Decision K9: `reports/` sits inside the export directory without appearing in its listing."""
+    record = closed_record()
+    report.write(record)
+    (export_dir / "eixnpos-20261211-220000.sql").write_bytes(b"-- MySQL dump\n")
+
+    assert [entry.name for entry in backups.files()] == ["eixnpos-20261211-220000.sql"]
+
+
+# ------------------------------------------------------------------- the accountant's file fails
+
+
+def test_a_reports_path_that_cannot_be_a_directory_leaves_the_close_committed(
+    export_dir, django_capture_on_commit_callbacks
+):
+    """Spec §7 "Accountant's file failure": the close stands, the row says why."""
+    obstruction = export_dir / report.REPORTS_DIRECTORY
+    obstruction.write_text("a file where a directory should be\n")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        record = closed_record()
+
+    # The close is complete and final: the session is posted, the record and its lines exist.
+    session = record.session
+    assert session.state == "POSTED" and session.posted_at is not None
+    assert CloseRecord.objects.filter(pk=record.pk).exists()
+    assert record.lines.count() > 0
+    assert obstruction.read_text() == "a file where a directory should be\n"
+
+    row = CloseReportFile.objects.get(record=record)
+    assert row.status == CloseReportStatus.FAILED
+    assert row.error is not None
+    assert row.error.startswith("could not write the accountant's file ")
+    assert str(export_dir / REPORT_PATH) in row.error
+    assert row_for(record).report_file_error == row.error
+
+
+def test_a_written_file_leaves_the_screens_notice_null(export_dir):
+    """A success says nothing: `report_file_error` is `null`, not a sentence about the file."""
+    record = closed_record()
+
+    assert report.write(record).status == CloseReportStatus.WRITTEN
+    assert row_for(record).report_file_error is None
+
+
+def test_the_failure_rides_every_record_read_and_a_written_file_clears_it(export_dir):
+    """Spec §3.1: the entry, one session and the history answer the same record row."""
+    record = closed_record()
+    sentence = (
+        "could not write the accountant's file "
+        f"{export_dir / REPORT_PATH}: [Errno 28] No space left on device"
+    )
+    row = CloseReportFile.objects.create(
+        record=record,
+        status=CloseReportStatus.FAILED,
+        filename="close-S-000012.json",
+        error=sentence,
+    )
+    api = signed_in(make_user("MANAGER"))
+
+    register = api.get("/api/close")
+    detail = api.get(f"/api/close/{record.session_id}")
+    history = api.get("/api/close/history")
+    assert register.status_code == detail.status_code == history.status_code == 200
+    assert register.json()["closed"]["results"][0]["report_file_error"] == sentence
+    assert detail.json()["record"]["report_file_error"] == sentence
+    assert history.json()["results"][0]["report_file_error"] == sentence
+
+    # A retried write turns the row WRITTEN, and the notice is gone — nothing else changed.
+    row.status = CloseReportStatus.WRITTEN
+    row.error = None
+    row.save(update_fields=["status", "error"])
+    assert api.get(f"/api/close/{record.session_id}").json()["record"]["report_file_error"] is None
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_the_commit_response_carries_the_failure_of_its_own_write(export_dir):
+    """Spec §4 step 9 before the screen reads it: the closed state renders the commit's own body."""
+    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+    session = open_session()
+    add_cash_sale(session, "50.00")
+    api = signed_in(make_user("CASHIER"))
+    drive_steps(api, session)
+
+    response = api.post(
+        f"/api/close/{session.pk}/commit", {}, format="json", HTTP_IDEMPOTENCY_KEY="file-fails"
+    )
+
+    assert response.status_code == 201
+    body = response.json()["record"]
+    assert body["report_file_error"].startswith("could not write the accountant's file ")
+    assert str(export_dir / report.REPORTS_DIRECTORY) in body["report_file_error"]
+    record = CloseRecord.objects.get(session_id=session.pk)
+    assert CloseReportFile.objects.get(record=record).status == CloseReportStatus.FAILED
+
+
+# -------------------------------------------------------------- the accountant's file is retried
+
+
+def test_export_close_report_writes_a_failed_records_file_and_clears_the_notice(export_dir):
+    """Spec §7 "Accountant's file retry", first clause — the documented remedy."""
+    obstruction = export_dir / report.REPORTS_DIRECTORY
+    obstruction.write_text("a file where a directory should be\n")
+    record = closed_record()
+    assert report.write(record).status == CloseReportStatus.FAILED
+    assert ledger.record_row(record).report_file_error is not None
+
+    obstruction.unlink()  # the operator fixes the cause
+    call_command("export_close_report", str(record.session_id), stdout=StringIO())
+
+    row = CloseReportFile.objects.get(record=record)
+    assert (row.status, row.filename, row.error) == (
+        CloseReportStatus.WRITTEN,
+        "close-S-000012.json",
+        None,
+    )
+    assert (export_dir / REPORT_PATH).is_file()
+    assert row_for(record).report_file_error is None
+
+
+def test_export_close_report_all_covers_records_without_a_written_file(export_dir):
+    """Spec §5.2: `--all` reaches a failed row *and* a record with no row at all."""
+    written = closed_record(number=10)
+    CloseReportFile.objects.create(
+        record=written, status=CloseReportStatus.WRITTEN, filename="close-S-000010.json"
+    )
+
+    obstruction = export_dir / report.REPORTS_DIRECTORY
+    obstruction.write_text("a file where a directory should be\n")
+    failed = closed_record(number=12)
+    assert report.write(failed).status == CloseReportStatus.FAILED
+    untouched = closed_record(number=11)  # committed without the callback: no row at all
+    assert not CloseReportFile.objects.filter(record=untouched).exists()
+    obstruction.unlink()
+
+    out = StringIO()
+    call_command("export_close_report", "--all", stdout=out)
+
+    for record in (failed, untouched):
+        row = CloseReportFile.objects.get(record=record)
+        assert (row.status, row.error) == (CloseReportStatus.WRITTEN, None)
+    assert (export_dir / "reports" / "close-S-000011.json").is_file()
+    # A record already WRITTEN is not in scope: `--all` covers what has no written file.
+    assert "close-S-000010.json" not in out.getvalue()
+    assert row_for(untouched).report_file_error is None
+
+
+def test_export_close_report_refuses_a_record_that_predates_the_costs(export_dir):
+    """§5.2 keeps revenue, cogs and gross profit always present: such a record has no file."""
+    record = legacy_record()
+
+    row = report.write(record)
+    assert row.status == CloseReportStatus.FAILED
+    assert row.error is not None and "before the costs section existed" in row.error
+    assert "close-S-000013.json" in row.filename
+    assert not (export_dir / "reports" / "close-S-000013.json").exists()
+    assert row_for(record).report_file_error == row.error
+
+    # `--all` reaches it too (it has no WRITTEN row) and says so instead of writing a short file.
+    with pytest.raises(CommandError, match="1 of 1 accountant's file"):
+        call_command("export_close_report", "--all", stdout=StringIO())
+    assert CloseReportFile.objects.get(record=record).status == CloseReportStatus.FAILED
+
+
+def test_export_close_report_needs_a_session_id_or_all(export_dir):
+    """The operator's typos are the command's own refusals, never a silent no-op."""
+    with pytest.raises(CommandError, match="name a session id"):
+        call_command("export_close_report", stdout=StringIO())
+    with pytest.raises(CommandError, match="is not a trading session id"):
+        call_command("export_close_report", "S-000012", stdout=StringIO())
+    with pytest.raises(CommandError, match="no close record for session 999"):
+        call_command("export_close_report", "999", stdout=StringIO())

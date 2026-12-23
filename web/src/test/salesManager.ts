@@ -283,6 +283,7 @@ export const SESSIONS: CloseRegister = {
         reason: "TILL SHORT 25C",
         recounts: 0,
         report_filename: "close-S-000011.pdf",
+        report_file_error: null,
       },
     ],
   },

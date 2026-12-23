@@ -85,6 +85,11 @@ class RecordRowSerializer(serializers.Serializer):
     Everything is the record's stored snapshot (PRD §5), including the signed difference and its
     direction restated — "SHORT 3.45" reads correctly without the client re-deriving a sign.
     `report_filename` is `close-S-000012.pdf`, the name the PDF route serves (PRD §6).
+
+    `report_file_error` is the accountant's JSON file's failure sentence, or `null` when it was
+    written — the closed state and the closed-session row show it only when it is set (spec §5.2,
+    frontend §7 "a failed side-effect says so"). It rides every route that answers a record: the
+    entry read, one session's detail, the history page and the commit response.
     """
 
     id = serializers.IntegerField()
@@ -105,6 +110,7 @@ class RecordRowSerializer(serializers.Serializer):
     reason = serializers.CharField(allow_null=True)
     recounts = serializers.IntegerField()
     report_filename = serializers.CharField()
+    report_file_error = serializers.CharField(allow_null=True)
 
 
 class RecordPageSerializer(serializers.Serializer):

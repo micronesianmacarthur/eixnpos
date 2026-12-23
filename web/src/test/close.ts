@@ -67,7 +67,15 @@ export const CLOSE_RECORD: RecordRow = {
   reason: "Tendered the wrong change on a school-run sale.",
   recounts: 1,
   report_filename: "close-S-000011.pdf",
+  report_file_error: null,
 };
+
+/**
+ * The sentence a failed accountant's-file write records (spec §5.2) — the reason the closed state
+ * and the closed-session row show, and the one thing a successful write never shows.
+ */
+export const CLOSE_REPORT_FILE_ERROR =
+  "could not write the accountant's file /export/reports/close-S-000012.json: [Errno 28] No space left on device";
 
 export const CLOSE_REGISTER: CloseRegister = {
   open: OPEN_SESSION,
