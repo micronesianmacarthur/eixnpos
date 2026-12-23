@@ -22,7 +22,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from eixnpos.apps.app_settings.models import StoreSettings
+from eixnpos.apps.app_settings.models import StoreSettings, TaxCategory
 from eixnpos.apps.close import errors, services
 from eixnpos.apps.close.models import (
     CloseAttempt,
@@ -33,12 +33,15 @@ from eixnpos.apps.close.models import (
     Direction,
 )
 from eixnpos.apps.customers.models import Customer, CustomerPayment, PaymentMethod
+from eixnpos.apps.inventory.models import Product
 from eixnpos.apps.sales import services as sales_services
 from eixnpos.apps.sales.models import (
     RefundLine,
     Reversal,
     ReversalKind,
+    ReversalLine,
     Sale,
+    SaleLine,
     SaleState,
     SessionState,
     TenderLine,
@@ -138,6 +141,35 @@ def add_reversal(
     for method, amount in refunds.items():
         RefundLine.objects.create(reversal=reversal, method=method, amount=Decimal(amount))
     return reversal
+
+
+def add_line(sale: Sale, qty: str, unit_cost: str, *, price: str = "10.00") -> SaleLine:
+    """One sale line at a chosen captured cost — the only input `session_cogs` reads."""
+    number = next_id()
+    category = TaxCategory.objects.create(name=f"CLOSE LINE {number}")
+    product = Product.objects.create(
+        sku=f"close-{number}",
+        name=f"CLOSE PRODUCT {number}",
+        kind=Product.Kind.STOCKED,
+        tax_category=category,
+        cost_price=Decimal(unit_cost),
+        retail_price=Decimal("10.00"),
+    )
+    quantity = Decimal(qty)
+    unit_price = Decimal(price)
+    return SaleLine.objects.create(
+        sale=sale,
+        product=product,
+        sku_snapshot=product.sku,
+        name_snapshot=product.name,
+        qty=quantity,
+        unit_price=unit_price,
+        discount_amount=Decimal("0.00"),
+        line_total=quantity * unit_price,
+        tax_category_id=category.pk,
+        tax_rate_applied=Decimal("0.00"),
+        unit_cost=Decimal(unit_cost),
+    )
 
 
 def make_customer_payment(method: str, amount: str) -> CustomerPayment:
@@ -612,6 +644,64 @@ def test_commit_snapshots_the_lines_and_the_denomination_set_version():
     assert record.denomination_set_version == max(
         Denomination.objects.values_list("version", flat=True)
     )
+
+
+# ------------------------------------------------------------- the costs the record freezes
+
+
+def test_the_commit_freezes_the_sessions_cost_of_goods_sold():
+    """close §7 "COGS frozen": the record carries the sum of `qty x unit_cost`, read at commit."""
+    actor = make_actor("MANAGER")
+    session = make_session("200.00")
+    sale = make_sale(session, "30.00")
+    add_tender(sale, TenderMethod.CASH, "30.00", change="0.00")
+    add_line(sale, "2.000", "4.00")  # 8.00
+    add_line(sale, "1.000", "1.50")  # 1.50
+    counted_and_kept(session, actor, {"$100": 2, "$20": 1, "$10": 1}, "200.00")
+
+    record = services.commit(dto(session), actor)
+
+    assert record.direction == Direction.BALANCED
+    assert record.cogs == Decimal("9.50")
+    # Frozen, not a live read: the row is what the report prints, before and after anything else.
+    assert CloseRecord.objects.get(pk=record.pk).cogs == Decimal("9.50")
+
+
+def test_a_closed_session_that_sold_nothing_carries_zero_not_null():
+    """close §1: `0.00` is a closed session that sold nothing; `NULL` is "before the column"."""
+    actor = make_actor()
+    session = make_session("200.00")
+    counted_and_kept(session, actor, {"$100": 2}, "200.00")
+
+    record = services.commit(dto(session), actor)
+
+    assert record.cogs == Decimal("0.00")
+    assert record.cogs is not None
+
+
+def test_the_frozen_cogs_is_net_of_a_return_posted_in_the_session():
+    """close §7 "COGS frozen": a return takes back the cost of the goods it took back."""
+    actor = make_actor("MANAGER")
+    session = make_session("200.00")
+    sale = make_sale(session, "20.00")
+    add_tender(sale, TenderMethod.CASH, "20.00", change="0.00")
+    line = add_line(sale, "2.000", "5.00")  # 10.00 for two units
+    reversal = add_reversal(
+        session, sale, ReversalKind.RETURN, "10.00", {TenderMethod.CASH: "10.00"}
+    )
+    ReversalLine.objects.create(
+        reversal=reversal,
+        sale_line=line,
+        qty=Decimal("1.000"),
+        unit_cost=Decimal("5.00"),
+        restock=True,
+    )
+    counted_and_kept(session, actor, {"$100": 2, "$10": 1}, "200.00")
+
+    record = services.commit(dto(session), actor)
+
+    assert record.direction == Direction.BALANCED
+    assert record.cogs == Decimal("5.00")  # one unit at 5.00 stays with the customer
 
 
 @pytest.mark.parametrize(

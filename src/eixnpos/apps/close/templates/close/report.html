@@ -92,6 +92,22 @@
     <div class="note">Only cash is compared with the drawer; the other methods are informational (PRD §4.1, §Non-goals).</div>
   </section>
 
+  {% if costs %}
+  <section>
+    <h2>Costs</h2>
+    <table class="walk">
+      <tbody>
+        {% for row in costs %}
+        <tr{% if row.label == "Gross profit" %} class="total"{% endif %}>
+          <td>{{ row.label }}</td>
+          <td class="num">{{ row.amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
   <section>
     <h2>Cash walk</h2>
     <table class="walk">

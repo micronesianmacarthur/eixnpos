@@ -1,4 +1,5 @@
-"""The sales figures other apps read: session totals, the drawer's cash flow, and calendar (§2.1).
+"""The sales figures other apps read: session totals, cost of goods sold, the drawer's cash flow,
+and calendar (§2.1).
 
 `close` and `dashboard` never query a sales table; they call one of the functions here and
 receive a DTO (README §2.1 rule 2, "Aggregates are owned by the data owner"). The grouping lives
@@ -26,6 +27,12 @@ Two different questions, deliberately answered differently:
 The distinction is what makes a void net to zero in the drawer: the tender went in and the refund
 came out. Counting the refund without its tender — or the tender without its refund — would make
 the drawer look short by the value of every void in the batch.
+
+**Costs** are a third question, answered by the same rule: `session_cogs` is the exact
+`qty x unit_cost` of the session's sale lines less the same over its reversal lines, rounded once
+at the money boundary (decision K7, ADR 0035 §1). `unit_cost` is what the sale captured, so the
+cost a void or a return gives back is the cost the sale took — never a re-read of inventory's
+layers (decision K6).
 """
 
 from __future__ import annotations
@@ -66,6 +73,13 @@ MONEY = DecimalField(max_digits=12, decimal_places=2)
 
 #: The output field every quantity `SUM` is coerced to (README §3).
 QUANTITY = DecimalField(max_digits=10, decimal_places=3)
+
+#: The output field a line's cost and its `SUM` are carried at: quantity 3dp x unit cost 2dp is
+#: exact at 5dp, and the sum is rounded to money once, by the caller (decision K7).
+COST = DecimalField(max_digits=24, decimal_places=5)
+
+#: Zero at the cost boundary, so a sum over no rows keeps the exact scale, not 2dp.
+NO_COST = Decimal("0.00000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +233,31 @@ def cash_flow_in_session(session: Any) -> dict[str, Decimal]:
     tendered = _tender_totals(pk, completed_only=False).get(TenderMethod.CASH, (ZERO, 0))[0]
     refunded = _refund_totals(pk, kind=None).get(TenderMethod.CASH, ZERO)
     return {"tendered": tendered, "refunded": refunded}
+
+
+def session_cogs(session: Any) -> Decimal:
+    """The session's cost of goods sold — what the goods it sold had cost (close spec §4 step 5).
+
+    The exact sum of `qty x unit_cost` over the session's **sale lines**, less the same over its
+    **reversal lines**: a void reverses its line's whole quantity at the cost the sale captured,
+    so a voided sale nets to zero, and a return takes back its own quantity's cost. Revenue and
+    costs therefore move together when goods come back, which is what makes the gross profit the
+    close report prints mean anything (ADR 0035 §1).
+
+    Rounded once at the money boundary, not per line: the multiplication is exact at 5dp, both
+    sums are exact at 5dp, and the difference is quantized **once**, half-up, to 2dp. Rounding
+    each line first would drift by up to half a cent a line, and the report prints totals only
+    (decision K7).
+
+    `unit_cost` is the cost the sale froze onto the line, never a re-read of inventory's layers:
+    what a reversal restores is what the sale consumed, and the layer ledger stays inventory's to
+    explain (decision K6). Reads only this app's tables and answers money, so `close` can freeze
+    the figure into its immutable record (README §2.1).
+    """
+    pk = _session_row(session).pk
+    sold = _cost_sum(SaleLine.objects.filter(sale__session_id=pk))
+    taken_back = _cost_sum(ReversalLine.objects.filter(reversal__session_id=pk))
+    return quantize_money(sold - taken_back)
 
 
 def ledger_figures() -> LedgerFigures:
@@ -427,6 +466,19 @@ def _refund_totals(session_pk: int, *, kind: str | None) -> dict[str, Decimal]:
         .order_by()
     )
     return {row["method"]: _money(row["total"]) for row in rows}
+
+
+def _cost_sum(queryset: Any) -> Decimal:
+    """The exact `SUM(qty x unit_cost)` over a line queryset, still at the cost's 5dp (K7)."""
+    total = queryset.aggregate(
+        total=Coalesce(Sum(_line_cost()), Value(NO_COST), output_field=COST)
+    )["total"]
+    return NO_COST if total is None else Decimal(total)
+
+
+def _line_cost() -> Any:
+    """One line's cost, `qty x unit_cost` — the captured FIFO cost, not a layer read (K6)."""
+    return ExpressionWrapper(F("qty") * F("unit_cost"), output_field=COST)
 
 
 def _total(queryset: Any, column: str) -> Any:

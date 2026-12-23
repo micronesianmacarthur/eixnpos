@@ -245,6 +245,11 @@ class CloseRecord(ImmutableCloseRecord):
     `opened_by`/`opened_at` snapshot the session's opener so the record can describe the session
     without reading a sales table; the FK is `PROTECT` because a session named by a close record
     must never disappear.
+
+    `cogs` freezes the session's cost of goods sold at commit (ADR 0035 §1), so the report's
+    revenue, cost and gross profit all come from this row. It is `NULL` on a record written
+    before the column existed — the PDF then prints no costs section — and `0.00` on a closed
+    session that sold nothing; the two read differently on purpose (close spec §1, §5.1).
     """
 
     session = models.OneToOneField(
@@ -325,6 +330,16 @@ class CloseRecord(ImmutableCloseRecord):
     )
     denomination_set_version = models.PositiveIntegerField(
         help_text="The highest `Denomination.version` the sheet was built from (PRD §5).",
+    )
+    cogs = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=(
+            "Money, 2dp: the session's cost of goods sold, frozen at commit (ADR 0035 §1); "
+            "null on a record written before the costs section existed (close spec §5.1)."
+        ),
     )
 
     class Meta:
