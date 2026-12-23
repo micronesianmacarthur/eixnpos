@@ -1,6 +1,6 @@
 # ADR 0035 — The close report is also written as JSON for the accountant's agent, and freezes its costs
 
-- **Status:** Accepted
+- **Status:** Accepted; clause 4 amended by [ADR 0036](0036-close-report-carries-no-denomination-sheet.md) (the JSON carries no `denominations` array, `version` 2)
 - **Date:** 2026-12-22
 - **Deciders:** Product owner, Engineering
 - **Related:** [`0008-close-report-pdf.md`](0008-close-report-pdf.md), [`../prd/close.md`](../prd/close.md) §6, [`../spec/close.md`](../spec/close.md) §4–§5, [`0027-plain-http-on-shop-lan.md`](0027-plain-http-on-shop-lan.md)

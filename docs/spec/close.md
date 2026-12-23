@@ -110,6 +110,8 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 
 `GET /api/close/{session}/report.pdf` — WeasyPrint renders `close/report.html` from the **close record only** (never live sales). Responses: `Content-Type: application/pdf`, `Content-Disposition: inline; filename="close-S-000012.pdf"`, `Cache-Control: no-store`. If the renderer raises, `500 pdf_render_failed` with the exception logged — never a blank PDF.
 
+**What it prints.** The masthead (logo, business name, session reference), the meta rows (opened and closed by and at, recounts, denomination set version), takings by method, the costs section, the cash walk with its difference box and the reason when non-zero, and the stamps. It prints **no denominations table**: the counted / removed / kept sheet stays on `CloseRecordLine` and on the close screen, and `report.html` has no `Denominations` section — `_context` passes no lines for one (ADR 0036). A record written under an older template prints the same single page as a new one.
+
 **The costs section.** Three rows, in this order: `revenue` — the record's takings rows' `net` summed; `cost of goods sold` — `CloseRecord.cogs`; `gross profit` — `revenue − cogs`. All three come from the record (K3). When `cogs` is `NULL` (a record written before the column existed) the section is omitted entirely; a closed session with no sales carries `0.00` and prints zeros.
 
 **Downloading it.** The closed state and each row of the closed-session list offer **Download** beside the link that opens the PDF in a new tab: the app fetches `/api/close/{session}/report.pdf` through its own client (frontend §4, §7) and saves the bytes as the record's `report_filename` — `close-S-000012.pdf` — from a `blob:` URL. The viewer link stays a plain anchor (`target="_blank"`, `rel="noopener noreferrer"`): it displays the PDF and the browser can print it. The route, its headers and the bytes are unchanged; why a download must go through the app — a download manager reading a bare `401` for a cookie-less re-request — is frontend §7's.
@@ -122,7 +124,7 @@ The document is built from the close record alone (K3) and carries every figure 
 
 ```json
 {
-  "report": "close", "version": 1,
+  "report": "close", "version": 2,
   "business_name": "MY STORE", "currency": "USD",
   "session": "S-000012",
   "opened_at": "2026-12-22T08:00:00+11:00", "opened_by": "Cashier",
@@ -133,14 +135,12 @@ The document is built from the close record alone (K3) and carries every figure 
   "cash_walk": {"opening_float": "40.00", "cash_tendered": "120.00", "cash_refunded": "0.00",
                 "payments_received": "0.00", "expected_cash": "160.00", "counted_total": "160.00"},
   "difference": {"amount": "0.00", "direction": "BALANCED", "reason": null},
-  "denominations": [{"kind": "BILL", "label": "$20", "value": "20.00",
-                     "counted_qty": 5, "removed_qty": 0, "kept_qty": 5}],
   "generated_at": "2026-12-22T14:36:00+11:00"
 }
 ```
 
-- Money is a 2dp string (`"73.50"`), denomination quantities are integers, timestamps are ISO-8601 with the shop's offset.
-- `"report": "close"` and `"version": 1` are the contract: a change to a key or its meaning bumps `version`.
+- Money is a 2dp string (`"73.50"`), `recounts` is an integer, timestamps are ISO-8601 with the shop's offset; no quantities appear, the per-denomination array having been dropped in version 2 (ADR 0036).
+- `"report": "close"` and `"version": 2` are the contract: a change to a key or its meaning bumps `version`. Version 1 files already written — the same document with a `denominations` array — keep their shape and are never rewritten.
 - `takings` holds one row per stored takings row, in the record's order; `difference.amount` is the record's signed `difference`, `direction` restates it and `reason` is `null` when balanced.
 - `revenue`, `cogs` and `gross_profit` are always present — the file is only written for records that carry `cogs`.
 
@@ -173,11 +173,12 @@ The document is built from the close record alone (K3) and carries every figure 
 | Freeze hook | committing sets `localisation_frozen_at` in the same transaction |
 | Post-commit | completing a sale on that session is 409; a close report regenerates identical figures |
 | PDF | bytes begin `%PDF`, filename is `close-S-000012.pdf`, no storage on disk |
+| Report contents | the PDF prints the masthead, meta rows, takings, costs, cash walk, difference, reason and stamps and no denominations table — the rendered HTML carries no `Denominations` heading and no counted / removed / kept column, whatever the record's lines |
 | Report download | the Download action on the closed state and on a closed-session row fetches the PDF through the app's client, saves it as `record.report_filename` from a `blob:` URL and revokes the URL, and shows the error table's notice when the fetch fails; the viewer link stays a plain anchor to `/api/close/{session}/report.pdf` |
 | COGS frozen | the record's `cogs` is the exact sum of `qty × unit_cost` over the session's sale lines minus the same over its reversal lines; a void or a return reduces it by the cost of the goods it took back; a session with no sales carries `0.00`; a record written before the column existed carries `NULL` and the PDF prints no costs section |
 | COGS rounding | a line whose `qty × unit_cost` carries a third decimal is not rounded individually — the exact sum is quantized half-up once to 2dp |
 | Costs on the report | the PDF prints revenue (the takings rows' net sum), cost of goods sold and gross profit = revenue − cogs, from the record alone; regenerating twice prints the same figures |
-| Accountant's file | a committed close writes `reports/close-S-000012.json` under the export directory from the record alone with the documented keys; money is 2dp strings and timestamps carry the shop's offset; a second write from the same record is the same bytes |
+| Accountant's file | a committed close writes `reports/close-S-000012.json` under the export directory from the record alone with the documented keys — `"report": "close"`, `"version": 2`, no `denominations` key; money is 2dp strings and timestamps carry the shop's offset; a second write from the same record is the same bytes |
 | Accountant's file failure | an unwritable or missing reports directory leaves the session closed and the record written, records the row `FAILED` with the sentence, and the closed state carries `report_file_error`; a written file leaves it `null` |
 | Accountant's file retry | `export_close_report <session>` writes a failed record's file and turns the row `WRITTEN`; `--all` covers records with no row; the notice clears |
 | Backup | one run at a time; export verifies by hash; a missing directory fails loudly; a missing client names its remedy and the two settings that point at one |
@@ -199,3 +200,4 @@ The document is built from the close record alone (K3) and carries every figure 
 | K7 | Sum exact, round once, half-up, to 2dp | per-line rounding drifts by up to half a cent a line and the report prints totals only (ADR 0035 §1) |
 | K8 | The write's outcome lives on `CloseReportFile`, not on the record | the close record is immutable and a file's fate is not a close fact (ADR 0035 §6) |
 | K9 | `reports/` inside the export directory, no new setting | the export volume is already mounted and admin-settable, one copy off the machine carries both, and the restore list reads only the top level (ADR 0035 §7) |
+| K10 | No denomination sheet on the report or in its JSON; the JSON contract goes 1 → 2 | the counted / removed / kept sheet is the record's detail, read on the close screen; the paper and the accountant's file are the figures, and dropping a contract key bumps the version (ADR 0036) |
