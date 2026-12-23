@@ -112,6 +112,8 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 
 **The costs section.** Three rows, in this order: `revenue` — the record's takings rows' `net` summed; `cost of goods sold` — `CloseRecord.cogs`; `gross profit` — `revenue − cogs`. All three come from the record (K3). When `cogs` is `NULL` (a record written before the column existed) the section is omitted entirely; a closed session with no sales carries `0.00` and prints zeros.
 
+**Downloading it.** The closed state and each row of the closed-session list offer **Download** beside the link that opens the PDF in a new tab: the app fetches `/api/close/{session}/report.pdf` through its own client (frontend §4, §7) and saves the bytes as the record's `report_filename` — `close-S-000012.pdf` — from a `blob:` URL. The viewer link stays a plain anchor (`target="_blank"`, `rel="noopener noreferrer"`): it displays the PDF and the browser can print it. The route, its headers and the bytes are unchanged; why a download must go through the app — a download manager reading a bare `401` for a cookie-less re-request — is frontend §7's.
+
 ### 5.2 The accountant's file
 
 Every committed close writes `<export directory>/reports/close-S-000012.json` after the transaction commits (§4 step 9), into the export directory in force — `settings.BACKUP_EXPORT_DIR`, or the admin's stored destination (§6) — never another path and with no new setting or panel. `reports/` is created if missing; the file is written under a temporary name in the same directory and renamed into place, so a reader never sees a partial document.
@@ -171,6 +173,7 @@ The document is built from the close record alone (K3) and carries every figure 
 | Freeze hook | committing sets `localisation_frozen_at` in the same transaction |
 | Post-commit | completing a sale on that session is 409; a close report regenerates identical figures |
 | PDF | bytes begin `%PDF`, filename is `close-S-000012.pdf`, no storage on disk |
+| Report download | the Download action on the closed state and on a closed-session row fetches the PDF through the app's client, saves it as `record.report_filename` from a `blob:` URL and revokes the URL, and shows the error table's notice when the fetch fails; the viewer link stays a plain anchor to `/api/close/{session}/report.pdf` |
 | COGS frozen | the record's `cogs` is the exact sum of `qty × unit_cost` over the session's sale lines minus the same over its reversal lines; a void or a return reduces it by the cost of the goods it took back; a session with no sales carries `0.00`; a record written before the column existed carries `NULL` and the PDF prints no costs section |
 | COGS rounding | a line whose `qty × unit_cost` carries a third decimal is not rounded individually — the exact sum is quantized half-up once to 2dp |
 | Costs on the report | the PDF prints revenue (the takings rows' net sum), cost of goods sold and gross profit = revenue − cogs, from the record alone; regenerating twice prints the same figures |
