@@ -1,10 +1,11 @@
-"""The close report PDF, proved against spec §7's PDF row (§5 of close.md).
+"""The close report PDF, proved against spec §7's PDF and Report contents rows (§5 of close.md).
 
 Every test here holds one acceptance note of this card: the bytes are a PDF and the document
-names its session; the report prints the record's figures — takings, walk, denominations and
-the reason — and keeps printing them after a live sale or the denomination set has moved; a
-renderer that fails answers the documented `500 pdf_render_failed` and never an empty buffer;
-and rendering leaves no file behind under `MEDIA_ROOT` or the system temp directory.
+names its session; the report prints the record's figures — masthead, takings, costs, cash walk,
+difference, reason and stamps, and never a denominations table — and keeps printing them after a
+live sale or the denomination set has moved; a renderer that fails answers the documented
+`500 pdf_render_failed` and never an empty buffer; and rendering leaves no file behind under
+`MEDIA_ROOT` or the system temp directory.
 
 The "no live sales" tests are two different proofs on purpose: one changes the live data and
 requires the figures to stay identical, the other replaces the two sales aggregate functions
@@ -232,11 +233,20 @@ def test_a_sale_added_after_the_close_changes_no_figure():
 # -------------------------------------------------------------------------------- the contents
 
 
-def test_the_report_carries_takings_the_cash_walk_and_the_denominations():
-    record = closed_record()
+def test_the_report_carries_the_figures_and_no_denominations_table():
+    """close §7 "Report contents": every printed section, no sheet, whatever the record's lines."""
+    record = closed_record(counted=SHORT_COUNT, reason="Drawer was short at handover.")
+    assert record.lines.count() > 0  # the record still holds the sheet
 
     document = services.report.html(record)
 
+    # The masthead and the meta rows, including the record fact the sheet's version is.
+    assert "Close report" in document
+    assert "S-000012" in document
+    assert "Opened by" in document and "Closed by" in document
+    assert "Recounts" in document and "Denomination set" in document
+
+    # Takings by method, with the record's rows.
     assert "Takings by method" in document
     for method in ("Cash", "Card", "Cheque", "On account"):
         assert method in document
@@ -251,21 +261,28 @@ def test_the_report_carries_takings_the_cash_walk_and_the_denominations():
     assert rows["CARD"]["net"] == "25.00"
     assert rows["ON_ACCOUNT"]["tendered"] == "0.00"
 
-    # The cash walk, in money: 100 float + 50 cash tendered = 150 expected, 150 counted.
+    # The costs section, in its documented order.
+    assert "Costs" in document
+    assert "Revenue" in document
+    assert "Cost of goods sold" in document
+    assert "Gross profit" in document
+
+    # The cash walk and the difference with its reason.
     assert "Opening float" in document
     assert "Expected cash" in document
     assert "Counted cash" in document
-    assert "$100.00" in document
-    assert "$150.00" in document
-    assert "BALANCED" in document
+    assert "SHORT" in document
+    assert "$5.00" in document
+    assert "Drawer was short at handover." in document
 
-    # The denomination table: counted, removed and kept, with the amounts.
-    assert "$100" in document
-    assert "$20" in document
-    assert "$10" in document
-    assert "Kept" in document
-    # 2 x $20 removed and 1 x $10 removed, so $50.00 left the drawer.
-    assert "$50.00" in document
+    # The stamps.
+    assert "Generated at" in document
+
+    # No denominations table (ADR 0036): no heading and none of the sheet's columns.
+    assert "Denominations" not in document
+    for column in ("Counted qty", "Removed qty", "Kept qty"):
+        assert column not in document
+    assert 'class="sheet"' not in document
 
 
 def test_the_report_prints_the_reason_of_a_discrepancy():
@@ -316,16 +333,16 @@ def test_the_business_name_and_logo_come_from_app_settings(tmp_path, settings):
     assert services.report.render(record).startswith(b"%PDF")
 
 
-def test_the_report_prints_the_stored_denomination_snapshots():
+def test_editing_the_denomination_set_changes_no_figure():
+    """ADR 0036 and K3: the sheet is not on the paper, and the record froze what it prints."""
     record = closed_record()
+    before = without_generated_stamp(services.report.html(record))
 
     Denomination.objects.filter(label="$20").update(label="CHANGED", value=Decimal("999.00"))
 
-    document = services.report.html(record)
-    assert "$20" in document
-    assert "CHANGED" not in document
-    # 999.00 never multiplies the stored quantity: the report prints the snapshot's amounts.
-    assert "$999.00" not in document
+    after = without_generated_stamp(services.report.html(record))
+    assert after == before
+    assert "CHANGED" not in after
 
 
 # --------------------------------------------------------------------------------- the costs
