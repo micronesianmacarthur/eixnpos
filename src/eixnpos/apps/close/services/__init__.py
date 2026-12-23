@@ -768,6 +768,11 @@ def _commit(session: Any, actor: Any, reason: str | None) -> CloseRecord:
             },
             reason=reason,
         )
+        # Spec §4 step 9: the accountant's file is written only once this transaction has
+        # committed — `on_commit` runs after the outermost atomic block exits — so a write that
+        # fails neither rolls the close back nor makes a posted session look unposted. The write
+        # records its own outcome on `CloseReportFile` (decision K8, ADR 0035 §6).
+        transaction.on_commit(lambda: report.write(record))
     return record
 
 

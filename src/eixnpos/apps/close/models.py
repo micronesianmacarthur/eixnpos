@@ -16,6 +16,9 @@ Four shapes of ownership, enforced here rather than left to a service to remembe
   immutability boundary (PRD §5 "never edited, never deleted"), so they refuse `save()` on an
   existing row, `delete()`, and the queryset writes that would skip both — the admin registers
   them read-only on top of that.
+- `CloseReportFile` is the *other* half of a close: the accountant's JSON file's outcome, one row
+  per record, rewritten by a retry. It is a separate table because a file's fate is not a close
+  fact and the record it describes may never be edited (close spec §8 K8).
 - `BackupRun` is operational history: it starts `RUNNING` and is finished in place. "One run at a
   time" is `running_marker`, a stored generated column carrying `1` only while the row is
   `RUNNING`, with a unique index over it — MySQL has no partial unique index (README §1,
@@ -66,6 +69,13 @@ class BackupStatus(models.TextChoices):
 
     RUNNING = "RUNNING", "Running"
     SUCCEEDED = "SUCCEEDED", "Succeeded"
+    FAILED = "FAILED", "Failed"
+
+
+class CloseReportStatus(models.TextChoices):
+    """The accountant's file's fate for one record — written, or failed with its reason (§5.2)."""
+
+    WRITTEN = "WRITTEN", "Written"
     FAILED = "FAILED", "Failed"
 
 
@@ -389,6 +399,47 @@ class CloseRecordLine(ImmutableCloseRecord):
 
     def __str__(self) -> str:
         return f"{self.counted_qty} x {self.label}"
+
+
+class CloseReportFile(models.Model):
+    """The accountant's JSON file's outcome for one close record (spec §1, §5.2).
+
+    One row per record, written after the close transaction commits, and deliberately **not**
+    immutable: a retry rewrites this row, which is why a file's fate is not a column on the close
+    record (decision K8). `WRITTEN` carries the file's name and no error; `FAILED` carries the
+    sentence the write raised, so the closed screen and the closed-session row can show why
+    (`RecordRowSerializer.report_file_error`) and say nothing when the file was written.
+    """
+
+    record = models.OneToOneField(
+        CloseRecord,
+        on_delete=models.PROTECT,
+        related_name="report_file",
+        help_text="The close record this file describes; one row per record (spec §1).",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=CloseReportStatus.choices,
+        help_text="`WRITTEN`, or `FAILED` with the reason in `error` (spec §5.2).",
+    )
+    filename = models.CharField(
+        max_length=255,
+        help_text="`close-S-000012.json` — the name inside the export directory's `reports/`.",
+    )
+    error = models.TextField(  # noqa: DJ001 - "no error" is not the empty string
+        null=True, blank=True, help_text="Why the write failed, as text; null when written."
+    )
+    at = models.DateTimeField(
+        default=timezone.now, help_text="When the outcome was last written, UTC."
+    )
+
+    class Meta:
+        verbose_name = "close report file"
+        verbose_name_plural = "close report files"
+        ordering = ("-at", "-pk")
+
+    def __str__(self) -> str:
+        return f"{self.filename} ({self.status})"
 
 
 class BackupRun(models.Model):

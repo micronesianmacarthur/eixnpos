@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import type { Attempt } from "./api";
+import type { Attempt, RecordRow } from "./api";
 import {
   CLOSE_ATTEMPT_COUNTED,
   CLOSE_ATTEMPT_EMPTY,
@@ -15,8 +15,10 @@ import {
   CLOSE_ATTEMPT_REMOVED_OTHER,
   CLOSE_COMMIT_RECORD,
   CLOSE_DENOMINATIONS,
+  CLOSE_RECORD,
   CLOSE_REGISTER,
   CLOSE_REGISTER_POSTED,
+  CLOSE_REPORT_FILE_ERROR,
   CLOSE_SESSION_DETAIL,
   CLOSE_SESSION_DETAIL_WITH_ATTEMPT,
   CLOSE_SUMMARY,
@@ -513,6 +515,62 @@ describe("step 3 — the summary and the commit", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close session" }));
     expect(await screen.findByTestId("closed-state")).toBeInTheDocument();
     expect(body).toEqual({});
+  });
+});
+
+describe("the accountant's file", () => {
+  /** Drive the balanced close all the way to the closed state with a given record body. */
+  async function closeBalanced(record: RecordRow) {
+    const user = await reachSummary(CLOSE_SUMMARY_BALANCED);
+    server.use(
+      http.post(apiUrl("/close/22/commit"), () => HttpResponse.json({ record }, { status: 201 })),
+    );
+    await user.click(screen.getByTestId("close-session"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Close session" }));
+    return screen.findByTestId("closed-state");
+  }
+
+  it("says why the file was not written, as text carrying the reason", async () => {
+    // Spec §5.2, frontend §7: a failed side-effect says so, wherever the success was reported.
+    const closed = await closeBalanced({
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    });
+
+    const notice = within(closed).getByTestId("closed-report-error");
+    expect(notice).toHaveTextContent("was not written");
+    expect(notice).toHaveTextContent(CLOSE_REPORT_FILE_ERROR);
+  });
+
+  it("says nothing about the file when it was written", async () => {
+    const closed = await closeBalanced(CLOSE_COMMIT_RECORD);
+
+    expect(within(closed).queryByTestId("closed-report-error")).not.toBeInTheDocument();
+    expect(within(closed).getByTestId("closed-notice")).not.toHaveTextContent(/accountant/i);
+    // Nothing else on the closed state mentions the file either.
+    expect(closed.textContent ?? "").not.toMatch(/accountant/i);
+  });
+
+  it("marks the closed-session row that has no file, and only that row", async () => {
+    const failed: RecordRow = {
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    };
+    serveRegister({
+      register: {
+        ...CLOSE_REGISTER,
+        closed: { ...CLOSE_REGISTER.closed, count: 2, results: [failed, CLOSE_RECORD] },
+      },
+    });
+    renderApp({ route: "/close" });
+
+    const history = await screen.findByTestId("close-history");
+    const marked = within(history).getByTestId("closed-report-error-S-000012");
+    expect(marked).toHaveTextContent("file not written");
+    expect(marked).toHaveTextContent(CLOSE_REPORT_FILE_ERROR);
+    // The session whose file was written carries no notice at all.
+    expect(within(history).queryByTestId("closed-report-error-S-000011")).not.toBeInTheDocument();
   });
 });
 

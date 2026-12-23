@@ -66,6 +66,13 @@ export type RecordRow = {
   recounts: number;
   /** `close-S-000012.pdf`. */
   report_filename: string;
+  /**
+   * The accountant's JSON file's failure sentence, or `null` when it was written (spec §5.2).
+   *
+   * The screen shows this — as text, never colour alone — only when it is set: a write that
+   * succeeded says nothing anywhere (frontend §7).
+   */
+  report_file_error: string | null;
 };
 
 /** The shared `§6` page shape (README §6). */

@@ -8,6 +8,8 @@ change. Everything else is read-only:
   cannot add, change or delete them — the model refuses it too;
 - `BackupRun` rows are written by the backup command and finished in place; an admin form would
   be a way to fake "the backup worked";
+- `CloseReportFile` is the accountant's file's outcome, written by the commit and by the retry
+  command (spec §5.2) — read here to answer "why is there no file for S-000012", never edited;
 - `CloseAuditEntry` and `BackupAuditEntry` use the shared read-only `AuditAdmin`, like every other
   audit trail.
 """
@@ -26,6 +28,7 @@ from .models import (
     CloseAuditEntry,
     CloseRecord,
     CloseRecordLine,
+    CloseReportFile,
     Denomination,
 )
 
@@ -102,6 +105,15 @@ class BackupRunAdmin(ReadOnlyAdmin):
     list_display = ("started_at", "status", "filename", "size_bytes", "triggered_by", "finished_at")
     list_filter = ("status", "trigger_source")
     date_hierarchy = "started_at"
+
+
+@admin.register(CloseReportFile)
+class CloseReportFileAdmin(ReadOnlyAdmin):
+    """The accountant's file's outcome per record (spec §5.2): read to explain a missing file."""
+
+    list_display = ("filename", "status", "at", "record")
+    list_filter = ("status",)
+    date_hierarchy = "at"
 
 
 @admin.register(BackupDestination)
