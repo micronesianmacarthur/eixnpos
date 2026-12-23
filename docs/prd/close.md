@@ -6,7 +6,7 @@
 - **Date:** 2026-12-06
 - **Owner:** Product / Engineering
 - **Related:** [`../base.md`](../base.md), [`sales.md`](sales.md), [`customers.md`](customers.md), [`users.md`](users.md), [`../glossary.md`](../glossary.md), [`../spec/close.md`](../spec/close.md) (implementation spec)
-- **ADRs:** [`../adr/0005-trading-session.md`](../adr/0005-trading-session.md), [`../adr/0007-close-is-the-only-posting-path.md`](../adr/0007-close-is-the-only-posting-path.md), [`../adr/0008-close-report-pdf.md`](../adr/0008-close-report-pdf.md)
+- **ADRs:** [`../adr/0005-trading-session.md`](../adr/0005-trading-session.md), [`../adr/0007-close-is-the-only-posting-path.md`](../adr/0007-close-is-the-only-posting-path.md), [`../adr/0008-close-report-pdf.md`](../adr/0008-close-report-pdf.md), [`../adr/0035-close-report-written-as-json-for-the-accountant.md`](../adr/0035-close-report-written-as-json-for-the-accountant.md)
 - **Back-office area:** Close
 
 ## Purpose
@@ -165,6 +165,7 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 | Kept float | `counted − removed`. |
 | Denomination lines | One per denomination: kind, label, value, counted qty, removed qty, kept qty. |
 | Takings by method | Cash, card, cheque, on account — net of voids and returns. |
+| Cost of goods sold | The FIFO cost of the units the session sold, net of voids and returns, frozen at commit from the unit cost each sale line captured. `NULL` on a record written before the costs section existed. |
 | Cash walk components | Cash tenders, cash refunded, payments received on account. |
 | Expected cash | Computed at close; stored. |
 | Difference | Amount and direction (`OVER` / `SHORT` / `BALANCED`). |
@@ -175,10 +176,12 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 ### 6. The report
 
 - A **server-generated PDF** rendered from the same HTML template as the summary screen, produced on demand from the close record and never stored ([ADR 0008](../adr/0008-close-report-pdf.md)).
-- Contents: business name and session header; takings by method; the cash walk with expected, counted and difference; the denomination table (counted / removed / kept); the reason line when non-zero; "closed by" and "generated at" stamps.
+- Contents: business name and session header; takings by method; the cash walk with expected, counted and difference; **the costs section** (below); the denomination table (counted / removed / kept); the reason line when non-zero; "closed by" and "generated at" stamps.
+- **The costs section** prints **revenue**, **cost of goods sold** and **gross profit**, in that order, from the close record alone. Revenue is the session's net takings — the sum of the takings rows' net; cost of goods sold is the FIFO cost of the units the session sold, net of voids and returns, frozen into the record at commit; gross profit is `revenue − cost of goods sold`, and it is not a profit-and-loss figure (rent, wages and every other cost lie outside the close record). A record written before the section existed carries no cost of goods sold and prints **no costs section at all**.
 - Available from the closed state and from the closed-session list, as `close-S-000012.pdf`.
 - Regenerating later must produce the same figures, because they come from the close record rather than a fresh query.
 - No printing integration: the file is downloaded and printed by whatever the operator uses.
+- **The accountant's file.** Every committed close also writes the report as **JSON** for the accountant's agent: `<export directory>/reports/close-S-000012.json`, one file per closed session, built from the close record alone and carrying everything the PDF prints ([ADR 0035](../adr/0035-close-report-written-as-json-for-the-accountant.md)). It is written after the close commits and **never changes the close outcome**. There is no format choice on screen and no download route: the PDF is the human copy and the JSON the machine one. The write's outcome is recorded beside the record (`CloseReportFile` — written, or failed with the reason) and a failure is shown on the closed screen and beside the record in the closed-session list, **only when it failed**; a written file shows no notice anywhere. `manage.py export_close_report <session>` writes a failed file again. The reports directory sits inside the export volume and is not rolled back by a restore.
 
 ### 7. Backup prompt
 
@@ -213,6 +216,8 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 - `Denomination` is reference data: value, kind (coin/bill), label, display order, version; seeded with the US set for the store's single currency and administered in Django admin in v1.
 - Money is stored as `DECIMAL(12,2)` and rendered as a 2dp string at the API boundary, handled as a 2dp `Decimal` in code, half-up at money boundaries; quantities are integers ([ADR 0013](../adr/0013-money-storage.md)).
 - The close record is immutable and complete: report generation reads it, never the live sales tables.
+- `CloseRecord.cogs` (DECIMAL(12,2), nullable) freezes the session's cost of goods sold at commit; it is `NULL` on records written before the column existed.
+- The accountant's file's outcome is recorded per close record on `CloseReportFile` — written, or failed with the reason — never on the close record itself. A failed write is shown; a successful one is silent.
 - Deleting or editing a close record is impossible through any path, including the Django admin.
 - Audit entries: close started (who/when), close committed (with the difference), close discarded, backup triggered and its outcome (log only).
 - The close record and the session's `posted_at`/`posted_by` must be written in the same transaction, or a session could be posted without a record.
@@ -230,6 +235,7 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 ## Reporting requirements (v1 minimum)
 
 - **Close report** per session as a PDF (§6).
+- **Accountant's file**: one JSON file per closed session (§6), written at close into `reports/` under the export directory, carrying the report's figures including revenue, cost of goods sold and gross profit.
 - **Close history**: sessions with open/close times, who closed, counted, expected, and difference.
 - **Daily takings**: takings by method per session, net of reversals, from close records rather than live data.
 
@@ -242,6 +248,7 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 | Safe/vault and petty cash tracking | Money outside the drawer is unmodelled | Cash management spec |
 | Denomination editor UI | Delivered by [`app-settings.md`](app-settings.md) §7 | Done |
 | Stored PDF archive, e-signature, report versions | Regeneration from the close record is sufficient | Reporting v2 |
+| Per-product cost detail and the FIFO layer trail in the accountant's file | Totals are what the accountant asked for; the layer trail stays a query over the stock ledger | Reporting v2 |
 | Scheduled / automatic backups, retention | Manual prompt is proportionate | Ops spec |
 | Multiple drawers or per-cashier tills | One drawer per store in v1 | Multi-till spec |
 | Re-opening a closed session | Closing is the immutability boundary | Not planned |
@@ -274,6 +281,8 @@ Immutable once written; never edited, never deleted, and complete enough to rege
 16. **Resume**: an interrupted close resumes on any device at the furthest step with all quantities intact; the attempt is discarded on commit, on explicit discard, or after 24 hours of inactivity.
 17. **Permissions**: every role can open, count, remove, close, view records and download reports; the operator and closer are both recorded.
 18. **No currency or denomination hardcoding**: the sheet is built from reference data, and swapping the denomination set changes the screens without a code change.
+19. **Costs on the record**: the close record freezes the session's cost of goods sold; a void or return in the session reduces it by the cost of the goods it took back; the PDF prints revenue, cost of goods sold and gross profit from the record alone; a record written before the section existed prints none of it.
+20. **Accountant's file**: every committed close writes `close-S-000012.json` under `reports/` in the export directory, from the close record alone and carrying everything the PDF prints; a failed write never affects the close and is shown on the closed screen only when it failed; a written file shows no notice.
 
 ## Open questions
 

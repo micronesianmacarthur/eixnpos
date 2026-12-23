@@ -77,6 +77,10 @@ local convention. PRDs link to this file instead of redefining terms.
 | **Expected cash** | Opening float + cash tenders − cash refunded on voids and returns + cash payments received on account. |
 | **Over / short** | `counted − expected` in cash. Recorded with a reason, never removed by adjusting the count. Distinct from a stock **adjustment difference**. |
 | **Denomination** | One coin or note in the configured set (value, kind, label, order). Seeded reference data, not code. |
+| **Revenue** | The session's net takings: gross sales less voids and returns — the sum of the takings-by-method rows' net. |
+| **Cost of goods sold (COGS)** | The FIFO cost of the units a session sold, net of voids and returns: per sale line, quantity × the unit cost captured at the sale (the weighted average of the layers it consumed), less the same for reversal lines. Frozen on the close record at commit. |
+| **Gross profit** | Revenue minus cost of goods sold, from the close record. Not profit in the accounting sense — rent, wages and every other cost lie outside the record. |
+| **Accountant's file** | The JSON document written at every committed close into `reports/` under the export directory, carrying the close report's figures for the accountant's agent. The PDF stays the human copy, produced on demand. |
 
 ## Sales and reversals
 
