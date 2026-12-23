@@ -2,7 +2,7 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { apiRefusal, apiUrl, server } from "../test/msw";
-import { ApiError, apiFetch } from "./client";
+import { ApiError, apiDownload, apiFetch } from "./client";
 
 /**
  * The transport contract of frontend.md §4 and spec/README.md §6, through MSW at the network
@@ -151,5 +151,85 @@ describe("the API client (frontend.md §4)", () => {
 
     expect(failure).not.toBeInstanceOf(ApiError);
     expect(failure.name).toBe("AbortError");
+  });
+});
+
+/**
+ * frontend.md §7: a protected download is fetched by the app and saved by it, because a plain
+ * download link is handed to a download manager that carries no cookie. The helper is `/apiFetch`'s
+ * twin — same origin, same session, same refusal — with the body left as bytes.
+ */
+describe("the download helper (frontend.md §7)", () => {
+  it("fetches the file on the same origin with the session and hands back its bytes", async () => {
+    let seen: Request | undefined;
+    server.use(
+      http.get(apiUrl("/close/12/report.pdf"), ({ request }) => {
+        seen = request;
+        return new HttpResponse(new Uint8Array([37, 80, 68, 70]), {
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'inline; filename="close-S-000012.pdf"',
+          },
+        });
+      }),
+    );
+
+    const file = await apiDownload("/close/12/report.pdf");
+
+    expect(seen?.url).toBe(apiUrl("/close/12/report.pdf"));
+    expect(seen?.credentials).toBe("same-origin");
+    expect(seen?.headers.get("Accept")).toBe("application/pdf");
+    expect(file).toBeInstanceOf(Blob);
+    expect(file.type).toBe("application/pdf");
+    expect(file.size).toBe(4);
+  });
+
+  it("turns the error envelope into the same ApiError apiFetch throws", async () => {
+    server.use(
+      http.get(apiUrl("/close/12/report.pdf"), () =>
+        apiRefusal(403, "forbidden", "You are not allowed to do that."),
+      ),
+    );
+
+    const error = (await apiDownload("/close/12/report.pdf").catch(
+      (failure: unknown) => failure,
+    )) as ApiError;
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.status).toBe(403);
+    expect(error.code).toBe("forbidden");
+    expect(error.message).toBe("You are not allowed to do that.");
+    expect(error.path).toBe("/close/12/report.pdf");
+  });
+
+  it("names the status of a 500 that came back as a page instead of JSON", async () => {
+    server.use(
+      http.get(apiUrl("/close/12/report.pdf"), () =>
+        new HttpResponse("<html><body>500 Internal Server Error</body></html>", { status: 500 }),
+      ),
+    );
+
+    const error = (await apiDownload("/close/12/report.pdf").catch(
+      (failure: unknown) => failure,
+    )) as ApiError;
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.status).toBe(500);
+    expect(error.code).toBe("invalid_response");
+    expect(error.message).toBe(
+      "The server answered 500 with a page instead of JSON — check the server's log.",
+    );
+  });
+
+  it("reports a request that never reached the server as status 0 and network_error", async () => {
+    server.use(http.get(apiUrl("/close/12/report.pdf"), () => HttpResponse.error()));
+
+    const error = (await apiDownload("/close/12/report.pdf").catch(
+      (failure: unknown) => failure,
+    )) as ApiError;
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.status).toBe(0);
+    expect(error.code).toBe("network_error");
   });
 });

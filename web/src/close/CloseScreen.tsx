@@ -10,8 +10,9 @@
  *    (`PATCH …/attempt`), then the summary (`GET …/attempt/summary`) and the one commit
  *    (`POST …/commit`). The attempt is resumed from the server at the furthest step it reached, with
  *    its quantities and who started it (PRD §8).
- * 3. **The closed state**, which is what a successful commit renders: the record's figures and the
- *    report link, which opens the server-rendered PDF in a new tab.
+ * 3. **The closed state**, which is what a successful commit renders: the record's figures, the
+ *    link that opens the server-rendered PDF in a new tab, and the Download that saves it (close
+ *    spec §5.1, frontend §7).
  *
  * The blind count is structural, not stylistic: steps 1 and 2 render only what `Attempt` carries,
  * and the summary is not fetched until step 2 has been saved. No expected figure, difference or
@@ -50,6 +51,7 @@ import {
   discardAttempt,
   fetchAttempt,
   fetchRegister,
+  fetchReportFile,
   fetchSessionDetail,
   fetchSummary,
   recountAttempt,
@@ -255,9 +257,10 @@ function OpenSessionCard({
 }
 
 /**
- * The close history: every posted session's record, with the one action a posted session has — its
- * report. There is no Close action on a row, because a posted session has nothing left to close
- * (PRD §1, acceptance 2).
+ * The close history: every posted session's record, with the two actions a posted session has — its
+ * report opened in a new tab, and the same file saved by the app (close spec §5.1, frontend §7).
+ * There is no Close action on a row, because a posted session has nothing left to close (PRD §1,
+ * acceptance 2).
  */
 function ClosedSessions({ records }: { records: RecordRow[] }) {
   return (
@@ -312,6 +315,11 @@ function ClosedSessions({ records }: { records: RecordRow[] }) {
                     >
                       Open report
                     </Button>
+                    <ReportDownload
+                      record={record}
+                      testId={`report-download-${record.ref}`}
+                      size="small"
+                    />
                     {record.report_file_error === null ? null : (
                       <Typography
                         variant="caption"
@@ -883,6 +891,67 @@ function Figure({
   );
 }
 
+/**
+ * Download — the app fetches the protected PDF and saves it itself (frontend §7, close spec §5.1).
+ *
+ * A plain download link of `/api/close/{session}/report.pdf` is handed to whatever download manager
+ * the browser runs; a manager that re-requests the URL on its own carries no cookie and reads the
+ * `401` (a live install's "Ghost Downloader for Browser" did exactly that). So the file is fetched
+ * through the app's client, turned into a `blob:` URL — which a manager declines, because it is not
+ * an `http(s)` URL — and saved under the name the server gave it.
+ *
+ * A failure takes the §4 table's path for its status: a 401 is the app's sign-in redirect, a 403 the
+ * inline refusal, a 5xx or a request that never landed the offline banner with Retry. The record
+ * stays on screen throughout — the close is committed whatever happens to its file.
+ */
+function ReportDownload({
+  record,
+  testId,
+  size = "medium",
+}: {
+  record: RecordRow;
+  testId: string;
+  size?: "small" | "medium";
+}) {
+  const downloading = useMutation({
+    mutationFn: () => fetchReportFile(record.session_id),
+    onSuccess: (file) => saveFile(file, record.report_filename),
+  });
+
+  return (
+    <Box>
+      <Button
+        size={size}
+        onClick={() => downloading.mutate()}
+        disabled={downloading.isPending}
+        data-testid={testId}
+      >
+        Download
+      </Button>
+      <ErrorPanel error={downloading.error} onRetry={() => downloading.mutate()} />
+    </Box>
+  );
+}
+
+/** Saves fetched bytes under the name the server gave them, through a `blob:` URL (§7). */
+function saveFile(file: Blob, filename: string): void {
+  const url = URL.createObjectURL(file);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    // Some browsers start the save only for an anchor that is in the document.
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    // Revoked once the click has handed the URL to the browser — on the next task, because a
+    // browser that starts the save lazily would otherwise read a revoked URL. A `blob:` URL leaked
+    // for one task is cheaper than an empty file.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
 /** The closed state a successful commit renders: the record's figures and its report (PRD §4.4). */
 function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void }) {
   return (
@@ -932,7 +1001,7 @@ function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void
         </Typography>
       </Paper>
 
-      <Stack direction="row" spacing={2}>
+      <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
         <Button
           component="a"
           variant="contained"
@@ -943,6 +1012,7 @@ function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void
         >
           Open the close report
         </Button>
+        <ReportDownload record={record} testId="report-download" />
         <Button onClick={onDone}>Back to the register</Button>
       </Stack>
     </Stack>

@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { Attempt, RecordRow } from "./api";
 import {
@@ -25,7 +25,7 @@ import {
   CLOSE_SUMMARY_BALANCED,
 } from "../test/close";
 import { apiRefusal, apiUrl, server } from "../test/msw";
-import { renderApp } from "../test/render";
+import { manager, renderApp, renderLiveApp } from "../test/render";
 
 /**
  * `/close` — the three-step close, resumed, blind until the summary (PRD close §1-§4, §8).
@@ -108,6 +108,18 @@ async function reachSummary(summary = CLOSE_SUMMARY) {
   return user;
 }
 
+/** Drive the balanced close all the way to the closed state with a given record body. */
+async function closeBalanced(record: RecordRow) {
+  const user = await reachSummary(CLOSE_SUMMARY_BALANCED);
+  server.use(
+    http.post(apiUrl("/close/22/commit"), () => HttpResponse.json({ record }, { status: 201 })),
+  );
+  await user.click(screen.getByTestId("close-session"));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: "Close session" }));
+  return screen.findByTestId("closed-state");
+}
+
 describe("the close register landing", () => {
   it("lists the open session and the history, and a posted session offers only its report", async () => {
     serveRegister();
@@ -134,7 +146,10 @@ describe("the close register landing", () => {
     expect(report).toHaveAttribute("href", "/api/close/21/report.pdf");
     expect(report).toHaveAttribute("target", "_blank");
     expect(within(row).queryByRole("button", { name: /close/i })).not.toBeInTheDocument();
-    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
+    // The row's only button saves the report; nothing on a posted session changes its state.
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Download",
+    ]);
   });
 
   it("says so when no session is open, and offers no step at all", async () => {
@@ -519,18 +534,6 @@ describe("step 3 — the summary and the commit", () => {
 });
 
 describe("the accountant's file", () => {
-  /** Drive the balanced close all the way to the closed state with a given record body. */
-  async function closeBalanced(record: RecordRow) {
-    const user = await reachSummary(CLOSE_SUMMARY_BALANCED);
-    server.use(
-      http.post(apiUrl("/close/22/commit"), () => HttpResponse.json({ record }, { status: 201 })),
-    );
-    await user.click(screen.getByTestId("close-session"));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Close session" }));
-    return screen.findByTestId("closed-state");
-  }
-
   it("says why the file was not written, as text carrying the reason", async () => {
     // Spec §5.2, frontend §7: a failed side-effect says so, wherever the success was reported.
     const closed = await closeBalanced({
@@ -654,3 +657,252 @@ describe("the sheet's payload", () => {
     expect(CLOSE_DENOMINATIONS).toHaveLength(10);
   });
 });
+
+/**
+ * close spec §5.1 "Downloading it" and §7's "Report download" row, with frontend §7's reason: the
+ * app fetches the protected PDF itself and saves it from a `blob:` URL, because a plain download
+ * link is handed to whatever download manager the browser runs and a manager's cookie-less
+ * re-request reads a `401` ("Ghost Downloader for Browser" did exactly that on a live install).
+ *
+ * jsdom has no object-URL store and no download, so the save is observed through the two stubs
+ * below: the bytes turned into a URL, the anchor the app clicked, and the URL it revoked.
+ */
+describe("the report download (close spec §5.1, frontend §7)", () => {
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  let created: Blob[] = [];
+  let clicks: { href: string; download: string }[] = [];
+  let revoked: string[] = [];
+
+  /** A four-byte "PDF": only the fact that the body is what gets saved matters here. */
+  function reportFile() {
+    return new HttpResponse(new Uint8Array([37, 80, 68, 70]), {
+      headers: {
+        "Content-Type": "application/pdf",
+        // The server names the file too; the screen must use the record's own `report_filename`.
+        "Content-Disposition": 'inline; filename="close-S-000012.pdf"',
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  beforeEach(() => {
+    created = [];
+    clicks = [];
+    revoked = [];
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: (file: Blob) => {
+        created.push(file);
+        return `blob:${window.location.origin}/${created.length}`;
+      },
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: (url: string) => {
+        revoked.push(url);
+      },
+    });
+    // The temporary `<a download>` is removed straight after its click, so the save is caught here.
+    // Every other anchor click is left alone.
+    const inherited = HTMLElement.prototype.click;
+    Object.defineProperty(HTMLAnchorElement.prototype, "click", {
+      configurable: true,
+      writable: true,
+      value: function (this: HTMLAnchorElement) {
+        if (this.hasAttribute("download")) {
+          clicks.push({
+            href: this.getAttribute("href") ?? "",
+            download: this.getAttribute("download") ?? "",
+          });
+          return;
+        }
+        inherited.call(this);
+      },
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: originalCreate,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: originalRevoke,
+    });
+    Reflect.deleteProperty(HTMLAnchorElement.prototype, "click");
+  });
+
+  it("fetches the closed session's report with the session and saves it as report_filename", async () => {
+    let seen: Request | undefined;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(apiUrl("/close/22/report.pdf"), async ({ request }) => {
+        seen = request;
+        await held;
+        return reportFile();
+      }),
+    );
+
+    const closed = await closeBalanced(CLOSE_COMMIT_RECORD);
+    const user = userEvent.setup();
+    const button = within(closed).getByTestId("report-download");
+    await user.click(button);
+
+    // Not a second request while the first file is still on its way.
+    await waitFor(() => expect(button).toBeDisabled());
+
+    release();
+    await waitFor(() => expect(clicks).toHaveLength(1));
+
+    // The request is the app's own: same origin, the session travelling with it (§7, §4).
+    expect(seen?.url).toBe(apiUrl("/close/22/report.pdf"));
+    expect(seen?.credentials).toBe("same-origin");
+    // The bytes are saved from a `blob:` URL, under the record's own filename — not the header's.
+    expect(created).toHaveLength(1);
+    expect(created[0]!.type).toBe("application/pdf");
+    expect(created[0]!.size).toBe(4);
+    expect(clicks[0]).toEqual({
+      href: `blob:${window.location.origin}/1`,
+      download: "close-S-000012.pdf",
+    });
+    // …and the URL is revoked once the click has handed it over.
+    await waitFor(() => expect(revoked).toEqual([`blob:${window.location.origin}/1`]));
+
+    // The record stays on screen: the close is committed whatever the browser does with the file.
+    expect(screen.getByTestId("closed-state")).toBeInTheDocument();
+    expect(button).toBeEnabled();
+
+    // The viewer link beside it is still a plain anchor into a new tab (§5.1).
+    const link = within(closed).getByTestId("report-link");
+    expect(link.tagName).toBe("A");
+    expect(link).toHaveAttribute("href", "/api/close/22/report.pdf");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("saves a closed-session row's own report, and keeps the row's link an anchor", async () => {
+    serveRegister();
+    renderApp({ route: "/close" });
+
+    const history = await screen.findByTestId("close-history");
+    const row = within(history).getByTestId("closed-row-S-000011");
+    const link = within(row).getByRole("link", { name: "Open the report for S-000011" });
+    expect(link).toHaveAttribute("href", "/api/close/21/report.pdf");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+    let seen: Request | undefined;
+    server.use(
+      http.get(apiUrl("/close/21/report.pdf"), ({ request }) => {
+        seen = request;
+        return reportFile();
+      }),
+    );
+
+    await userEvent.setup().click(within(row).getByTestId("report-download-S-000011"));
+    await waitFor(() => expect(clicks).toHaveLength(1));
+
+    expect(seen?.url).toBe(apiUrl("/close/21/report.pdf"));
+    expect(seen?.credentials).toBe("same-origin");
+    // The row's filename, not the one the response's header carries.
+    expect(clicks[0]?.download).toBe("close-S-000011.pdf");
+    expect(clicks[0]?.href).toBe(`blob:${window.location.origin}/1`);
+    await waitFor(() => expect(revoked).toHaveLength(1));
+  });
+
+  it("takes the table's 401 path: the session ends and the caller lands on sign-in", async () => {
+    let meCalls = 0;
+    server.use(
+      http.get(apiUrl("/auth/me"), () => {
+        meCalls += 1;
+        return meCalls === 1
+          ? HttpResponse.json(manager())
+          : apiRefusal(401, "unauthenticated", "Your session has ended.");
+      }),
+      http.get(apiUrl("/close"), () => HttpResponse.json(CLOSE_REGISTER)),
+      http.get(apiUrl("/close/22"), () => HttpResponse.json(CLOSE_SESSION_DETAIL)),
+      http.get(apiUrl("/close/21/report.pdf"), () =>
+        apiRefusal(401, "unauthenticated", "Your session has ended."),
+      ),
+    );
+
+    // The live app, because a 401 is the shell's path — the cache is dropped, the session re-read,
+    // and the guard redirects with `returnTo` (frontend.md §3, §4).
+    renderLiveApp({ route: "/close" });
+    const row = await screen.findByTestId("closed-row-S-000011");
+    await userEvent.setup().click(within(row).getByTestId("report-download-S-000011"));
+
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("location")).toHaveTextContent(
+          "/login?returnTo=%2Fclose",
+        ),
+      { timeout: 3000 },
+    );
+    // Nothing was saved and nothing was revoked: there were no bytes to hand over.
+    expect(created).toEqual([]);
+    expect(clicks).toEqual([]);
+    expect(revoked).toEqual([]);
+  });
+
+  it("keeps the closed state and raises the offline banner when the fetch fails, with Retry", async () => {
+    let attempts = 0;
+    server.use(
+      http.get(apiUrl("/close/22/report.pdf"), () => {
+        attempts += 1;
+        return attempts === 1
+          ? new HttpResponse("<html><body>500 Internal Server Error</body></html>", { status: 500 })
+          : reportFile();
+      }),
+    );
+
+    const closed = await closeBalanced(CLOSE_COMMIT_RECORD);
+    const user = userEvent.setup();
+    await user.click(within(closed).getByTestId("report-download"));
+
+    // §4 row "network / 5xx": the offline banner (Retry on it), carrying the sentence that names
+    // the status, and the record still on screen.
+    const banner = await within(closed).findByText(
+      "The server answered 500 with a page instead of JSON — check the server's log.",
+    );
+    expect(screen.getByTestId("closed-state")).toBeInTheDocument();
+    expect(clicks).toEqual([]);
+    expect(revoked).toEqual([]);
+
+    const alert = banner.closest("[role='alert']") as HTMLElement;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(clicks).toHaveLength(1));
+    expect(attempts).toBe(2);
+    expect(clicks[0]?.download).toBe("close-S-000012.pdf");
+  });
+
+  it("refuses a 403 inline and saves nothing", async () => {
+    server.use(
+      http.get(apiUrl("/close/22/report.pdf"), () =>
+        apiRefusal(403, "forbidden", "You are not allowed to do that."),
+      ),
+    );
+
+    const closed = await closeBalanced(CLOSE_COMMIT_RECORD);
+    await userEvent.setup().click(within(closed).getByTestId("report-download"));
+
+    // §4 row 403: an inline sentence, never a silent no-op — and no Retry, because the refusal
+    // would only be rehearsed.
+    expect(
+      await within(closed).findByText("You are not allowed to do that."),
+    ).toBeInTheDocument();
+    expect(within(closed).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(created).toEqual([]);
+    expect(clicks).toEqual([]);
+  });
+});
+
