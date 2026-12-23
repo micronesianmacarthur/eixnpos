@@ -14,7 +14,7 @@
  * until step 2 has been saved.
  */
 
-import { apiFetch } from "../api/client";
+import { apiDownload, apiFetch } from "../api/client";
 
 /** One denomination of the sheet (close spec §1, PRD §2, §18): reference data, never code. */
 export type SheetDenomination = {
@@ -282,9 +282,22 @@ export function commitClose(
 }
 
 /**
- * The report is a browser navigation, not a JSON read: the client never fetches it (it would have
- * to turn a PDF into a blob to show it). The route answers `no-store` itself (close spec §5).
+ * The viewer: a browser navigation to the PDF, not a JSON read — the link opens the document in a
+ * new tab, where the browser displays and prints it (close spec §5.1). Saving the file is
+ * `fetchReportFile`'s job, because a download has to go through the app (frontend §7). The route
+ * answers `no-store` itself (close spec §5).
  */
 export function reportUrl(session: number): string {
   return `/api/close/${session}/report.pdf`;
+}
+
+/**
+ * `GET /api/close/{session}/report.pdf` — the bytes themselves, fetched by the app (frontend §7).
+ *
+ * A plain download link of this URL is handed to whatever download manager the browser runs, and a
+ * manager that re-requests the URL on its own carries no session cookie and reads a `401`. The
+ * caller saves this `Blob` as the record's `report_filename` from a `blob:` URL (close spec §5.1).
+ */
+export function fetchReportFile(session: number): Promise<Blob> {
+  return apiDownload(`/close/${session}/report.pdf`);
 }

@@ -135,6 +135,56 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   return payload as T;
 }
 
+/**
+ * One protected file, fetched by the app itself (frontend.md §7).
+ *
+ * A file the session guards cannot be saved through a plain `<a href download>`: the browser may
+ * hand that URL to a download manager, which re-requests it on its own — with no cookie — and reads
+ * the `401`. This request is the app's, so the session travels with it, and the caller turns the
+ * `Blob` into a `blob:` URL that no download manager claims (§7).
+ *
+ * A failure is the same `ApiError` as `apiFetch`'s: the envelope's `code`, `message` and `fields`
+ * when the body is the API's JSON, and a sentence naming the status when what came back was a page
+ * instead (§4). Success has nothing to parse — the body *is* the file.
+ */
+export async function apiDownload(
+  path: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method: "GET",
+      headers: { Accept: "application/pdf" },
+      credentials: "same-origin",
+      signal: options.signal ?? null,
+    });
+  } catch (cause) {
+    // Same rule as `apiFetch`: a cancelled request is not a failure, and a request that never
+    // reached the server is the offline banner's (§8), not a refusal.
+    if (options.signal?.aborted || isAbort(cause)) {
+      throw cause;
+    }
+    throw new ApiError(0, "network_error", "", undefined, path);
+  }
+
+  if (!response.ok) {
+    // `parseJson` throws the §4 sentence when the failure body is a page rather than the envelope,
+    // so a 500 from a proxy still names its status.
+    const payload = await parseJson(response, path);
+    const envelope = (payload ?? {}) as ErrorEnvelope;
+    const error = envelope.error ?? {};
+    throw new ApiError(
+      response.status,
+      error.code ?? `http_${response.status}`,
+      error.message ?? "",
+      error.fields,
+      path,
+    );
+  }
+  return response.blob();
+}
+
 async function parseJson(response: Response, path: string): Promise<unknown> {
   const text = await response.text();
   if (text === "") {
