@@ -105,8 +105,13 @@ def sell(
     session: TradingSession,
     price: str = "10.00",
     cashier: User | None = None,
+    unit_cost: str = "4.00",
 ) -> Sale:
-    """One completed sale with one line at the instant the reporting window is about."""
+    """One completed sale with one line at the instant the reporting window is about.
+
+    `unit_cost` is what the sale froze onto the line — the FIFO cost the sale captured — so a
+    test can give a session a known cost of goods sold.
+    """
     quantity = Decimal(qty)
     unit_price = Decimal(price)
     line_total = quantity * unit_price
@@ -132,7 +137,7 @@ def sell(
         line_total=line_total,
         tax_category_id=product.tax_category_id,
         tax_rate_applied=Decimal("0.00"),
-        unit_cost=Decimal("4.00"),
+        unit_cost=Decimal(unit_cost),
     )
     return sale
 
@@ -394,3 +399,57 @@ def test_session_totals_and_cash_flow_in_session_keep_their_answers():
         "tendered": Decimal("30.00"),
         "refunded": Decimal("10.00"),
     }
+
+
+# ------------------------------------------------------------ the session's cost of goods sold
+
+
+def test_session_cogs_is_the_exact_sum_of_qty_times_the_captured_cost():
+    """close §7 "COGS frozen": `sum(qty x unit_cost)` over the session's sale lines, 2dp."""
+    session = open_session()
+    product = make_product("COSTED")
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+
+    sell(product, "2.000", at, session=session, unit_cost="3.50")  # 7.00
+    sell(product, "1.000", at, session=session, unit_cost="2.25")  # 2.25
+
+    assert reporting.session_cogs(session) == Decimal("9.25")
+    # The read takes a session row or an id, like every other session read here.
+    assert reporting.session_cogs(session.pk) == Decimal("9.25")
+
+
+def test_a_void_nets_its_sale_to_nothing_and_a_return_gives_back_its_own_cost():
+    """close §7 "COGS frozen": the reversal lines subtract, at the cost the sale captured."""
+    session = open_session()
+    product = make_product("REVERSED")
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+
+    voided = sell(product, "3.000", at, session=session, unit_cost="4.00")  # 12.00, then -12.00
+    void(voided, at)
+    kept = sell(product, "2.000", at, session=session, unit_cost="5.00")  # 10.00
+
+    assert reporting.session_cogs(session) == Decimal("10.00")
+
+    returned(kept, "1.000", at, refund="10.00")  # one unit at 5.00 comes back
+
+    assert reporting.session_cogs(session) == Decimal("5.00")
+
+
+def test_a_session_that_sold_nothing_costs_nothing():
+    """close §7 "COGS frozen": no sale line and no reversal line is `0.00`, never `None`."""
+    session = open_session()
+
+    assert reporting.session_cogs(session) == Decimal("0.00")
+
+
+def test_the_cost_sum_is_rounded_once_at_the_money_boundary_not_per_line():
+    """close §7 "COGS rounding": three 0.005 lines are 0.02 exact, not 0.03 line by line."""
+    session = open_session()
+    product = make_product("HALF CENT")
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+
+    for _ in range(3):
+        sell(product, "0.500", at, session=session, price="0.01", unit_cost="0.01")
+
+    # Each line is exactly 0.005; rounding each to money first would sum to 0.03.
+    assert reporting.session_cogs(session) == Decimal("0.02")

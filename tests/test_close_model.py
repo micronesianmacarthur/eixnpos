@@ -366,6 +366,21 @@ def test_the_close_audit_trail_is_append_only_and_read_only_in_the_admin():
     assert model_admin.has_delete_permission(None) is False
 
 
+def test_the_cogs_column_is_nullable_money():
+    """ADR 0035 §1, close §1: DECIMAL(12,2), nullable — `NULL` is "written before the column"."""
+    field = CloseRecord._meta.get_field("cogs")
+
+    assert isinstance(field, models.DecimalField)
+    assert (field.max_digits, field.decimal_places) == (12, 2)
+    assert field.null is True
+    assert make_record().cogs is None
+
+
+def test_the_cogs_column_holds_the_figure_the_commit_froze():
+    """ADR 0035 §1: the stored figure is money, 2dp, written once with the record."""
+    assert make_record(cogs=Decimal("12.34")).cogs == Decimal("12.34")
+
+
 def test_the_close_tables_are_the_ones_the_spec_names():
     """§1 plus the audit table this branch records: one row per close, no stray columns."""
     assert field_names(Denomination) == {

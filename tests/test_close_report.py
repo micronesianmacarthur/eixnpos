@@ -20,13 +20,16 @@ from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection
 
-from eixnpos.apps.app_settings.models import StoreSettings
+from eixnpos.apps.app_settings.models import StoreSettings, TaxCategory
 from eixnpos.apps.close import errors, services
 from eixnpos.apps.close.models import CloseRecord, Denomination
+from eixnpos.apps.inventory.models import Product
 from eixnpos.apps.sales import services as sales_services
 from eixnpos.apps.sales.models import (
     Sale,
+    SaleLine,
     SaleState,
     TenderLine,
     TenderMethod,
@@ -94,7 +97,12 @@ def counting(quantities: dict[str, int]) -> dict[int, int]:
 
 
 def add_sale(
-    session: TradingSession, method: str, amount: str, *, number: int | None = None
+    session: TradingSession,
+    method: str,
+    amount: str,
+    *,
+    number: int | None = None,
+    line: tuple[str, str] | None = None,
 ) -> Sale:
     value = Decimal(amount)
     sale = Sale.objects.create(
@@ -114,7 +122,37 @@ def add_sale(
         cashier=sale.cashier,
         change_due=Decimal("0.00") if method == TenderMethod.CASH else None,
     )
+    if line is not None:
+        add_line(sale, *line)
     return sale
+
+
+def add_line(sale: Sale, qty: str, unit_cost: str) -> SaleLine:
+    """One sale line carrying the cost the sale froze — the only input `session_cogs` reads."""
+    number = next_id()
+    category = TaxCategory.objects.create(name=f"REPORT {number}")
+    product = Product.objects.create(
+        sku=f"report-{number}",
+        name=f"REPORT PRODUCT {number}",
+        kind=Product.Kind.STOCKED,
+        tax_category=category,
+        cost_price=Decimal(unit_cost),
+        retail_price=Decimal("10.00"),
+    )
+    quantity = Decimal(qty)
+    return SaleLine.objects.create(
+        sale=sale,
+        product=product,
+        sku_snapshot=product.sku,
+        name_snapshot=product.name,
+        qty=quantity,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        line_total=quantity * Decimal("10.00"),
+        tax_category_id=category.pk,
+        tax_rate_applied=Decimal("0.00"),
+        unit_cost=Decimal(unit_cost),
+    )
 
 
 def closed_record(
@@ -124,12 +162,19 @@ def closed_record(
     reason: str | None = None,
     number: int = 12,
     opened_at: datetime | None = None,
+    lines: dict[str, tuple[str, str]] | None = None,
 ) -> CloseRecord:
-    """A posted session with cash and card takings, closed for the figures above."""
+    """A posted session with cash and card takings, closed for the figures above.
+
+    `lines` gives a sale its one costed line — `{method: (qty, unit_cost)}` — so the session has a
+    cost of goods sold the record freezes; without it both sales carry no line and the record's
+    `cogs` is `0.00`.
+    """
     actor = make_actor("MANAGER")
     session = make_session(number=number, opened_at=opened_at)
-    add_sale(session, TenderMethod.CASH, "50.00")
-    add_sale(session, TenderMethod.CARD, "25.00")
+    costed = lines or {}
+    add_sale(session, TenderMethod.CASH, "50.00", line=costed.get(TenderMethod.CASH))
+    add_sale(session, TenderMethod.CARD, "25.00", line=costed.get(TenderMethod.CARD))
 
     view = dto(session)
     services.start_or_resume(view, actor)
@@ -281,6 +326,92 @@ def test_the_report_prints_the_stored_denomination_snapshots():
     assert "CHANGED" not in document
     # 999.00 never multiplies the stored quantity: the report prints the snapshot's amounts.
     assert "$999.00" not in document
+
+
+# --------------------------------------------------------------------------------- the costs
+
+
+def costs_section(document: str) -> str:
+    """The costs section's own markup, so an assertion cannot be satisfied elsewhere on the page."""
+    assert "<h2>Costs</h2>" in document
+    return document.split("<h2>Costs</h2>", 1)[1].split("<h2>Cash walk</h2>", 1)[0]
+
+
+def without_cogs(record: CloseRecord) -> CloseRecord:
+    """Make the row read like one written before the column existed: `cogs` is `NULL`.
+
+    Every Django write path refuses to touch a written record (spec §1, decision K8), so the one
+    way to reproduce a pre-migration row is the database itself — the state an install upgrading
+    past this column really has.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"UPDATE {CloseRecord._meta.db_table} SET cogs = NULL WHERE id = %s", [record.pk]
+        )
+    record.refresh_from_db()
+    return record
+
+
+def unsold_record() -> CloseRecord:
+    """A closed session that sold nothing: `cogs` is `0.00`, and the PDF prints zeros."""
+    actor = make_actor("MANAGER")
+    session = make_session(number=next_id())
+    view = dto(session)
+    services.start_or_resume(view, actor)
+    services.save_count(view, actor, counting({"$100": 1}))
+    services.save_removal(view, actor, Decimal("100.00"), {})
+    return services.commit(view, actor)
+
+
+def test_the_report_prints_revenue_costs_and_gross_profit_in_that_order():
+    """close §7 "Costs on the report": revenue, then the frozen cost, then the difference."""
+    # 50.00 cash at 15.00 a unit for two units = 30.00; 25.00 card at 5.00 for one = 5.00.
+    record = closed_record(
+        lines={TenderMethod.CASH: ("2", "15.00"), TenderMethod.CARD: ("1", "5.00")}
+    )
+
+    assert record.cogs == Decimal("35.00")
+    section = costs_section(services.report.html(record))
+
+    assert (
+        section.index("Revenue")
+        < section.index("Cost of goods sold")
+        < section.index("Gross profit")
+    )
+    assert "$75.00" in section  # the takings rows' net sum
+    assert "$35.00" in section  # the record's cogs
+    assert "$40.00" in section  # 75.00 - 35.00
+
+
+def test_the_costs_come_from_the_record_alone():
+    """close §8 K3: no live sales read, and a second render prints the same three figures."""
+    record = closed_record(lines={TenderMethod.CASH: ("3", "4.00")})
+    first = costs_section(services.report.html(record))
+
+    add_sale(TradingSession.objects.get(pk=record.session_id), TenderMethod.CASH, "999.00")
+
+    assert costs_section(services.report.html(record)) == first
+    assert "$12.00" in first
+
+
+def test_a_closed_session_that_sold_nothing_prints_zero_costs():
+    """close §5.1: `0.00` prints as zeros — it is not the "no column" case."""
+    record = unsold_record()
+
+    assert record.cogs == Decimal("0.00")
+    section = costs_section(services.report.html(record))
+    assert section.count("$0.00") == 3  # revenue, cost of goods sold, gross profit
+
+
+def test_a_record_written_before_the_column_prints_no_costs_section():
+    """close §7 "COGS frozen": `NULL` omits the section entirely, with no notice anywhere."""
+    record = without_cogs(closed_record(lines={TenderMethod.CASH: ("2", "15.00")}))
+
+    document = services.report.html(record)
+
+    assert "<h2>Costs</h2>" not in document
+    assert "Cost of goods sold" not in document
+    assert "Gross profit" not in document
 
 
 # ------------------------------------------------------------------------------ the boundaries

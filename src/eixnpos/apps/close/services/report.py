@@ -2,9 +2,10 @@
 
 Every figure printed here comes from `CloseRecord` and its `CloseRecordLine`s. The module never
 imports or queries a sales table (decision K3, spec §7 "Coupling"): the takings-by-method rows,
-the cash walk, the counted/removed/kept counts and the difference were all frozen into the
-record by `services.commit()`. Rendering the same record twice therefore prints the same
-figures even after the session, a sale or the denomination set has moved on.
+the cash walk, the counted/removed/kept counts, the difference and — in the costs section —
+revenue, cost of goods sold and gross profit were all frozen into the record by `services.commit()`.
+Rendering the same record twice therefore prints the same figures even after the session, a sale
+or the denomination set has moved on.
 
 The only reads outside the record are the two facts a document needs and a close cannot own:
 the shop's identity — business name, logo and currency formatting — from App Settings'
@@ -142,6 +143,7 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
                 "sign": "",
             },
         ],
+        "costs": _costs(record, symbol),
         "difference_word": direction,
         "difference_amount": _money(abs(record.difference), symbol),
         "reason": record.reason or "",
@@ -161,6 +163,36 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
         ],
         "generated_at": _stamp(dj_timezone.now(), shop_tz),
     }
+
+
+def _costs(record: CloseRecord, symbol: str) -> list[dict[str, str]] | None:
+    """The costs section — revenue, cost of goods sold, gross profit, in that order (§5.1).
+
+    All three figures come from the record (decision K3): revenue is the stored takings rows'
+    `net` summed, the cost is the `cogs` frozen at commit, and the gross profit is the
+    difference. `None` when the record carries no `cogs` — a close written before the column
+    existed — which omits the section from the document entirely; a closed session that sold
+    nothing carries `0.00` and prints zeros (§1).
+    """
+    if record.cogs is None:
+        return None
+    revenue = _revenue(record)
+    cogs = quantize_money(record.cogs)
+    return [
+        {"label": "Revenue", "amount": _money(revenue, symbol)},
+        {"label": "Cost of goods sold", "amount": _money(cogs, symbol)},
+        {"label": "Gross profit", "amount": _money(revenue - cogs, symbol)},
+    ]
+
+
+def _revenue(record: CloseRecord) -> Decimal:
+    """The record's takings rows' `net` summed — the revenue the report prints (§5.1)."""
+    return quantize_money(
+        sum(
+            (_decimal(row.get("net")) for row in record.takings if isinstance(row, dict)),
+            _ZERO,
+        )
+    )
 
 
 def _session_reference(record: CloseRecord) -> str:

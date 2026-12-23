@@ -44,6 +44,22 @@ row is proved — verified against the named files, not assumed.
 - **PDF** — `test_the_report_is_a_pdf_with_the_three_spec_headers` (API: `%PDF`, the
   `close-S-000012.pdf` filename, no-store) and `test_rendering_writes_no_file` (report: nothing
   stored under `MEDIA_ROOT` or the system temp directory).
+- **COGS frozen** — `test_session_cogs_is_the_exact_sum_of_qty_times_the_captured_cost` and
+  `test_a_void_nets_its_sale_to_nothing_and_a_return_gives_back_its_own_cost`
+  (tests/test_sales_reporting.py) are the read itself, net of reversals; the record carries it
+  (`test_the_commit_freezes_the_sessions_cost_of_goods_sold`,
+  `test_the_frozen_cogs_is_net_of_a_return_posted_in_the_session` — services), a session that
+  sold nothing carries `0.00` and not `NULL`
+  (`test_a_closed_session_that_sold_nothing_carries_zero_not_null` — services), and a row
+  written before the column prints no costs section
+  (`test_a_record_written_before_the_column_prints_no_costs_section` — report).
+- **COGS rounding** — `test_the_cost_sum_is_rounded_once_at_the_money_boundary_not_per_line`
+  (tests/test_sales_reporting.py): three lines of exactly 0.005 sum to 0.02, where rounding each
+  line first would make 0.03.
+- **Costs on the report** — `test_the_report_prints_revenue_costs_and_gross_profit_in_that_order`
+  (report) prints the three figures in that order from the record, and
+  `test_the_costs_come_from_the_record_alone` regenerates them unchanged after a live sale;
+  `test_a_closed_session_that_sold_nothing_prints_zero_costs` prints the zeros.
 - **Backup** — one run at a time (`test_a_second_backup_while_one_runs_is_409` API,
   `test_a_second_run_is_refused_by_the_database_and_no_row_is_written` services); the export
   re-reads and hashes the copy (`test_an_export_is_verified_and_reports_its_hash` API,
