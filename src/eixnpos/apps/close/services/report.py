@@ -2,10 +2,11 @@
 
 Every figure printed or written here comes from `CloseRecord` and its `CloseRecordLine`s. The
 module never imports or queries a sales table (decision K3, spec §7 "Coupling"): the
-takings-by-method rows, the cash walk, the counted/removed/kept counts, the difference and — in
-the costs section — revenue, cost of goods sold and gross profit were all frozen into the record
-by `services.commit()`. Rendering or rewriting the same record twice therefore produces the same
-figures even after the session, a sale or the denomination set has moved on.
+takings-by-method rows, the cash walk, the difference and — in the costs section — revenue, cost
+of goods sold and gross profit were all frozen into the record by `services.commit()`. Rendering
+or rewriting the same record twice therefore produces the same figures even after the session, a
+sale or the denomination set has moved on. The report prints no denominations table (ADR 0036):
+the counted / removed / kept sheet stays on `CloseRecordLine` and on the close screen.
 
 The only reads outside the record are the two facts a document needs and a close cannot own:
 the shop's identity — business name, logo, currency and timezone — from App Settings' service,
@@ -56,8 +57,10 @@ REPORTS_DIRECTORY = "reports"
 
 #: The document's contract (§5.2): `report` names the shape, `version` its generation. A change to
 #: a key or its meaning bumps the version, because the accountant's agent reads neither our docs.
+#: Version 2 dropped the `denominations` array with the sheet (ADR 0036); version 1 files keep
+#: their shape and are never rewritten.
 REPORT_KIND = "close"
-REPORT_VERSION = 1
+REPORT_VERSION = 2
 
 #: The longest sentence a `FAILED` row keeps — the same ceiling `BackupRun.error` uses.
 ERROR_LIMIT = 4000
@@ -108,7 +111,11 @@ def html(record: CloseRecord) -> str:
 
 
 def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
-    """Everything the template prints, already formatted; the template does no arithmetic."""
+    """Everything the template prints, already formatted; the template does no arithmetic.
+
+    No lines are passed: the report prints no denominations table (ADR 0036). The record's
+    `CloseRecordLine`s still exist for the close screen, which is where the sheet is read.
+    """
     from zoneinfo import ZoneInfo
 
     shop_tz = ZoneInfo(str(store.timezone))
@@ -169,19 +176,6 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
         "difference_amount": _money(abs(record.difference), symbol),
         "reason": record.reason or "",
         "show_reason": direction != "BALANCED",
-        "lines": [
-            {
-                "label": line.label,
-                "kind": line.get_kind_display(),
-                "counted_qty": line.counted_qty,
-                "counted_amount": _money(line.value * line.counted_qty, symbol),
-                "removed_qty": line.removed_qty,
-                "removed_amount": _money(line.value * line.removed_qty, symbol),
-                "kept_qty": line.kept_qty,
-                "kept_amount": _money(line.value * line.kept_qty, symbol),
-            }
-            for line in record.lines.all()
-        ],
         "generated_at": _stamp(dj_timezone.now(), shop_tz),
     }
 
@@ -223,9 +217,10 @@ def document(record: CloseRecord) -> dict[str, Any]:
     """The accountant's JSON document, built from `record` alone — the keys of spec §5.2.
 
     Every figure is the record's own snapshot (decision K3): the takings rows in their stored
-    order, the cash walk's stored components, the signed difference with its direction restated
-    and the denomination lines. Money leaves as a 2dp **string** and timestamps as ISO-8601 with
-    the shop's offset, so the accountant's agent parses neither a float nor a UTC guess.
+    order, the cash walk's stored components and the signed difference with its direction
+    restated. Money leaves as a 2dp **string** and timestamps as ISO-8601 with the shop's offset,
+    so the accountant's agent parses neither a float nor a UTC guess. There is no `denominations`
+    array: the sheet is the record's detail, not the accountant's (ADR 0036, version 2).
 
     `generated_at` is the record's `closed_at` rather than the moment of writing: the document's
     bytes must not depend on when a retry ran, and §5.2 makes a second write from the same record
@@ -284,17 +279,6 @@ def document(record: CloseRecord) -> dict[str, Any]:
             "direction": str(record.direction),
             "reason": record.reason,
         },
-        "denominations": [
-            {
-                "kind": str(line.kind),
-                "label": line.label,
-                "value": _amount(line.value),
-                "counted_qty": int(line.counted_qty),
-                "removed_qty": int(line.removed_qty),
-                "kept_qty": int(line.kept_qty),
-            }
-            for line in record.lines.all()
-        ],
         "generated_at": _instant(record.closed_at, shop_tz),
     }
 

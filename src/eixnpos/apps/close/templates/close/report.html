@@ -28,7 +28,6 @@
     .reference .label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.06em; color: #6b7280; }
     .reference .value { font-size: 15pt; font-weight: 700; font-variant-numeric: tabular-nums; }
     section { margin-top: 5mm; }
-    section.sheet { break-inside: avoid; }
     h2 { font-size: 10pt; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 2mm; border-bottom: 1px solid #d1d5db; padding-bottom: 1mm; }
     table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     th, td { padding: 1.2mm 2mm; text-align: left; }
@@ -131,33 +130,6 @@
       <div>{{ reason }}</div>
     </div>
     {% endif %}
-  </section>
-
-  <section class="sheet">
-    <h2>Denominations</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Denomination</th>
-          <th class="num">Counted qty</th><th class="num">Counted</th>
-          <th class="num">Removed qty</th><th class="num">Removed</th>
-          <th class="num">Kept qty</th><th class="num">Kept</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for line in lines %}
-        <tr>
-          <td>{{ line.label }} <span class="note">{{ line.kind }}</span></td>
-          <td class="num">{{ line.counted_qty }}</td>
-          <td class="num">{{ line.counted_amount }}</td>
-          <td class="num">{{ line.removed_qty }}</td>
-          <td class="num">{{ line.removed_amount }}</td>
-          <td class="num">{{ line.kept_qty }}</td>
-          <td class="num">{{ line.kept_amount }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
   </section>
 
   <footer class="stamps">

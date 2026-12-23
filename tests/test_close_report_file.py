@@ -69,7 +69,6 @@ KEYS = [
     "takings",
     "cash_walk",
     "difference",
-    "denominations",
     "generated_at",
 ]
 
@@ -153,7 +152,7 @@ def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir
     document = report.document(record)
 
     assert list(document) == KEYS
-    assert (document["report"], document["version"]) == ("close", 1)
+    assert (document["report"], document["version"]) == ("close", 2)
     assert (document["business_name"], document["currency"]) == ("MY STORE", "USD")
     assert document["session"] == "S-000012"
     assert document["opened_at"] == "2026-12-11T12:30:00+11:00"  # 01:30 UTC, shop UTC+11
@@ -186,18 +185,6 @@ def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir
         "counted_total": "150.00",
     }
     assert document["difference"] == {"amount": "0.00", "direction": "BALANCED", "reason": None}
-    # The denomination lines are the record's own rows, in the record's order.
-    assert [line["label"] for line in document["denominations"]] == [
-        line.label for line in record.lines.all()
-    ]
-    assert document["denominations"][-1] == {
-        "kind": "BILL",
-        "label": "$100",
-        "value": "100.00",
-        "counted_qty": 1,
-        "removed_qty": 0,
-        "kept_qty": 1,
-    }
     # What is on disk is the document, not a second rendering of it.
     report.write(record)
     stored = json.loads((export_dir / REPORT_PATH).read_text(encoding="utf-8"))
@@ -216,7 +203,6 @@ def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export
         *(row[field] for row in document["takings"] for field in ("tendered", "refunded", "net")),
         *document["cash_walk"].values(),
         document["difference"]["amount"],
-        *(line["value"] for line in document["denominations"]),
     ]
     assert money and all(MONEY.match(value) for value in money)
     # The difference is the record's signed figure, so a short drawer reads negative.
@@ -230,12 +216,6 @@ def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export
     for field in ("opened_at", "closed_at", "generated_at"):
         assert document[field].endswith(offset), document[field]
         assert STAMP.match(document[field]), document[field]
-    # Quantities stay whole numbers: JSON ints, never strings.
-    assert all(
-        isinstance(line[field], int)
-        for line in document["denominations"]
-        for field in ("counted_qty", "removed_qty", "kept_qty")
-    )
 
 
 def test_a_second_write_from_the_same_record_is_the_same_bytes(export_dir):
