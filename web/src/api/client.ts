@@ -155,7 +155,11 @@ export async function apiDownload(
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method: "GET",
-      headers: { Accept: "application/pdf" },
+      // `*/*`, not `application/pdf`: a DRF view negotiates `Accept` against its renderer list,
+      // and the report view renders JSON only — `Accept: application/pdf` is answered
+      // `406 not_acceptable` ("Could not satisfy the request Accept header."). The route names
+      // the file's type in its `Content-Type`; the caller asks for a file (frontend §7).
+      headers: { Accept: "*/*" },
       credentials: "same-origin",
       signal: options.signal ?? null,
     });
