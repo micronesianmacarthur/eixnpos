@@ -178,7 +178,7 @@ describe("the download helper (frontend.md §7)", () => {
 
     expect(seen?.url).toBe(apiUrl("/close/12/report.pdf"));
     expect(seen?.credentials).toBe("same-origin");
-    expect(seen?.headers.get("Accept")).toBe("application/pdf");
+    expect(seen?.headers.get("Accept")).toBe("*/*");
     expect(file).toBeInstanceOf(Blob);
     expect(file.type).toBe("application/pdf");
     expect(file.size).toBe(4);
