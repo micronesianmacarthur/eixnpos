@@ -29,9 +29,10 @@ No second web server, no reverse proxy, no CDN. Phones and tablets are read clie
 <deployment-dir>/.env            # readable by the shop's login account only (ADR 0028)
 <deployment-dir>/data/mysql/     # the database volume's host path
 <deployment-dir>/export/         # backup export directory (the app writes dumps here)
+<deployment-dir>/export/reports/ # the accountant's file per closed session (close-S-000012.json)
 ```
 
-`<deployment-dir>` is any directory the shop's login account owns — `/srv/eixnpos` on Linux or macOS, `C:\eixnpos` on Windows. Inside the containers these are always POSIX paths (the export directory appears as `/export`, per [`../prd/app-settings.md`](../prd/app-settings.md) §6.3); the app never sees a Windows path, and nothing in the image depends on the host's layout.
+`<deployment-dir>` is any directory the shop's login account owns — `/srv/eixnpos` on Linux or macOS, `C:\eixnpos` on Windows. Inside the containers these are always POSIX paths (the export directory appears as `/export`, per [`../prd/app-settings.md`](../prd/app-settings.md) §6.3); the app never sees a Windows path, and nothing in the image depends on the host's layout. `export/reports/` is where every committed close writes the accountant's JSON file ([ADR 0035](../adr/0035-close-report-written-as-json-for-the-accountant.md)) — one file per closed session, inside the export directory so the copy the owner already takes off the machine carries dumps and reports alike.
 
 `.env` carries `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=0`, `DJANGO_ALLOWED_HOSTS=<host-ip>,localhost`. The app refuses to start without the secret key or the database password; the image carries no default for either.
 

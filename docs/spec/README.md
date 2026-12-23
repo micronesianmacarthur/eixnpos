@@ -52,7 +52,7 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | sales → customers | `get` | read (the ledger's customer existence check and purchase history) |
 | sales → app_settings | `tax_rate_for`, `shop_tz` | read |
 | sales → users | `verify_approver` | service call, inside the sale transaction |
-| close → sales | session read (`current_session`, `session_dto`), session lock and post, `session_totals`, `cash_flow_in_session`, `ledger_figures` — the two figures a restore verifies (ADR 0033 §6) | service call + event emission |
+| close → sales | session read (`current_session`, `session_dto`), session lock and post, `session_totals`, `cash_flow_in_session`, `ledger_figures` — the two figures a restore verifies (ADR 0033 §6), `session_cogs` — the cost of goods sold the record freezes (ADR 0035) | service call + event emission |
 | close → customers | `cash_payments_in_session` | read (aggregate function) |
 | close → app_settings | business name, logo, currency, shop timezone — the report header | read |
 | close → users | `verify_approver` — the backup download's approval | service call |
