@@ -70,6 +70,7 @@ local convention. PRDs link to this file instead of redefining terms.
 | Term | Meaning |
 | --- | --- |
 | **Close register** | The three-step flow — cash count, cash removal, reconcile and close — that ends the open trading session. The only path to a session being `POSTED`. |
+| **Close report** | The one combined PDF a closed session produces from its close record: page 1, the management page (activity counts, takings by method, costs, cash walk, difference, cash removed and kept float); page 2, the category summary. At most three pages, with no denomination grid and no sign-off lines ([ADR 0037](adr/0037-close-report-combined-document-and-category-summary.md)). |
 | **Opening float** | The cash declared in the drawer when a session opens. The baseline for expected cash; not a setting. |
 | **Blind count** | Counting with the expected figure hidden, so the count is a measurement rather than a confirmation. Applies to the close register's cash count and to a stock count sheet; the stock figures are revealed only at the posting confirmation ([ADR 0024](adr/0024-count-is-blind-while-open.md)). |
 | **Cash removal** | The cash taken out at close, by denomination; what stays behind is the kept float. |
@@ -77,10 +78,15 @@ local convention. PRDs link to this file instead of redefining terms.
 | **Expected cash** | Opening float + cash tenders − cash refunded on voids and returns + cash payments received on account. |
 | **Over / short** | `counted − expected` in cash. Recorded with a reason, never removed by adjusting the count. Distinct from a stock **adjustment difference**. |
 | **Denomination** | One coin or note in the configured set (value, kind, label, order). Seeded reference data, not code. |
-| **Revenue** | The session's net takings: gross sales less voids and returns — the sum of the takings-by-method rows' net. |
-| **Cost of goods sold (COGS)** | The FIFO cost of the units a session sold, net of voids and returns: per sale line, quantity × the unit cost captured at the sale (the weighted average of the layers it consumed), less the same for reversal lines. Frozen on the close record at commit. |
-| **Gross profit** | Revenue minus cost of goods sold, from the close record. Not profit in the accounting sense — rent, wages and every other cost lie outside the record. |
-| **Accountant's file** | The JSON document written at every committed close into `reports/` under the export directory, carrying the close report's figures for the accountant's agent. The PDF stays the human copy, produced on demand. |
+| **Revenue** | The session's net takings: gross sales less voids and returns — the sum of the takings-by-method rows' net. Tax-inclusive, because retail prices include tax. |
+| **Sales tax included** | The tax extracted from the session's net takings — tax on the sale lines less tax on the reversal lines, at each line's stored rate; a void nets to zero. Frozen on the close record at commit. |
+| **Net revenue** | Revenue less sales tax included — the turnover the accountant posts, and the base for gross profit and gross margin. |
+| **Discounts extended** | The discounts given on the session's non-voided sales, summed; frozen on the close record as an informational figure (a return is refunded at the discounted price, so a discount is not added back). |
+| **Cost of goods sold (COGS)** | The FIFO cost of the units a session sold, net of voids and returns: per sale line, quantity × the unit cost captured at the sale (the weighted average of the layers it consumed), less the same for reversal lines. Frozen on the close record at commit, rounded once per category and summed. |
+| **Gross profit** | Net revenue minus cost of goods sold, from the close record. Not profit in the accounting sense — rent, wages and every other cost lie outside the record. |
+| **Gross margin** | Gross profit as a percentage of net revenue, one decimal place (`0.0%` on zero net revenue), from the close record. |
+| **Category summary** | Page 2 of the close report: one row per product category — units, net sales (excluding tax), share of net sales, cost of goods sold, gross profit and margin — net of voids and returns, uncategorised products under `Uncategorised`, frozen on the close record with the category names in force at close. |
+| **Accountant's file** | The JSON document written at every committed close into `reports/` under the export directory, carrying the report's accounting figures trimmed to what the accountant's agent uses — contract version 3. The PDF stays the human copy, produced on demand. |
 
 ## Sales and reversals
 

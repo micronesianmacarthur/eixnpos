@@ -9,7 +9,7 @@
 | --- | --- |
 | `Denomination` | `value` DECIMAL(12,2), `label`, `kind` (`COIN`/`BILL`), `display_order`, `is_active`, `version`, unique `(value, kind)` |
 | `CloseAttempt` | `session` (unique), `started_by`, `step`, `keep_float`, `recounts`, `payload` JSON (counted/removed per denomination), `updated_at` |
-| `CloseRecord` | `session` (unique), `opened_at`, `opened_by`, `closed_by`, `closed_at`, `opening_float`, `counted_total`, `kept_float`, `cash_tendered`, `cash_refunded`, `payments_received`, `expected_cash`, `difference`, `direction` (`OVER`/`SHORT`/`BALANCED`), `reason`, `recounts`, `denomination_set_version`, `cogs` DECIMAL(12,2) NULL (§4 step 5) |
+| `CloseRecord` | `session` (unique), `opened_at`, `opened_by`, `closed_by`, `closed_at`, `opening_float`, `counted_total`, `kept_float`, `cash_tendered`, `cash_refunded`, `payments_received`, `expected_cash`, `difference`, `direction` (`OVER`/`SHORT`/`BALANCED`), `reason`, `recounts`, `denomination_set_version`, `cogs` DECIMAL(12,2) NULL (§4 step 5), `sales_count`/`void_count`/`return_count` INT NULL, `tax_included` DECIMAL(12,2) NULL, `discount_total` DECIMAL(12,2) NULL, `categories` JSON NULL (§4 step 5, ADR 0037) |
 | `CloseReportFile` | `record` (unique, `PROTECT`), `status` (`WRITTEN`/`FAILED`), `filename`, `error` (nullable), `at` — the accountant's file's outcome (§5.2) |
 | `CloseRecordLine` | `record`, `kind`, `label`, `value`, `counted_qty`, `removed_qty`, `kept_qty` |
 | `BackupRun` | `started_at`, `finished_at`, `status`, `size_bytes`, `filename`, `triggered_by`, `trigger_source`, `error`, generated `running_marker` (§6) |
@@ -20,6 +20,12 @@
 `CloseRecord.cogs` is `NULL` on a record written before the costs section existed (the PDF then prints no
 costs section, §5.1) and `0.00` on a closed session that sold nothing — the two read differently on
 purpose. `CloseReportFile` is **not** immutable: a retry updates the record's one row (§5.2).
+
+The six columns added by ADR 0037 — `sales_count`, `void_count`, `return_count`, `tax_included`,
+`discount_total` and `categories` — are `NULL` on a record written before that decision, and the
+report and the JSON omit what they cannot draw (§5.1, §5.2). `categories` is an ordered JSON list of
+`{"name", "units", "net_sales", "cogs", "gross_profit"}` with money as 2dp strings and units as a
+3dp string, frozen at commit with the category names in force at that moment.
 
 Two columns this table did not list are added by the card that built the tables, because the PRD
 already required them: `Denomination.version`, without which `CloseRecord.denomination_set_version`
@@ -96,7 +102,7 @@ it before the first saving step. Steps 1 and 2 answer the attempt's own numbers 
 2. recompute `expected_cash` and the denomination totals from the attempt;
 3. `difference = counted_total − expected_cash`; direction accordingly;
 4. `difference ≠ 0` requires a non-empty `reason` → else `422 reason_required`;
-5. `cogs = sales.services.reporting.session_cogs(session)` — the exact sum of `qty × unit_cost` over the session's sale lines minus the same over its reversal lines (voids and returns; each line's `unit_cost` is the cost the sale captured, the weighted average of the layers it consumed), quantized **once**, half-up, to 2dp — and insert `CloseRecord` (carrying `cogs`) + `CloseRecordLine`s (snapshotting labels, values and the denomination-set version);
+5. `breakdown = sales.services.reporting.session_breakdown(session)` — counts, `tax_included`, `discount_total` and the sorted `CategoryTotal` rows (sales spec §1; ADR 0037) — and `cogs = sales.services.reporting.session_cogs(session)`, which is the sum of the **rounded** category COGS figures so the printed category rows add up to the record's total to the cent (§8 K13); insert `CloseRecord` (carrying `cogs`, `sales_count`, `void_count`, `return_count`, `tax_included`, `discount_total` and `categories` — the category rows as `{"name", "units", "net_sales", "cogs", "gross_profit"}` strings, in the order `session_breakdown` returns them) + `CloseRecordLine`s (snapshotting labels, values and the denomination-set version);
 6. `session.state = POSTED`, `posted_by`, `posted_at`;
 7. emit `core.events.session_posted` (sender = the session) inside the same transaction; the `app_settings` listener sets `localisation_frozen_at`. Close imports `core`, not `app_settings` — the freeze happens without this app knowing who cares;
 8. delete the attempt; audit; return the record id;
@@ -110,9 +116,39 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 
 `GET /api/close/{session}/report.pdf` — WeasyPrint renders `close/report.html` from the **close record only** (never live sales). Responses: `Content-Type: application/pdf`, `Content-Disposition: inline; filename="close-S-000012.pdf"`, `Cache-Control: no-store`. If the renderer raises, `500 pdf_render_failed` with the exception logged — never a blank PDF.
 
-**What it prints.** The masthead (logo, business name, session reference), the meta rows (opened and closed by and at, recounts, denomination set version), takings by method, the costs section, the cash walk with its difference box and the reason when non-zero, and the stamps. It prints **no denominations table**: the counted / removed / kept sheet stays on `CloseRecordLine` and on the close screen, and `report.html` has no `Denominations` section — `_context` passes no lines for one (ADR 0036). A record written under an older template prints the same single page as a new one.
+**What it prints.** One combined document of **at most three pages** (ADR 0037). Page 1, the
+management page: the masthead (logo, business name, session reference); the meta rows (opened and
+closed by and at, recounts, denomination set version); the **activity strip** — sales, voided
+sales, returns and average sale; **takings by method** with a tender count per method beside
+tendered, refunded and net; the **costs section** (below); the **cash walk** with its difference
+box and the reason when non-zero; the **drawer outcome** — cash removed (`counted_total −
+kept_float`) and kept float; and the stamps. Page 2, the **category summary**: category, units,
+net sales, % of sales, cost of goods sold, gross profit, margin, with a total row and a footnote
+that net sales excludes tax and agrees with net revenue. A long category table or reason may run
+onto page 3; no other section moves. It prints **no denominations table** (ADR 0036, §8 K10) and
+**no sign-off or signature lines**: the counted / removed / kept sheet stays on `CloseRecordLine`
+and the close screen, and a signed cash count worksheet is deferred (ADR 0037).
 
-**The costs section.** Three rows, in this order: `revenue` — the record's takings rows' `net` summed; `cost of goods sold` — `CloseRecord.cogs`; `gross profit` — `revenue − cogs`. All three come from the record (K3). When `cogs` is `NULL` (a record written before the column existed) the section is omitted entirely; a closed session with no sales carries `0.00` and prints zeros.
+**The costs section.** Seven rows, in this order: `revenue` — the record's takings rows' `net`
+summed (tax-inclusive); `sales tax included` — the record's `tax_included`, printed as a
+subtraction; `net revenue` — `revenue − tax_included`; `discounts extended` — the record's
+`discount_total`; `cost of goods sold` — `CloseRecord.cogs`; `gross profit` — `net_revenue −
+cogs`; `gross margin` — `gross_profit / net_revenue` as a percentage, half-up 1dp, `0.0%` when
+net revenue is zero. All from the record (K3). When `cogs` is `NULL` (a record written before the
+costs section existed) the section is omitted entirely; a closed session with no sales carries
+`0.00` and prints zeros.
+
+**The category summary.** Rows from `CloseRecord.categories`, in the stored order (net sales
+descending, name ascending), one per category with `Units`, `Net sales`, `% of sales` (`net_sales
+/ net_revenue`), `Cost of goods sold`, `Gross profit`, `Margin` (`gross_profit / net_sales`);
+units printed with trailing zeros trimmed. The total row is the record's `revenue − tax_included`,
+`cogs` and their difference, which equal the sum of the printed rows (K13). Absent when
+`categories` is `NULL`; a session with no sales has `categories` `[]` and prints no category page.
+
+**Old records.** A record whose new columns are `NULL` prints page 1 as it was written before ADR
+0037 — no activity strip, no tax / net revenue / discount / margin rows (revenue, cost of goods
+sold and gross profit only) — and no category page. The drawer outcome boxes print on old records
+too, since `counted_total` and `kept_float` were always on the record.
 
 **Downloading it.** The closed state and each row of the closed-session list offer **Download** beside the link that opens the PDF in a new tab: the app fetches `/api/close/{session}/report.pdf` through its own client (frontend §4, §7) and saves the bytes as the record's `report_filename` — `close-S-000012.pdf` — from a `blob:` URL. The viewer link stays a plain anchor (`target="_blank"`, `rel="noopener noreferrer"`): it displays the PDF and the browser can print it. The route, its headers and the bytes are unchanged; why a download must go through the app — a download manager reading a bare `401` for a cookie-less re-request — is frontend §7's.
 
@@ -120,29 +156,39 @@ After commit, `sales.complete_sale()` refuses the session (`409 session_posted`)
 
 Every committed close writes `<export directory>/reports/close-S-000012.json` after the transaction commits (§4 step 9), into the export directory in force — `settings.BACKUP_EXPORT_DIR`, or the admin's stored destination (§6) — never another path and with no new setting or panel. `reports/` is created if missing; the file is written under a temporary name in the same directory and renamed into place, so a reader never sees a partial document.
 
-The document is built from the close record alone (K3) and carries every figure the PDF prints:
+The document is built from the close record alone (K3) and carries the accounting figures the PDF
+prints, trimmed to what the accountant's agent uses (ADR 0037): the session's activity counts, the
+average sale, the per-method tender count and the per-category units stay on the paper and are
+**not** in the file.
 
 ```json
 {
-  "report": "close", "version": 2,
+  "report": "close", "version": 3,
   "business_name": "MY STORE", "currency": "USD",
   "session": "S-000012",
   "opened_at": "2026-12-22T08:00:00+11:00", "opened_by": "Cashier",
   "closed_at": "2026-12-22T14:35:00+11:00", "closed_by": "Administrator",
   "recounts": 0, "denomination_set_version": 1,
-  "revenue": "120.00", "cogs": "73.50", "gross_profit": "46.50",
+  "revenue": "120.00", "sales_tax_included": "9.23", "net_revenue": "110.77",
+  "discounts_extended": "5.00",
+  "cogs": "73.50", "gross_profit": "37.27", "gross_margin_percent": "33.6",
   "takings": [{"method": "CASH", "tendered": "120.00", "refunded": "0.00", "net": "120.00"}],
   "cash_walk": {"opening_float": "40.00", "cash_tendered": "120.00", "cash_refunded": "0.00",
                 "payments_received": "0.00", "expected_cash": "160.00", "counted_total": "160.00"},
+  "kept_float": "100.00", "cash_removed": "60.00",
   "difference": {"amount": "0.00", "direction": "BALANCED", "reason": null},
-  "generated_at": "2026-12-22T14:36:00+11:00"
+  "categories": [
+    {"name": "BEVERAGES", "net_sales": "110.77", "cogs": "73.50", "gross_profit": "37.27"}
+  ],
+  "generated_at": "2026-12-22T14:35:00+11:00"
 }
 ```
 
-- Money is a 2dp string (`"73.50"`), `recounts` is an integer, timestamps are ISO-8601 with the shop's offset; no quantities appear, the per-denomination array having been dropped in version 2 (ADR 0036).
-- `"report": "close"` and `"version": 2` are the contract: a change to a key or its meaning bumps `version`. Version 1 files already written — the same document with a `denominations` array — keep their shape and are never rewritten.
-- `takings` holds one row per stored takings row, in the record's order; `difference.amount` is the record's signed `difference`, `direction` restates it and `reason` is `null` when balanced.
-- `revenue`, `cogs` and `gross_profit` are always present — the file is only written for records that carry `cogs`.
+- Money is a 2dp string (`"73.50"`), `recounts` is an integer, timestamps are ISO-8601 with the shop's offset; `gross_margin_percent` is a percentage string to 1dp (`"33.6"`) and `0.0` when net revenue is zero; no quantities appear anywhere — the per-denomination array was dropped in version 2 (ADR 0036) and category units are paper-only.
+- `"report": "close"` and `"version": 3` are the contract: a change to a key or its meaning bumps `version`. Version 1 files (with a `denominations` array) and version 2 files keep their shape and are never rewritten. Version 3 adds `sales_tax_included`, `net_revenue`, `discounts_extended`, `gross_margin_percent`, `kept_float`, `cash_removed` and `categories`, and moves `gross_profit` from `revenue − cogs` to `net_revenue − cogs`.
+- **Which version a record writes.** A record carrying the ADR 0037 columns (`tax_included` not `NULL`) writes the version-3 document; a record that has `cogs` but predates those columns writes the version-2 document (its keys as they were, `gross_profit = revenue − cogs`); a record with `cogs` `NULL` is `FAILED` as above. `"version"` in the file always names the shape it carries.
+- `takings` holds one row per stored takings row, in the record's order, without the tender count; `categories` holds one row per frozen category in the record's order (net sales descending, name ascending) with `name`, `net_sales`, `cogs` and `gross_profit`; `cash_removed` is `counted_total − kept_float`; `difference.amount` is the record's signed `difference`, `direction` restates it and `reason` is `null` when balanced.
+- `revenue`, `cogs` and `gross_profit` are always present in either version — the file is only written for records that carry `cogs`.
 
 **The outcome.** One `CloseReportFile` row per record: `WRITTEN` with the filename, or `FAILED` with the error sentence — the same shape as `BackupRun`'s. A failure changes nothing about the close; its sentence reaches the screen through `RecordRowSerializer.report_file_error` — the error when `FAILED`, `null` otherwise — so the closed state and the closed-session list show it only when it failed. `manage.py export_close_report <session>` writes a failed record's file again and updates its row; `--all` covers every record that has no `WRITTEN` row. The record is the only input, so a second write is byte-identical.
 
@@ -175,12 +221,16 @@ The document is built from the close record alone (K3) and carries every figure 
 | Freeze hook | committing sets `localisation_frozen_at` in the same transaction |
 | Post-commit | completing a sale on that session is 409; a close report regenerates identical figures |
 | PDF | bytes begin `%PDF`, filename is `close-S-000012.pdf`, no storage on disk |
-| Report contents | the PDF prints the masthead, meta rows, takings, costs, cash walk, difference, reason and stamps and no denominations table — the rendered HTML carries no `Denominations` heading and no counted / removed / kept column, whatever the record's lines |
+| Report contents | the PDF prints the masthead, meta rows, activity strip (sales, voided sales, returns, average sale), takings with tender counts, the costs section (revenue, sales tax included, net revenue, discounts extended, COGS, gross profit, gross margin), the cash walk, difference, reason, drawer outcome (cash removed, kept float), the category summary and stamps, and no denominations table — the rendered HTML carries no `Denominations` heading, no counted / removed / kept column and no sign/name line, whatever the record's lines; it renders at most three pages |
+| Old records | a record whose ADR 0037 columns are `NULL` prints revenue, COGS and gross profit only — no activity strip, no tax / net revenue / discount / margin rows, no category page — and the drawer outcome boxes; a record with `cogs` `NULL` still prints no costs section |
 | Report download | the Download action on the closed state and on a closed-session row fetches the PDF through the app's client, saves it as `record.report_filename` from a `blob:` URL and revokes the URL, and shows the error table's notice when the fetch fails; the viewer link stays a plain anchor to `/api/close/{session}/report.pdf` |
-| COGS frozen | the record's `cogs` is the exact sum of `qty × unit_cost` over the session's sale lines minus the same over its reversal lines; a void or a return reduces it by the cost of the goods it took back; a session with no sales carries `0.00`; a record written before the column existed carries `NULL` and the PDF prints no costs section |
-| COGS rounding | a line whose `qty × unit_cost` carries a third decimal is not rounded individually — the exact sum is quantized half-up once to 2dp |
-| Costs on the report | the PDF prints revenue (the takings rows' net sum), cost of goods sold and gross profit = revenue − cogs, from the record alone; regenerating twice prints the same figures |
-| Accountant's file | a committed close writes `reports/close-S-000012.json` under the export directory from the record alone with the documented keys — `"report": "close"`, `"version": 2`, no `denominations` key; money is 2dp strings and timestamps carry the shop's offset; a second write from the same record is the same bytes |
+| COGS frozen | the record's `cogs` is the sum of the rounded per-category `qty × unit_cost` sums (sale lines less reversal lines, net of voids and returns); a void or a return reduces it by the cost of the goods it took back; a session with no sales carries `0.00`; a record written before the column existed carries `NULL` and the PDF prints no costs section |
+| COGS rounding | a line whose `qty × unit_cost` carries a third decimal is not rounded individually — each category's exact sum is quantized half-up once to 2dp and the record's `cogs` is the sum of those rounded figures, so the printed category rows add up to the printed total to the cent |
+| Costs on the report | the PDF prints revenue (the takings rows' net sum), sales tax included, net revenue = revenue − sales tax included, discounts extended, COGS, gross profit = net revenue − COGS and gross margin (1dp, 0.0% on zero net revenue), from the record alone; regenerating twice prints the same figures |
+| Activity and tax figures | the record freezes `sales_count`, `void_count`, `return_count`, `tax_included` and `discount_total` from `session_breakdown`; sales tax included nets a void to zero and reduces by the tax on a return's returned value; discounts extended sums the non-voided sales' discounts |
+| Category summary | the record freezes the category rows sorted by net sales descending then name; units, net sales (tax-exclusive, after discount) and COGS are net of voids and returns; a product with no category lands under `Uncategorised`; the rows' net sales and COGS sum to the record's net revenue and cogs; a category renamed after the close leaves the record and the report unchanged |
+| Accountant's file | a committed close writes `reports/close-S-000012.json` under the export directory from the record alone with the documented keys — `"report": "close"`, `"version": 3`, `sales_tax_included`, `net_revenue`, `discounts_extended`, `gross_margin_percent`, `kept_float`, `cash_removed` and `categories` (`name`, `net_sales`, `cogs`, `gross_profit`), no `denominations` key, no activity counts, average sale, per-method count or category units; money is 2dp strings and timestamps carry the shop's offset; a second write from the same record is the same bytes |
+| Accountant's file version | a record predating the ADR 0037 columns writes the version-2 key set (`gross_profit = revenue − cogs`); a record carrying them writes version 3 (`gross_profit = net_revenue − cogs`); `cogs` `NULL` stays `FAILED` |
 | Accountant's file failure | an unwritable or missing reports directory leaves the session closed and the record written, records the row `FAILED` with the sentence, and the closed state carries `report_file_error`; a written file leaves it `null` |
 | Accountant's file retry | `export_close_report <session>` writes a failed record's file and turns the row `WRITTEN`; `--all` covers records with no row; the notice clears |
 | Write again | `POST /api/close/{session}/report-file` rewrites `reports/close-S-000012.json` from the record alone — the same bytes the management command writes — and answers the record row with `report_file_error` `null` and `CloseReportFile` `WRITTEN`; a failed retry answers the new sentence and leaves the notice; every role may call it; an open session is `404`; the closed state and the closed-session row show the Write again action only when `report_file_error` is set, and no dismiss exists |
@@ -200,8 +250,13 @@ The document is built from the close record alone (K3) and carries every figure 
 | K4 | A generated-column unique index for a running backup | MySQL has no partial index; "one run at a time" is enforced by the database, not a boolean in the service |
 | K5 | Export verified by SHA-256 re-read | "copied" must mean the bytes arrived, not that a write call returned |
 | K6 | COGS computed from the sale lines' captured `unit_cost`, not re-read from layers | the captured cost is what the sale froze and what a reversal restores; the layer ledger stays inventory's to explain (ADR 0035 §1) |
-| K7 | Sum exact, round once, half-up, to 2dp | per-line rounding drifts by up to half a cent a line and the report prints totals only (ADR 0035 §1) |
+| K7 | Sum exact, round once, half-up, to 2dp; the **category** is the rounding boundary for COGS since ADR 0037 (K13) | per-line rounding drifts by up to half a cent a line and the report prints totals only (ADR 0035 §1); rounding each category once and summing keeps the printed category rows equal to the printed total |
 | K8 | The write's outcome lives on `CloseReportFile`, not on the record | the close record is immutable and a file's fate is not a close fact (ADR 0035 §6) |
 | K9 | `reports/` inside the export directory, no new setting | the export volume is already mounted and admin-settable, one copy off the machine carries both, and the restore list reads only the top level (ADR 0035 §7) |
 | K10 | No denomination sheet on the report or in its JSON; the JSON contract goes 1 → 2 | the counted / removed / kept sheet is the record's detail, read on the close screen; the paper and the accountant's file are the figures, and dropping a contract key bumps the version (ADR 0036) |
 | K11 | The failed accountant's file is repaired by writing it again, not dismissed | the row is the source of truth — a written file clears the notice by itself, while a dismiss would hide a document that is still missing; `write(record)` is deterministic from the immutable record, so the retry is the fix and the screen button is the same call as the command (ADR 0035 §6) |
+| K12 | One combined report of at most three pages: management page 1, category summary page 2; no denomination grid, no sign-off lines, no separate cash count worksheet | the owner's settled shape (ADR 0037): one file to open and file, trimmed to the accountant's needs; the grid stays on the close screen and a signed worksheet is deferred until a need arises |
+| K13 | Each category's COGS is its exact `qty × unit_cost` sum quantized half-up once to 2dp; the record's `cogs` is the sum of those rounded figures | the printed category rows must add up to the printed total to the cent; a single whole-session rounding leaves a visible one-cent disagreement on some sessions (supersedes the whole-session boundary of K7) |
+| K14 | A category is the product category of the line's product at close, frozen by name; no category is `Uncategorised`; a return line's money is recomputed by sales' S9 telescoping rule, never stored on the line | the record must regenerate years later without reading the catalogue, so the name is snapshotted; the S9 rule is deterministic over immutable rows, so adding a sales column would buy nothing |
+| K15 | The accountant's file is version 3 and trimmed: no activity counts, average sale, per-method tender count or category units; pre-ADR-0037 records keep the version-2 document | the owner's "trim to what the accountant will use"; the agent reads `version` to know which keys exist, and a record written under a shape is never rewritten into another |
+| K16 | Gross profit is `net revenue − cogs` and gross margin is `gross_profit / net_revenue` at 1dp (0.0% on zero net revenue) | retail prices include tax, so the tax extracted is a liability, not revenue; the margin is what the accountant posts from (amends ADR 0035 clause 1) |

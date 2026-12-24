@@ -29,9 +29,32 @@ actor, at)` performs `OPEN → POSTED`, stamps `posted_by`/`posted_at` and write
 `TradingSessionAuditEntry`. Neither emits `core.events.session_posted`: the register emits it after
 its close record is written, still inside the same transaction (close spec §4 step 7).
 
-`sales.services.reporting` owns the aggregate reads other apps call — `session_totals(session)`
-and `cash_flow_in_session(session)` (close spec §2, dashboard §2) — so no caller joins this app's
+`sales.services.reporting` owns the aggregate reads other apps call — `session_totals(session)`,
+`cash_flow_in_session(session)` (close spec §2, dashboard §2), `session_cogs(session)` and
+`session_breakdown(session)` (close spec §4 step 5, ADR 0037) — so no caller joins this app's
 tables or reimplements what a sale, a void or a return is worth.
+
+`session_breakdown(session)` answers one `SessionBreakdown` DTO per session: `sales_count`,
+`void_count`, `return_count`, `tax_included`, `discount_total` and the sorted
+`CategoryTotal(name, units, net_sales, cogs)` rows. Its rules:
+
+- `tax_included` = Σ `Sale.tax_total` over the session's sales − Σ tax on each reversal line's
+  returned value, where tax is `round_half_up(amount × rate / (100 + rate))` at the sale line's
+  stored `tax_rate_applied`; a void nets to zero (its sale's tax and its reversal's tax cancel).
+- `discount_total` = Σ `Sale.discount_total` over the session's non-voided sales.
+- A category is the product category of the line's product at read time, through
+  `inventory.services.category_names(product_ids)` (a plain read, declared in README §2.1); a
+  product with no category is `Uncategorised`.
+- A reversal line's returned value is the difference of the sale line's pro-rata values at the
+  cumulative quantity before and after it (decision S9), computed from the immutable rows ordered
+  by reversal id per sale line — the reversal carries no money column (decision S13).
+- Per category: `units` = Σ sale-line qty − Σ reversal-line qty; `net_sales` = Σ(line_total −
+  tax(line_total)) − Σ(value − tax(value)); `cogs` = the exact Σ(qty × unit_cost) sale −
+  reversal, quantized half-up **once per category** to 2dp; gross profit is `net_sales − cogs`.
+  Rows sort by `net_sales` descending, then name.
+
+`session_cogs(session)` is the sum of those rounded category `cogs` figures, so the close record's
+total equals the sum of its category rows (close spec §8 K13).
 
 ## 2. Numbering
 
@@ -177,6 +200,7 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | Receipt close | Close returns one entry back — to the till, the reversal flow or the sales manager — and a receipt that is the session's first entry goes to the dashboard; nothing is posted and no document changes |
 | Change due | a cash sale opens the dialog with the server's `change_due` and `Enter` closes it into the receipt; a `0.00`-change cash sale opens it too; a `0.00` cash tender line and a card-only sale do not; the amount is never recomputed in the client |
 | Shortcuts | `F3` focuses and selects the first line's quantity; `F5` focuses **Cash received** with no panel opened; both are ignored while a dialog owns the focus; the help dialog lists every binding in PRD §11's order |
+| Break down | `session_breakdown` answers the counts, `tax_included` netting a void to zero and reducing by the tax on a return's returned value, `discount_total` on non-voided sales, and category rows whose `net_sales` sum to net revenue and whose `cogs` sum to `session_cogs`; a product with no category lands in `Uncategorised`; rows sort by `net_sales` descending then name; a category renamed later changes the read, not a frozen record |
 
 ## 9. Decisions where the PRD is silent
 
@@ -194,3 +218,4 @@ Posting a session is **not** here: `POST /api/close/{session}/commit` (close spe
 | S10 | The pro-rata split rounds each share half-up and gives the residual to the largest share | `refund_total` must equal the returned value to the cent, and a split that rounds per line does not sum to what it splits; the largest share is where a cent is least visible and the rule is deterministic (first tender wins a tie) |
 | S11 | A refund line carries the tender net of its `change_due` | the change was handed back at the counter; refunding the tended amount would pay the customer twice, and `refund_total` is then the sale's `total` by construction |
 | S12 | `already_voided` is checked before `use_return`, and a return refuses a `VOIDED` sale with the same code | void is final (PRD §9.2) and the money is already back; "use Return instead" would offer an action that cannot pay out (§10.2) |
+| S13 | A reversal line carries no money column; `session_breakdown` recomputes the returned value with the S9 telescoping rule from the immutable sale and reversal lines ordered by reversal id | exact and deterministic without a migration or a backfill on every historical reversal; snapshotting the value on `ReversalLine` would buy nothing arithmetically and would need a second backfill pass |
