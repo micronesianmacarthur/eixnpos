@@ -301,3 +301,14 @@ export function reportUrl(session: number): string {
 export function fetchReportFile(session: number): Promise<Blob> {
   return apiDownload(`/close/${session}/report.pdf`);
 }
+
+/**
+ * `POST /api/close/{session}/report-file` — write the accountant's JSON again (close spec §5.2).
+ *
+ * The record is the file's only input, so a retry is a write and never a change to the close. The
+ * answer is the record row every record route returns: `report_file_error` is `null` when the file
+ * was written and the new sentence when it failed again.
+ */
+export function writeReportFileAgain(session: number): Promise<RecordRow> {
+  return apiFetch<RecordRow>(`/close/${session}/report-file`, { method: "POST" });
+}

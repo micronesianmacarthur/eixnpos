@@ -10,6 +10,9 @@ Three rows of that table are this file's whole subject, and each is a group belo
   reads carries `report_file_error`; a written file leaves it `null`.
 * **Accountant's file retry** — `manage.py export_close_report <session>` writes a failed record's
   file and turns the row `WRITTEN`; `--all` covers records with no row; the notice clears.
+* **Write again** — `POST /api/close/{session}/report-file` rewrites the file from the record alone
+  and answers the record row; every role may call it, an open session is `404`, and the record is
+  never touched.
 
 The commit path is exercised the way a request runs it: `transaction.on_commit` executes the write
 only after the close has committed, so the service tests capture the callback
@@ -33,10 +36,18 @@ import pytest
 from django.core.management import CommandError, call_command
 
 from eixnpos.apps.app_settings.models import StoreSettings
+from eixnpos.apps.close import errors
 from eixnpos.apps.close.models import CloseRecord, CloseReportFile, CloseReportStatus
 from eixnpos.apps.close.services import backups, ledger, report
 from eixnpos.apps.sales.models import TenderMethod
-from tests.test_close_api import add_cash_sale, drive_steps, make_user, open_session, signed_in
+from tests.test_close_api import (
+    ROLES,
+    add_cash_sale,
+    drive_steps,
+    make_user,
+    open_session,
+    signed_in,
+)
 from tests.test_close_report import SHORT_COUNT, closed_record, make_actor, make_session
 
 pytestmark = pytest.mark.django_db
@@ -417,3 +428,102 @@ def test_export_close_report_needs_a_session_id_or_all(export_dir):
         call_command("export_close_report", "S-000012", stdout=StringIO())
     with pytest.raises(CommandError, match="no close record for session 999"):
         call_command("export_close_report", "999", stdout=StringIO())
+
+
+# ------------------------------------------------------- the accountant's file, written again
+
+
+def failed_file(export_dir: Path) -> CloseRecord:
+    """A closed record whose file's first write failed, the way the screen reads it (K8)."""
+    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+    record = closed_record()
+    assert report.write(record).status == CloseReportStatus.FAILED
+    return record
+
+
+def test_write_again_rewrites_the_file_from_the_record_alone(export_dir):
+    """Spec §7 "Write again": the route writes what the command would, and answers the row."""
+    record = failed_file(export_dir)
+    (export_dir / report.REPORTS_DIRECTORY).unlink()  # the operator fixes the cause
+    api = signed_in(make_user("CASHIER"))
+
+    response = api.post(f"/api/close/{record.session_id}/report-file")
+
+    assert response.status_code == 200
+    assert response["Cache-Control"] == "no-store"
+    body = response.json()
+    assert body["report_file_error"] is None
+    # The answer is the record row every record route returns, this one included.
+    assert body == api.get(f"/api/close/{record.session_id}").json()["record"]
+    assert (body["ref"], body["report_filename"]) == ("S-000012", "close-S-000012.pdf")
+
+    row = CloseReportFile.objects.get(record=record)
+    assert (row.status, row.filename, row.error) == (
+        CloseReportStatus.WRITTEN,
+        "close-S-000012.json",
+        None,
+    )
+    path = export_dir / REPORT_PATH
+    assert path.read_bytes() == report.encode(report.document(record))
+
+    # …and it is the bytes the documented remedy writes, byte for byte (spec §5.2).
+    call_command("export_close_report", str(record.session_id), stdout=StringIO())
+    assert path.read_bytes() == report.encode(report.document(record))
+
+
+def test_a_second_failed_write_again_answers_the_new_sentence(export_dir):
+    """Spec §7 "Write again": a failed retry leaves the notice carrying its new reason."""
+    record = closed_record()
+    export_dir.rmdir()  # the destination in force is gone: the first failure says "No such file"
+    first = report.write(record)
+    assert first is not None and first.status == CloseReportStatus.FAILED
+    export_dir.mkdir()  # the operator restores it, and puts a file where `reports/` belongs
+    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+
+    response = signed_in(make_user("MANAGER")).post(f"/api/close/{record.session_id}/report-file")
+
+    assert response.status_code == 200
+    sentence = response.json()["report_file_error"]
+    assert sentence is not None
+    row = CloseReportFile.objects.get(record=record)
+    assert row.status == CloseReportStatus.FAILED
+    assert sentence == row.error
+    assert sentence != first.error  # the answer is this attempt's reason, not the old one
+    assert sentence.startswith("could not write the accountant's file ")
+    assert row_for(record).report_file_error == sentence
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_role_may_write_the_file_again(role, export_dir):
+    """Spec §5.2: every role may call it — a retry writes only the derived file."""
+    record = closed_record()
+
+    response = signed_in(make_user(role)).post(f"/api/close/{record.session_id}/report-file")
+
+    assert response.status_code == 200
+    assert response.json()["report_file_error"] is None
+    assert (export_dir / REPORT_PATH).is_file()
+
+
+def test_an_open_session_has_no_file_to_write_again(export_dir):
+    """Spec §5.2: an open session is the PDF's own 404 — there is no record to write from."""
+    session = open_session()
+
+    response = signed_in(make_user()).post(f"/api/close/{session.pk}/report-file")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == errors.REPORT_NOT_FOUND
+
+
+def test_write_again_never_touches_the_close_record(export_dir):
+    """Spec §5.2: the record is immutable and the only input; only the file's row moves."""
+    record = failed_file(export_dir)
+    (export_dir / report.REPORTS_DIRECTORY).unlink()
+    before = CloseRecord.objects.values().get(pk=record.pk)
+    lines = list(record.lines.order_by("pk").values())
+
+    response = signed_in(make_user()).post(f"/api/close/{record.session_id}/report-file")
+
+    assert response.status_code == 200
+    assert CloseRecord.objects.values().get(pk=record.pk) == before
+    assert list(record.lines.order_by("pk").values()) == lines

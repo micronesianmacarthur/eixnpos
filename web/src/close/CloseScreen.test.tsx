@@ -550,9 +550,129 @@ describe("the accountant's file", () => {
     const closed = await closeBalanced(CLOSE_COMMIT_RECORD);
 
     expect(within(closed).queryByTestId("closed-report-error")).not.toBeInTheDocument();
+    expect(within(closed).queryByTestId("report-retry")).not.toBeInTheDocument();
     expect(within(closed).getByTestId("closed-notice")).not.toHaveTextContent(/accountant/i);
     // Nothing else on the closed state mentions the file either.
     expect(closed.textContent ?? "").not.toMatch(/accountant/i);
+  });
+
+  it("writes the failed file again from the closed state, and the notice goes with the success", async () => {
+    // Spec §7 "Write again": one POST, the answer's row replaces the record, nothing else is said.
+    const closed = await closeBalanced({
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    });
+    let posts = 0;
+    server.use(
+      http.post(apiUrl("/close/22/report-file"), () => {
+        posts += 1;
+        return HttpResponse.json(CLOSE_COMMIT_RECORD);
+      }),
+    );
+    const user = userEvent.setup();
+
+    const retry = within(closed).getByTestId("report-retry");
+    expect(retry).toHaveTextContent("Write again");
+    await user.click(retry);
+
+    await waitFor(() =>
+      expect(within(closed).queryByTestId("closed-report-error")).not.toBeInTheDocument(),
+    );
+    expect(within(closed).queryByTestId("report-retry")).not.toBeInTheDocument();
+    expect(posts).toBe(1);
+  });
+
+  it("keeps the notice carrying the answer's new sentence when the retry fails too", async () => {
+    const closed = await closeBalanced({
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    });
+    const next =
+      "could not write the accountant's file /export/reports/close-S-000012.json: [Errno 13] Permission denied";
+    server.use(
+      http.post(apiUrl("/close/22/report-file"), () =>
+        HttpResponse.json({ ...CLOSE_COMMIT_RECORD, report_file_error: next }),
+      ),
+    );
+    const user = userEvent.setup();
+
+    await user.click(within(closed).getByTestId("report-retry"));
+
+    await waitFor(() =>
+      expect(within(closed).getByTestId("closed-report-error")).toHaveTextContent(next),
+    );
+    // The notice stays, and so does the action that can still write the file.
+    expect(within(closed).getByTestId("report-retry")).toBeInTheDocument();
+  });
+
+  it("disables Write again while the retry runs, and offers no way to dismiss the notice", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    server.use(
+      http.post(apiUrl("/close/22/report-file"), async () => {
+        posts += 1;
+        await held;
+        return HttpResponse.json(CLOSE_COMMIT_RECORD);
+      }),
+    );
+    const closed = await closeBalanced({
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    });
+    const user = userEvent.setup();
+
+    const retry = within(closed).getByTestId("report-retry");
+    await user.click(retry);
+    await waitFor(() => expect(retry).toBeDisabled());
+
+    // No dismiss, and no close control on the notice: hiding it would not write the file (§5.2).
+    expect(
+      within(closed).queryByRole("button", { name: /dismiss|hide/i }),
+    ).not.toBeInTheDocument();
+    expect(within(closed).queryByRole("button", { name: /close/i })).not.toBeInTheDocument();
+
+    release();
+    await waitFor(() =>
+      expect(within(closed).queryByTestId("closed-report-error")).not.toBeInTheDocument(),
+    );
+    expect(posts).toBe(1);
+  });
+
+  it("writes a failed row's file again from the closed-session list", async () => {
+    const failed: RecordRow = {
+      ...CLOSE_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    };
+    let current: RecordRow = failed;
+    server.use(
+      http.get(apiUrl("/close"), () =>
+        HttpResponse.json({
+          ...CLOSE_REGISTER,
+          closed: { ...CLOSE_REGISTER.closed, results: [current] },
+        }),
+      ),
+      http.get(apiUrl("/close/22"), () => HttpResponse.json(CLOSE_SESSION_DETAIL)),
+      http.post(apiUrl("/close/21/report-file"), () => {
+        current = { ...CLOSE_RECORD };
+        return HttpResponse.json(current);
+      }),
+    );
+    renderApp({ route: "/close" });
+
+    const history = await screen.findByTestId("close-history");
+    const user = userEvent.setup();
+    await user.click(within(history).getByTestId("report-retry-S-000011"));
+
+    // The row re-reads the register and the notice, with its action, is gone (spec §5.2).
+    await waitFor(() =>
+      expect(
+        within(history).queryByTestId("closed-report-error-S-000011"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(within(history).queryByTestId("report-retry-S-000011")).not.toBeInTheDocument();
   });
 
   it("marks the closed-session row that has no file, and only that row", async () => {
@@ -572,8 +692,10 @@ describe("the accountant's file", () => {
     const marked = within(history).getByTestId("closed-report-error-S-000012");
     expect(marked).toHaveTextContent("file not written");
     expect(marked).toHaveTextContent(CLOSE_REPORT_FILE_ERROR);
-    // The session whose file was written carries no notice at all.
+    // The session whose file was written carries no notice at all — and no action to write it.
     expect(within(history).queryByTestId("closed-report-error-S-000011")).not.toBeInTheDocument();
+    expect(within(history).queryByTestId("report-retry-S-000011")).not.toBeInTheDocument();
+    expect(within(history).getByTestId("report-retry-S-000012")).toHaveTextContent("Write again");
   });
 });
 
