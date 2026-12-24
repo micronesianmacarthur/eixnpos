@@ -48,8 +48,14 @@ urlpatterns = [
         name="close-summary",
     ),
     path("close/<int:session>/commit", views.CloseCommitView.as_view(), name="close-commit"),
-    # The report is rendered from the close record alone and never stored (§5).
+    # The report is rendered from the close record alone and never stored (§5). The accountant's
+    # JSON is written at commit; `report-file` asks for the same write again (§5.2).
     path("close/<int:session>/report.pdf", views.CloseReportView.as_view(), name="close-report"),
+    path(
+        "close/<int:session>/report-file",
+        views.CloseReportFileView.as_view(),
+        name="close-report-file",
+    ),
     # Backups: one run at a time, a verified export and an authority-checked download (§6).
     path("backups", views.BackupCollectionView.as_view(), name="backups"),
     # The export directory in force: managers/admins read it, an admin tests and saves it (§6).

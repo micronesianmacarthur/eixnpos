@@ -12,7 +12,8 @@
  *    its quantities and who started it (PRD §8).
  * 3. **The closed state**, which is what a successful commit renders: the record's figures, the
  *    link that opens the server-rendered PDF in a new tab, and the Download that saves it (close
- *    spec §5.1, frontend §7).
+ *    spec §5.1, frontend §7). When the accountant's JSON could not be written, the state and the
+ *    closed-session row say why and offer **Write again** — never a dismiss (spec §5.2).
  *
  * The blind count is structural, not stylistic: steps 1 and 2 render only what `Attempt` carries,
  * and the summary is not fetched until step 2 has been saved. No expected figure, difference or
@@ -33,7 +34,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
 import { ErrorPanel } from "../api/ErrorPanel";
@@ -58,8 +59,11 @@ import {
   reportUrl,
   saveCount,
   saveRemoval,
+  writeReportFileAgain,
   type Attempt,
+  type CloseRegister,
   type RecordRow,
+  type SessionDetail,
   type SessionRow,
   type SheetDenomination,
 } from "./api";
@@ -258,9 +262,9 @@ function OpenSessionCard({
 
 /**
  * The close history: every posted session's record, with the two actions a posted session has — its
- * report opened in a new tab, and the same file saved by the app (close spec §5.1, frontend §7).
- * There is no Close action on a row, because a posted session has nothing left to close (PRD §1,
- * acceptance 2).
+ * report opened in a new tab, and the same file saved by the app (close spec §5.1, frontend §7) —
+ * and, beside a failed accountant's file, **Write again** (spec §5.2). There is no Close action on
+ * a row, because a posted session has nothing left to close (PRD §1, acceptance 2).
  */
 function ClosedSessions({ records }: { records: RecordRow[] }) {
   return (
@@ -321,14 +325,21 @@ function ClosedSessions({ records }: { records: RecordRow[] }) {
                       size="small"
                     />
                     {record.report_file_error === null ? null : (
-                      <Typography
-                        variant="caption"
-                        component="p"
-                        data-testid={`closed-report-error-${record.ref}`}
-                        sx={{ mt: 0.5, maxWidth: 260, color: "warning.main" }}
-                      >
-                        Accountant&rsquo;s file not written: {record.report_file_error}
-                      </Typography>
+                      <>
+                        <Typography
+                          variant="caption"
+                          component="p"
+                          data-testid={`closed-report-error-${record.ref}`}
+                          sx={{ mt: 0.5, maxWidth: 260, color: "warning.main" }}
+                        >
+                          Accountant&rsquo;s file not written: {record.report_file_error}
+                        </Typography>
+                        <ReportRetry
+                          record={record}
+                          testId={`report-retry-${record.ref}`}
+                          size="small"
+                        />
+                      </>
                     )}
                   </TableCell>
                 </TableRow>
@@ -544,7 +555,7 @@ function CloseFlow({
   }
 
   if (committed !== null) {
-    return <ClosedState record={committed} onDone={onExit} />;
+    return <ClosedState record={committed} onDone={onExit} onRecordUpdated={setCommitted} />;
   }
 
   const commitError = committing.error ? presentApiError(committing.error) : null;
@@ -933,6 +944,83 @@ function ReportDownload({
   );
 }
 
+/**
+ * Write again — the accountant's file written from the immutable record (close spec §5.2).
+ *
+ * The record is the file's only input, so a retry is a write and never a repair of the close. It
+ * sits beside the notice it clears: disabled while the write runs, gone with the notice once the
+ * answer says the file landed, and carrying the new sentence when the write failed again. There is
+ * no dismiss anywhere, because hiding a notice does not write the file (frontend §7). A transport
+ * failure takes the §4 table's path, like the report's own download.
+ */
+function ReportRetry({
+  record,
+  testId,
+  size = "medium",
+  onWritten,
+}: {
+  record: RecordRow;
+  testId: string;
+  size?: "small" | "medium";
+  /** The answer, so a caller holding the record in state can render the written row (§5.2). */
+  onWritten?: (record: RecordRow) => void;
+}) {
+  const queryClient = useQueryClient();
+  const retrying = useMutation({
+    mutationFn: () => writeReportFileAgain(record.session_id),
+    onSuccess: async (updated) => {
+      replaceRecordRow(queryClient, record, updated);
+      onWritten?.(updated);
+      await invalidateResources(queryClient, "closeRegister", "closeSession");
+    },
+  });
+
+  return (
+    <Box>
+      <Button
+        size={size}
+        onClick={() => retrying.mutate()}
+        disabled={retrying.isPending}
+        data-testid={testId}
+      >
+        Write again
+      </Button>
+      <ErrorPanel error={retrying.error} onRetry={() => retrying.mutate()} />
+    </Box>
+  );
+}
+
+/**
+ * Replace one record row in the cached close reads with the answer (spec §5.2).
+ *
+ * The retry answers the row the server now holds, so the screens that already carry the old one
+ * are updated before the re-read: the entry read's closed list and one session's detail. The
+ * invalidation that follows is what makes a second device's change land too (§6).
+ */
+function replaceRecordRow(
+  queryClient: QueryClient,
+  previous: RecordRow,
+  updated: RecordRow,
+): void {
+  queryClient.setQueryData<CloseRegister>(resourceKey("closeRegister"), (register) =>
+    register === undefined
+      ? register
+      : {
+          ...register,
+          closed: {
+            ...register.closed,
+            results: register.closed.results.map((row) =>
+              row.id === updated.id ? updated : row,
+            ),
+          },
+        },
+  );
+  queryClient.setQueryData<SessionDetail>(
+    resourceKey("closeSession", { session: previous.session_id }),
+    (detail) => (detail === undefined ? detail : { ...detail, record: updated }),
+  );
+}
+
 /** Saves fetched bytes under the name the server gave them, through a `blob:` URL (§7). */
 function saveFile(file: Blob, filename: string): void {
   const url = URL.createObjectURL(file);
@@ -953,7 +1041,15 @@ function saveFile(file: Blob, filename: string): void {
 }
 
 /** The closed state a successful commit renders: the record's figures and its report (PRD §4.4). */
-function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void }) {
+function ClosedState({
+  record,
+  onDone,
+  onRecordUpdated,
+}: {
+  record: RecordRow;
+  onDone: () => void;
+  onRecordUpdated: (record: RecordRow) => void;
+}) {
   return (
     <Stack spacing={2} data-testid="closed-state">
       <Box>
@@ -972,11 +1068,19 @@ function ClosedState({ record, onDone }: { record: RecordRow; onDone: () => void
         <Money amount={absoluteMoney(record.difference)} />.
       </Alert>
 
-      {/* A failed side-effect says so; a written file says nothing (spec §5.2, frontend §7). */}
+      {/* A failed side-effect says so; a written file says nothing (spec §5.2, frontend §7). The
+          retry sits beside the notice it clears, and there is no dismiss (spec §5.2). */}
       {record.report_file_error === null ? null : (
-        <Alert severity="warning" data-testid="closed-report-error">
-          The accountant&rsquo;s file was not written: {record.report_file_error}
-        </Alert>
+        <Stack
+          direction={{ xs: "column", sm: "row" }}
+          spacing={2}
+          sx={{ alignItems: "center" }}
+        >
+          <Alert severity="warning" data-testid="closed-report-error" sx={{ flex: 1 }}>
+            The accountant&rsquo;s file was not written: {record.report_file_error}
+          </Alert>
+          <ReportRetry record={record} testId="report-retry" onWritten={onRecordUpdated} />
+        </Stack>
       )}
 
       <Paper sx={{ p: 2 }} data-testid="closed-record">

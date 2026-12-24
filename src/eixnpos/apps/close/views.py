@@ -241,6 +241,24 @@ class CloseReportView(RegisterView):
         return response
 
 
+class CloseReportFileView(RegisterView):
+    """POST `/api/close/{session}/report-file` — write the accountant's JSON again (§5.2).
+
+    The screen's **Write again**: the record is immutable and is the file's only input, so a
+    retry is a write and never a repair of the close. Every role may ask, because the retry
+    writes only the derived file (PRD §6, spec §5.2); an open session is the same 404 the PDF
+    answers. The outcome lands on the record's `CloseReportFile` row, and the answer is the record
+    row every record route returns — `report_file_error` is `null` when the write succeeded and
+    the new sentence when it failed again.
+    """
+
+    def post(self, request, session):
+        require_role(request.user)
+        record = services.ledger.report_record(session)
+        services.report.write(record)
+        return Response(serializers.RecordRowSerializer(services.ledger.record_row(record)).data)
+
+
 # ------------------------------------------------------------------------------------- backups
 
 
