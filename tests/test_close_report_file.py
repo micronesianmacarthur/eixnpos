@@ -61,8 +61,37 @@ MONEY = re.compile(r"^-?\d+\.\d{2}$")
 #: The one timestamp shape: ISO-8601 with seconds and the shop's offset, never a UTC `Z` (§5.2).
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
 
-#: The document's keys, in the order §5.2 prints them.
+#: The version-3 document's keys, in the order §5.2 prints them (ADR 0037).
 KEYS = [
+    "report",
+    "version",
+    "business_name",
+    "currency",
+    "session",
+    "opened_at",
+    "opened_by",
+    "closed_at",
+    "closed_by",
+    "recounts",
+    "denomination_set_version",
+    "revenue",
+    "sales_tax_included",
+    "net_revenue",
+    "discounts_extended",
+    "cogs",
+    "gross_profit",
+    "gross_margin_percent",
+    "takings",
+    "cash_walk",
+    "kept_float",
+    "cash_removed",
+    "difference",
+    "categories",
+    "generated_at",
+]
+
+#: The version-2 key set a record written before ADR 0037 still writes, unchanged (§5.2, K15).
+LEGACY_KEYS = [
     "report",
     "version",
     "business_name",
@@ -93,8 +122,12 @@ def export_dir(tmp_path, settings):
     return directory
 
 
-def legacy_record(number: int = 13) -> CloseRecord:
-    """A record written before `cogs` existed: inserted directly, as a close cannot be re-saved."""
+def legacy_record(number: int = 13, *, cogs: Decimal | None = None) -> CloseRecord:
+    """A record written before ADR 0037: inserted directly, as a close cannot be re-saved.
+
+    Every ADR 0037 column is `NULL` and, unless `cogs` is given, so is the cost — the two eras the
+    document distinguishes: a record with `cogs` writes version 2, one without writes no file.
+    """
     actor = make_actor("MANAGER")
     session = make_session(number=number)
     moment = datetime(2026, 12, 10, 5, 0, tzinfo=UTC)
@@ -107,17 +140,27 @@ def legacy_record(number: int = 13) -> CloseRecord:
         opening_float=Decimal("100.00"),
         counted_total=Decimal("100.00"),
         kept_float=Decimal("100.00"),
-        cash_tendered=Decimal("0.00"),
+        cash_tendered=Decimal("50.00"),
         cash_refunded=Decimal("0.00"),
         payments_received=Decimal("0.00"),
-        expected_cash=Decimal("100.00"),
+        expected_cash=Decimal("150.00"),
         difference=Decimal("0.00"),
         direction="BALANCED",
         reason=None,
         recounts=0,
-        takings=[],
+        takings=[
+            {"method": "CASH", "tendered": "50.00", "refunded": "0.00", "net": "50.00", "count": 1},
+            {"method": "CARD", "tendered": "25.00", "refunded": "0.00", "net": "25.00", "count": 1},
+            {
+                "method": "ON_ACCOUNT",
+                "tendered": "0.00",
+                "refunded": "0.00",
+                "net": "0.00",
+                "count": 0,
+            },
+        ],
         denomination_set_version=1,
-        cogs=None,
+        cogs=cogs,
     )
 
 
@@ -163,7 +206,7 @@ def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir
     document = report.document(record)
 
     assert list(document) == KEYS
-    assert (document["report"], document["version"]) == ("close", 2)
+    assert (document["report"], document["version"]) == ("close", 3)
     assert (document["business_name"], document["currency"]) == ("MY STORE", "USD")
     assert document["session"] == "S-000012"
     assert document["opened_at"] == "2026-12-11T12:30:00+11:00"  # 01:30 UTC, shop UTC+11
@@ -175,12 +218,18 @@ def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir
     # The document must not be stamped with the moment it was written: a retry writes these bytes.
     assert document["generated_at"] == document["closed_at"]
     assert (document["recounts"], document["denomination_set_version"]) == (0, 1)
-    # Two cash at 4.25 each, plus a card sale with no costed line: revenue is the takings' net.
-    assert (document["revenue"], document["cogs"], document["gross_profit"]) == (
-        "75.00",
-        "8.50",
-        "66.50",
-    )
+    # Two cash at 4.25 each, plus a card sale with no costed line: revenue is the takings' net,
+    # the fixture's lines carry no tax, and gross profit is net revenue less the frozen cost.
+    assert (
+        document["revenue"],
+        document["sales_tax_included"],
+        document["net_revenue"],
+        document["discounts_extended"],
+    ) == ("75.00", "0.00", "75.00", "0.00")
+    assert (document["cogs"], document["gross_profit"]) == ("8.50", "66.50")
+    assert document["gross_margin_percent"] == "88.7"  # 66.50 / 75.00, 1dp
+    # The drawer outcome: 150.00 counted less the 100.00 kept.
+    assert (document["kept_float"], document["cash_removed"]) == ("100.00", "50.00")
     assert document["takings"] == [
         {"method": "CASH", "tendered": "50.00", "refunded": "0.00", "net": "50.00"},
         {"method": "CARD", "tendered": "25.00", "refunded": "0.00", "net": "25.00"},
@@ -196,10 +245,27 @@ def test_the_file_carries_the_documented_keys_and_the_records_figures(export_dir
         "counted_total": "150.00",
     }
     assert document["difference"] == {"amount": "0.00", "direction": "BALANCED", "reason": None}
+    # The frozen category rows, in their stored order, without the paper's units (K15).
+    assert document["categories"] == [
+        {"name": "Uncategorised", "net_sales": "20.00", "cogs": "8.50", "gross_profit": "11.50"}
+    ]
     # What is on disk is the document, not a second rendering of it.
     report.write(record)
     stored = json.loads((export_dir / REPORT_PATH).read_text(encoding="utf-8"))
     assert stored == document
+
+
+def test_the_file_carries_no_activity_counts_counts_or_units(export_dir):
+    """ADR 0037, K15: the counts, the average sale, the tender count and the units stay on paper."""
+    record = closed_record(lines={TenderMethod.CASH: ("2", "4.25")})
+    document = report.document(record)
+
+    for key in ("sales_count", "void_count", "return_count", "average_sale"):
+        assert key not in document
+    for row in document["takings"]:
+        assert set(row) == {"method", "tendered", "refunded", "net"}
+    for row in document["categories"]:
+        assert set(row) == {"name", "net_sales", "cogs", "gross_profit"}
 
 
 def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export_dir):
@@ -209,13 +275,20 @@ def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export
 
     money = [
         document["revenue"],
+        document["sales_tax_included"],
+        document["net_revenue"],
+        document["discounts_extended"],
         document["cogs"],
         document["gross_profit"],
+        document["kept_float"],
+        document["cash_removed"],
         *(row[field] for row in document["takings"] for field in ("tendered", "refunded", "net")),
         *document["cash_walk"].values(),
         document["difference"]["amount"],
     ]
     assert money and all(MONEY.match(value) for value in money)
+    # The margin is a percentage string to 1dp, never a `%` sign and never a number (§5.2).
+    assert re.match(r"^-?\d+\.\d$", document["gross_margin_percent"])
     # The difference is the record's signed figure, so a short drawer reads negative.
     assert document["difference"] == {
         "amount": "-5.00",
@@ -227,6 +300,41 @@ def test_the_money_is_a_2dp_string_and_every_time_carries_the_shop_offset(export
     for field in ("opened_at", "closed_at", "generated_at"):
         assert document[field].endswith(offset), document[field]
         assert STAMP.match(document[field]), document[field]
+
+
+def test_a_record_written_before_adr_0037_writes_the_version_2_document(export_dir):
+    """close §7 "Accountant's file version": old columns keep the old shape and meaning (K15)."""
+    record = legacy_record(number=14, cogs=Decimal("8.50"))
+
+    document = report.document(record)
+
+    assert list(document) == LEGACY_KEYS
+    assert (document["report"], document["version"]) == ("close", 2)
+    assert document["revenue"] == "75.00"  # the stored takings rows' net
+    assert document["cogs"] == "8.50"
+    # The version-2 meaning: gross profit on tax-inclusive revenue.
+    assert document["gross_profit"] == "66.50"
+    for key in (
+        "sales_tax_included",
+        "net_revenue",
+        "discounts_extended",
+        "gross_margin_percent",
+        "kept_float",
+        "cash_removed",
+        "categories",
+    ):
+        assert key not in document
+
+    row = report.write(record)
+    assert row.status == CloseReportStatus.WRITTEN
+    path = export_dir / report.REPORTS_DIRECTORY / "close-S-000014.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == document
+
+
+def test_the_report_version_is_the_current_shape():
+    """The module's contract number is the one §5.2 prints, and the old one is kept beside it."""
+    assert report.REPORT_VERSION == 3
+    assert report.LEGACY_REPORT_VERSION == 2
 
 
 def test_a_second_write_from_the_same_record_is_the_same_bytes(export_dir):
