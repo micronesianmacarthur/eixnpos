@@ -278,6 +278,25 @@ def get_product(product_id: int | Product) -> ProductDTO:
     return _product_dto(product)
 
 
+def category_names(product_ids: Iterable[int]) -> dict[int, str]:
+    """`{product_id: category name}` for the products that have a category (ADR 0037).
+
+    The one read `sales.services.reporting.session_breakdown` makes across this edge (README
+    §2.1): the close record files each sold line under the category its product carries today,
+    so a caller holding line product ids needs the labels and nothing else about the row — no
+    stock, no price, no lifecycle. A product with **no** category, or an id the catalogue does
+    not hold, is simply absent from the map: what an unlabelled line is filed under is the
+    caller's vocabulary (`Uncategorised`), not a name this app invents.
+    """
+    ids = {int(pk) for pk in product_ids}
+    if not ids:
+        return {}
+    rows = Product.objects.filter(pk__in=ids, category__isnull=False).values_list(
+        "pk", "category__name"
+    )
+    return {pk: name for pk, name in rows}
+
+
 def low_stock_queryset() -> QuerySet[Product]:
     """The authoritative **low** rows every list, count and the dashboard share (PRD §1.7).
 
