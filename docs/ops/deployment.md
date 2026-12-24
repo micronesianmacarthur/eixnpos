@@ -40,7 +40,7 @@ The backup path reads two more deployment facts from the same environment: `BACK
 
 ## 4. Network
 
-- The app publishes **host port 8080**; staff open `http://<host>:8080`.
+- The app publishes **host port 8080** by default (`compose.yaml` publishes `${APP_PORT:-8080}:8000`); staff open `http://<host>:8080`. A host where 8080 is already taken exports `APP_PORT` (e.g. `export APP_PORT=8089`) in the shell that runs compose, and every URL in these runbooks takes that port instead.
 - MySQL publishes **no host port** and is reachable only from `app` over the compose network.
 - HTTP only. The cookie is `HttpOnly`, `SameSite=Lax`, **not** `Secure`; if TLS ever arrives, those two settings move together (cookie flag and origin) and [ADR 0027](../adr/0027-plain-http-on-shop-lan.md) is superseded.
 - The app is never port-forwarded, tunnelled or given a public name.
@@ -84,6 +84,9 @@ Build-time guards that belong to the build, not to review:
 - the image asserts the two committed reference-data files the currency and timezone lists read (`src/eixnpos/apps/app_settings/data/currencies.json` and `timezones.json`) are in the build, so an image built without them fails at build time. Without the assertion it passes every start-up check and then answers the close report — and the localisation tab — with a `500 pdf_render_failed`, because the report resolves the currency symbol from that file (found on a live install, after a closed day).
 
 ## 6. First start
+
+The walkthrough from `git clone` to the Business info card is [`../../INSTALL.md`](../../INSTALL.md);
+this section is the mechanism behind it.
 
 The whole of this section is **one command** when you are in the directory that holds `compose.yaml`, `.env` and (for a build) the source tree:
 
