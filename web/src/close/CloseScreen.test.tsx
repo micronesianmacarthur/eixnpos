@@ -641,6 +641,29 @@ describe("the accountant's file", () => {
     expect(posts).toBe(1);
   });
 
+  it("takes the error table's path when the retry is refused, and keeps the notice", async () => {
+    const closed = await closeBalanced({
+      ...CLOSE_COMMIT_RECORD,
+      report_file_error: CLOSE_REPORT_FILE_ERROR,
+    });
+    const refusal = "The server could not write the accountant's file.";
+    server.use(
+      http.post(apiUrl("/close/22/report-file"), () =>
+        apiRefusal(500, "report_file_failed", refusal),
+      ),
+    );
+    const user = userEvent.setup();
+
+    await user.click(within(closed).getByTestId("report-retry"));
+
+    // The refusal is the shared panel's (frontend §4), and the notice + action stay in place.
+    expect(await within(closed).findByText(refusal)).toBeInTheDocument();
+    expect(within(closed).getByTestId("closed-report-error")).toHaveTextContent(
+      CLOSE_REPORT_FILE_ERROR,
+    );
+    expect(within(closed).getByTestId("report-retry")).toBeInTheDocument();
+  });
+
   it("writes a failed row's file again from the closed-session list", async () => {
     const failed: RecordRow = {
       ...CLOSE_RECORD,
