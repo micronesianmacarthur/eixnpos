@@ -44,6 +44,17 @@ row is proved — verified against the named files, not assumed.
 - **PDF** — `test_the_report_is_a_pdf_with_the_three_spec_headers` (API: `%PDF`, the
   `close-S-000012.pdf` filename, no-store) and `test_rendering_writes_no_file` (report: nothing
   stored under `MEDIA_ROOT` or the system temp directory).
+- **Report contents** — `test_the_report_carries_the_figures_and_no_denominations_table` (report)
+  walks every printed section — masthead, meta rows, activity strip, takings with tender counts,
+  costs, cash walk, difference, reason, drawer outcome, category summary and stamps — and asserts
+  no denominations table and no sign-off line; `test_the_report_renders_in_at_most_three_pages`
+  lays it out in WeasyPrint and holds the ceiling;
+  `test_the_costs_section_prints_the_seven_rows_in_order`,
+  `test_the_category_page_prints_the_frozen_rows_and_the_total` and
+  `test_the_drawer_outcome_prints_what_was_removed_and_what_was_kept` own the new blocks' figures.
+- **Old records** — `test_a_record_written_before_adr_0037_prints_page_one_as_before` (report): a
+  record whose ADR 0037 columns are `NULL` prints the three old costs rows and the drawer outcome
+  boxes, with no activity strip, tender count or category page.
 - **COGS frozen** — `test_session_cogs_is_the_exact_sum_of_qty_times_the_captured_cost` and
   `test_a_void_nets_its_sale_to_nothing_and_a_return_gives_back_its_own_cost`
   (tests/test_sales_reporting.py) are the read itself, net of reversals; the record carries it
@@ -65,16 +76,18 @@ row is proved — verified against the named files, not assumed.
   itself is `test_the_breakdown_answers_the_counts_the_tax_and_the_discounts`,
   `test_a_void_nets_its_sale_to_zero_in_the_tax_and_in_its_category` and
   `test_a_return_reduces_the_tax_by_the_tax_on_its_returned_value`
-  (tests/test_sales_breakdown.py). The activity strip the report prints is the rendering card's
-  (t_71fabe6c).
+  (tests/test_sales_breakdown.py). The activity strip the report prints is
+  `test_the_activity_strip_prints_the_frozen_counts_and_the_average_sale` and
+  `test_the_average_sale_is_zero_when_the_session_sold_nothing` (report).
 - **Category summary** — the block test above freezes the ordered rows, and the read proves them:
   `test_an_unlabelled_product_is_filed_under_uncategorised`,
   `test_rows_sort_by_net_sales_descending_then_name`,
   `test_the_rows_tie_to_net_revenue_and_to_session_cogs` and
   `test_a_lines_documents_telescope_from_every_earlier_reversal` (tests/test_sales_breakdown.py);
   `test_a_category_renamed_after_the_sale_changes_the_read_not_the_arithmetic` shows the label is
-  the catalogue's, which is why the record snapshots it. The category page and "a rename leaves
-  the record alone" are the rendering card's (t_71fabe6c).
+  the catalogue's, which is why the record snapshots it. The category page is
+  `test_the_category_page_prints_the_frozen_rows_and_the_total` and "a rename leaves the record
+  alone" is `test_a_rename_of_the_category_after_the_close_changes_no_figure` (report).
 - **Costs on the report** — `test_the_report_prints_revenue_costs_and_gross_profit_in_that_order`
   (report) prints the three figures in that order from the record, and
   `test_the_costs_come_from_the_record_alone` regenerates them unchanged after a live sale;

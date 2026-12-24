@@ -2,11 +2,18 @@
 
 Every figure printed or written here comes from `CloseRecord` and its `CloseRecordLine`s. The
 module never imports or queries a sales table (decision K3, spec §7 "Coupling"): the
-takings-by-method rows, the cash walk, the difference and — in the costs section — revenue, cost
-of goods sold and gross profit were all frozen into the record by `services.commit()`. Rendering
-or rewriting the same record twice therefore produces the same figures even after the session, a
-sale or the denomination set has moved on. The report prints no denominations table (ADR 0036):
-the counted / removed / kept sheet stays on `CloseRecordLine` and on the close screen.
+takings-by-method rows, the cash walk, the difference, the activity strip, the tax and discount
+figures, the category summary and — in the costs section — revenue, cost of goods sold and gross
+profit were all frozen into the record by `services.commit()`. Rendering or rewriting the same
+record twice therefore produces the same figures even after the session, a sale or the
+denomination set has moved on. The report prints no denominations table (ADR 0036): the counted /
+removed / kept sheet stays on `CloseRecordLine` and on the close screen.
+
+The combined document is at most three pages (ADR 0037). Page 1 is the management page — meta,
+activity strip, takings, costs, cash walk, difference and the drawer outcome. Page 2 is the
+category summary, printed only when the record froze rows for it. A record written before ADR 0037
+prints page 1 as it was then: no strip, no tax/net/discount/margin rows, no category page, and its
+accountant's file stays version 2.
 
 The only reads outside the record are the two facts a document needs and a close cannot own:
 the shop's identity — business name, logo, currency and timezone — from App Settings' service,
@@ -41,7 +48,7 @@ from typing import Any
 from django.template.loader import render_to_string
 from django.utils import timezone as dj_timezone
 
-from eixnpos.core.money import quantize_money
+from eixnpos.core.money import quantize_money, quantize_quantity, round_half_up
 
 from .. import errors
 from ..models import CloseRecord, CloseReportFile, CloseReportStatus
@@ -57,10 +64,15 @@ REPORTS_DIRECTORY = "reports"
 
 #: The document's contract (§5.2): `report` names the shape, `version` its generation. A change to
 #: a key or its meaning bumps the version, because the accountant's agent reads neither our docs.
-#: Version 2 dropped the `denominations` array with the sheet (ADR 0036); version 1 files keep
-#: their shape and are never rewritten.
+#: Version 2 dropped the `denominations` array with the sheet (ADR 0036); version 3 adds the tax,
+#: drawer outcome and category figures and moves gross profit to `net_revenue - cogs` (ADR 0037).
+#: Older files keep their shape and are never rewritten.
 REPORT_KIND = "close"
-REPORT_VERSION = 2
+REPORT_VERSION = 3
+
+#: The shape a record written before ADR 0037 still writes: its keys, `gross_profit = revenue -
+#: cogs` (§5.2, decision K15). A record carries that era when `tax_included` is `NULL`.
+LEGACY_REPORT_VERSION = 2
 
 #: The longest sentence a `FAILED` row keeps — the same ceiling `BackupRun.error` uses.
 ERROR_LIMIT = 4000
@@ -115,12 +127,18 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
 
     No lines are passed: the report prints no denominations table (ADR 0036). The record's
     `CloseRecordLine`s still exist for the close screen, which is where the sheet is read.
+
+    `modern` is the ADR 0037 era: a record that froze `tax_included` prints the activity strip,
+    the seven-row costs section, the tender count column and the category page. An older record
+    prints page 1 as it was written, and the drawer outcome boxes — `counted_total` and
+    `kept_float` were always on the record — print either way (§5.1 "Old records").
     """
     from zoneinfo import ZoneInfo
 
     shop_tz = ZoneInfo(str(store.timezone))
     symbol = _currency_symbol(store.currency)
     direction = str(record.direction)
+    modern = record.tax_included is not None
     return {
         "business_name": store.business_name,
         "logo_data_uri": _logo_data_uri(store),
@@ -132,12 +150,15 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
         "closed_at": _stamp(record.closed_at, shop_tz),
         "recounts": record.recounts,
         "set_version": record.denomination_set_version,
+        "modern": modern,
+        "activity": _activity(record, symbol) if modern else None,
         "takings": [
             {
                 "label": _method_label(str(row.get("method", ""))),
                 "tendered": _money(_decimal(row.get("tendered")), symbol),
                 "refunded": _money(_decimal(row.get("refunded")), symbol),
                 "net": _money(_decimal(row.get("net")), symbol),
+                "count": int(row.get("count") or 0),
                 "informational": str(row.get("method", "")) != "CASH",
             }
             for row in record.takings
@@ -172,6 +193,11 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
             },
         ],
         "costs": _costs(record, symbol),
+        "drawer": [
+            {"label": "Cash removed", "amount": _money(_cash_removed(record), symbol)},
+            {"label": "Kept float", "amount": _money(record.kept_float, symbol)},
+        ],
+        "categories": _categories(record, symbol),
         "difference_word": direction,
         "difference_amount": _money(abs(record.difference), symbol),
         "reason": record.reason or "",
@@ -180,24 +206,162 @@ def _context(record: CloseRecord, store: Any) -> dict[str, Any]:
     }
 
 
-def _costs(record: CloseRecord, symbol: str) -> list[dict[str, str]] | None:
-    """The costs section — revenue, cost of goods sold, gross profit, in that order (§5.1).
+def _activity(record: CloseRecord, symbol: str) -> dict[str, str]:
+    """The activity strip — sales, voided sales, returns, average sale (§5.1, ADR 0037 §3).
 
-    All three figures come from the record (decision K3): revenue is the stored takings rows'
-    `net` summed, the cost is the `cogs` frozen at commit, and the gross profit is the
-    difference. `None` when the record carries no `cogs` — a close written before the column
-    existed — which omits the section from the document entirely; a closed session that sold
-    nothing carries `0.00` and prints zeros (§1).
+    The counts are the record's own frozen integers; the average sale is `revenue / sales_count`,
+    half-up to 2dp, and `$0.00` when the session sold nothing (a voided sale was still rung up,
+    so it is counted).
+    """
+    sales = int(record.sales_count or 0)
+    revenue = _revenue(record)
+    average = round_half_up(revenue / sales, 2) if sales else _ZERO
+    return {
+        "sales": str(sales),
+        "voided": str(int(record.void_count or 0)),
+        "returns": str(int(record.return_count or 0)),
+        "average_sale": _money(average, symbol),
+    }
+
+
+def _costs(record: CloseRecord, symbol: str) -> list[dict[str, Any]] | None:
+    """The costs section — seven rows on an ADR 0037 record, three on an older one (§5.1).
+
+    All figures come from the record (decision K3): revenue is the stored takings rows' `net`
+    summed, the tax, the discounts and the cost are `tax_included`, `discount_total` and `cogs` as
+    frozen at commit, and net revenue, gross profit and gross margin are their differences. `None`
+    when the record carries no `cogs` — a close written before the column existed — which omits the
+    section from the document entirely; a closed session that sold nothing carries `0.00` and
+    prints zeros (§1). A record with `cogs` but no ADR 0037 columns prints the three rows it
+    always did, with gross profit measured on tax-inclusive revenue, exactly as it was written.
     """
     if record.cogs is None:
         return None
     revenue = _revenue(record)
     cogs = quantize_money(record.cogs)
+    if record.tax_included is None:
+        return [
+            _cost_row("Revenue", _money(revenue, symbol)),
+            _cost_row("Cost of goods sold", _money(cogs, symbol)),
+            _cost_row("Gross profit", _money(revenue - cogs, symbol), total=True),
+        ]
+    tax = quantize_money(record.tax_included)
+    net = _net_revenue(record)
+    gross = quantize_money(net - cogs)
+    discount = quantize_money(record.discount_total or _ZERO)
     return [
-        {"label": "Revenue", "amount": _money(revenue, symbol)},
-        {"label": "Cost of goods sold", "amount": _money(cogs, symbol)},
-        {"label": "Gross profit", "amount": _money(revenue - cogs, symbol)},
+        _cost_row("Revenue", _money(revenue, symbol)),
+        _cost_row("Sales tax included", _money(-tax, symbol)),
+        _cost_row("Net revenue", _money(net, symbol), subtotal=True),
+        _cost_row("Discounts extended", _money(discount, symbol)),
+        _cost_row("Cost of goods sold", _money(cogs, symbol)),
+        _cost_row("Gross profit", _money(gross, symbol), total=True),
+        _cost_row("Gross margin", _percent_text(_share(gross, net)), muted=True),
     ]
+
+
+def _cost_row(
+    label: str, amount: str, *, subtotal: bool = False, total: bool = False, muted: bool = False
+) -> dict[str, Any]:
+    """One costs row and the class its line carries: a subtotal, a total, or a muted figure."""
+    return {
+        "label": label,
+        "amount": amount,
+        "subtotal": subtotal,
+        "total": total,
+        "muted": muted,
+    }
+
+
+def _categories(record: CloseRecord, symbol: str) -> dict[str, Any] | None:
+    """The category summary page, or `None` when the record has none to print (§5.1).
+
+    Rows come from `CloseRecord.categories` in their stored order (net sales descending, then
+    name) — a rename in the catalogue cannot reach them (K14). Units print with trailing zeros
+    trimmed; `% of sales` is `net_sales / net_revenue` and `Margin` is `gross_profit / net_sales`,
+    both at 1dp with `0.0%` on a zero denominator. The total row is the record's own
+    `revenue - tax_included`, `cogs` and their difference, so it agrees with page 1's costs
+    section to the cent (K13). A record whose `categories` is `NULL` or `[]` — a session that
+    sold nothing — prints no category page at all.
+    """
+    frozen = record.categories
+    if record.cogs is None or not isinstance(frozen, list) or not frozen:
+        # A record with no `cogs` has no total row to print, and a session that sold nothing froze
+        # `[]`: both print no page (§5.1).
+        return None
+    net = _net_revenue(record)
+    rows: list[dict[str, str]] = []
+    units = _ZERO
+    for row in frozen:
+        if not isinstance(row, dict):
+            continue
+        net_sales = quantize_money(_decimal(row.get("net_sales")))
+        cogs = quantize_money(_decimal(row.get("cogs")))
+        gross = quantize_money(_decimal(row.get("gross_profit")))
+        units += quantize_quantity(_decimal(row.get("units")))
+        rows.append(
+            {
+                "name": str(row.get("name", "")),
+                "units": _units(row.get("units")),
+                "net_sales": _money(net_sales, symbol),
+                "share": _percent_text(_share(net_sales, net)),
+                "cogs": _money(cogs, symbol),
+                "gross_profit": _money(gross, symbol),
+                "margin": _percent_text(_share(gross, net_sales)),
+            }
+        )
+    if not rows:
+        return None
+    cogs_total = quantize_money(record.cogs)  # not `None`: the guard above returned already
+    gross_total = quantize_money(net - cogs_total)
+    return {
+        "rows": rows,
+        "total": {
+            "name": "Total",
+            "units": _units(units),
+            "net_sales": _money(net, symbol),
+            "share": _percent_text(Decimal("100") if net else _ZERO),
+            "cogs": _money(cogs_total, symbol),
+            "gross_profit": _money(gross_total, symbol),
+            "margin": _percent_text(_share(gross_total, net)),
+        },
+    }
+
+
+def _net_revenue(record: CloseRecord) -> Decimal:
+    """`revenue - tax_included`, 2dp — tax-inclusive takings net of the tax they carry (K16)."""
+    revenue = _revenue(record)
+    if record.tax_included is None:
+        return revenue
+    return quantize_money(revenue - quantize_money(record.tax_included))
+
+
+def _cash_removed(record: CloseRecord) -> Decimal:
+    """`counted_total - kept_float` — the cash that left the drawer with the operator (ADR 0037)."""
+    return quantize_money(record.counted_total - record.kept_float)
+
+
+def _share(part: Decimal, whole: Decimal) -> Decimal:
+    """`part / whole` as a percentage, half-up to 1dp; `0.0` when the denominator is zero.
+
+    A figure that rounds to zero prints `0.0`, never `-0.0`: the paper should not read minus a
+    nought.
+    """
+    if not whole:
+        return _ZERO
+    percent = round_half_up(part * 100 / whole, 1)
+    return _ZERO if percent == 0 else percent
+
+
+def _percent_text(percent: Decimal) -> str:
+    """A percentage on paper: 1dp with its sign — `33.6%`, `0.0%`."""
+    return f"{percent:.1f}%"
+
+
+def _units(value: Any) -> str:
+    """A quantity on paper, 3dp stored, trailing zeros trimmed — `2`, `2.5`, `0`."""
+    text = f"{quantize_quantity(_decimal(value)):.3f}"
+    return text.rstrip("0").rstrip(".") or "0"
 
 
 def _revenue(record: CloseRecord) -> Decimal:
@@ -220,7 +384,15 @@ def document(record: CloseRecord) -> dict[str, Any]:
     order, the cash walk's stored components and the signed difference with its direction
     restated. Money leaves as a 2dp **string** and timestamps as ISO-8601 with the shop's offset,
     so the accountant's agent parses neither a float nor a UTC guess. There is no `denominations`
-    array: the sheet is the record's detail, not the accountant's (ADR 0036, version 2).
+    array: the sheet is the record's detail, not the accountant's (ADR 0036).
+
+    **Which shape.** A record carrying the ADR 0037 columns (`tax_included` not `NULL`) writes
+    version 3: it adds `sales_tax_included`, `net_revenue`, `discounts_extended`,
+    `gross_margin_percent`, `kept_float`, `cash_removed` and `categories`, and gross profit is
+    `net_revenue - cogs` (K16). A record that has `cogs` but predates those columns writes the
+    version-2 document unchanged, with `gross_profit = revenue - cogs`; files already written under
+    either shape are never rewritten (K15). Neither version carries the activity counts, the
+    average sale, a per-method tender count or category units — those are the paper's (ADR 0037).
 
     `generated_at` is the record's `closed_at` rather than the moment of writing: the document's
     bytes must not depend on when a retry ran, and §5.2 makes a second write from the same record
@@ -241,9 +413,32 @@ def document(record: CloseRecord) -> dict[str, Any]:
     shop_tz = ZoneInfo(str(store.timezone))
     revenue = _revenue(record)
     cogs = quantize_money(record.cogs)
-    return {
+    takings = [
+        {
+            "method": str(row.get("method", "")),
+            "tendered": _amount(_decimal(row.get("tendered"))),
+            "refunded": _amount(_decimal(row.get("refunded"))),
+            "net": _amount(_decimal(row.get("net"))),
+        }
+        for row in record.takings
+        if isinstance(row, dict)
+    ]
+    cash_walk = {
+        "opening_float": _amount(record.opening_float),
+        "cash_tendered": _amount(record.cash_tendered),
+        "cash_refunded": _amount(record.cash_refunded),
+        "payments_received": _amount(record.payments_received),
+        "expected_cash": _amount(record.expected_cash),
+        "counted_total": _amount(record.counted_total),
+    }
+    difference = {
+        "amount": _amount(record.difference),
+        "direction": str(record.direction),
+        "reason": record.reason,
+    }
+    opening = {
         "report": REPORT_KIND,
-        "version": REPORT_VERSION,
+        "version": LEGACY_REPORT_VERSION if record.tax_included is None else REPORT_VERSION,
         "business_name": store.business_name,
         "currency": str(store.currency),
         "session": _session_reference(record),
@@ -254,31 +449,44 @@ def document(record: CloseRecord) -> dict[str, Any]:
         "recounts": int(record.recounts),
         "denomination_set_version": int(record.denomination_set_version),
         "revenue": _amount(revenue),
+    }
+    if record.tax_included is None:
+        # Version 2, exactly as it was written: its keys, its tax-inclusive gross profit.
+        return {
+            **opening,
+            "cogs": _amount(cogs),
+            "gross_profit": _amount(quantize_money(revenue - cogs)),
+            "takings": takings,
+            "cash_walk": cash_walk,
+            "difference": difference,
+            "generated_at": _instant(record.closed_at, shop_tz),
+        }
+    tax = quantize_money(record.tax_included)
+    net = quantize_money(revenue - tax)
+    gross = quantize_money(net - cogs)
+    return {
+        **opening,
+        "sales_tax_included": _amount(tax),
+        "net_revenue": _amount(net),
+        "discounts_extended": _amount(quantize_money(record.discount_total or _ZERO)),
         "cogs": _amount(cogs),
-        "gross_profit": _amount(revenue - cogs),
-        "takings": [
+        "gross_profit": _amount(gross),
+        "gross_margin_percent": f"{_share(gross, net):.1f}",
+        "takings": takings,
+        "cash_walk": cash_walk,
+        "kept_float": _amount(record.kept_float),
+        "cash_removed": _amount(_cash_removed(record)),
+        "difference": difference,
+        "categories": [
             {
-                "method": str(row.get("method", "")),
-                "tendered": _amount(_decimal(row.get("tendered"))),
-                "refunded": _amount(_decimal(row.get("refunded"))),
-                "net": _amount(_decimal(row.get("net"))),
+                "name": str(row.get("name", "")),
+                "net_sales": _amount(_decimal(row.get("net_sales"))),
+                "cogs": _amount(_decimal(row.get("cogs"))),
+                "gross_profit": _amount(_decimal(row.get("gross_profit"))),
             }
-            for row in record.takings
+            for row in (record.categories or [])
             if isinstance(row, dict)
         ],
-        "cash_walk": {
-            "opening_float": _amount(record.opening_float),
-            "cash_tendered": _amount(record.cash_tendered),
-            "cash_refunded": _amount(record.cash_refunded),
-            "payments_received": _amount(record.payments_received),
-            "expected_cash": _amount(record.expected_cash),
-            "counted_total": _amount(record.counted_total),
-        },
-        "difference": {
-            "amount": _amount(record.difference),
-            "direction": str(record.direction),
-            "reason": record.reason,
-        },
         "generated_at": _instant(record.closed_at, shop_tz),
     }
 
@@ -427,8 +635,14 @@ def _stamp(value: datetime, shop_tz: Any) -> str:
 
 
 def _money(value: Decimal, symbol: str) -> str:
-    """A 2dp amount with the configured currency symbol, grouped for reading."""
-    return f"{symbol}{quantize_money(value):,.2f}"
+    """A 2dp amount with the configured currency symbol, grouped for reading.
+
+    A negative amount carries its sign before the symbol — `-$9.23` for a tax subtracted from
+    revenue — because the report prints subtraction rows as the amounts they are.
+    """
+    amount = quantize_money(value)
+    sign = "-" if amount < 0 else ""
+    return f"{sign}{symbol}{abs(amount):,.2f}"
 
 
 def _amount(value: Decimal) -> str:
@@ -491,6 +705,7 @@ def _logo_data_uri(store: Any) -> str | None:
 
 
 __all__ = [
+    "LEGACY_REPORT_VERSION",
     "REPORTS_DIRECTORY",
     "REPORT_KIND",
     "REPORT_VERSION",
