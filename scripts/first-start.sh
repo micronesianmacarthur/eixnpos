@@ -114,5 +114,5 @@ if [ "$state" != "healthy" ]; then
 fi
 
 echo
-echo "First start complete. Open http://<host>:8080, sign in, and complete Business info."
+echo "First start complete. Open http://<host>:8089, sign in, and complete Business info."
 echo "Next: categories and the opening-stock CSV are cutover.md's Phase 1."
