@@ -1,18 +1,22 @@
 """The accountant's JSON file — close spec §5.2, proved against spec §7's three rows.
 
-Three rows of that table are this file's whole subject, and each is a group below:
+Four rows of that table are this file's whole subject, and each is a group below:
 
-* **Accountant's file** — a committed close writes `reports/close-S-000012.json` under the export
-  directory from the record alone, with the documented keys; money is a 2dp string and timestamps
-  carry the shop's offset; a second write from the same record is the same bytes.
-* **Accountant's file failure** — an unwritable or missing `reports/` leaves the session closed and
-  the record written, records the row `FAILED` with the sentence, and the record row the screen
+* **Accountant's file** — a committed close writes `reports/accounting/01-raw/close-S-000012.json`
+  under the export directory from the record alone, with the documented keys; money is a 2dp
+  string and timestamps carry the shop's offset; a second write from the same record is the same
+  bytes.
+* **Accountant's file failure** — an unwritable or missing drop directory leaves the session closed
+  and the record written, records the row `FAILED` with the sentence, and the record row the screen
   reads carries `report_file_error`; a written file leaves it `null`.
 * **Accountant's file retry** — `manage.py export_close_report <session>` writes a failed record's
   file and turns the row `WRITTEN`; `--all` covers records with no row; the notice clears.
 * **Write again** — `POST /api/close/{session}/report-file` rewrites the file from the record alone
   and answers the record row; every role may call it, an open session is `404`, and the record is
   never touched.
+* **Drop directory** — the write creates `reports/accounting/01-raw` (parents included) under an
+  existing export directory and nothing else under `reports/`; a missing export directory fails
+  without being created (ADR 0038, K17).
 
 The commit path is exercised the way a request runs it: `transaction.on_commit` executes the write
 only after the close has committed, so the service tests capture the callback
@@ -120,6 +124,19 @@ def export_dir(tmp_path, settings):
     directory.mkdir()
     settings.BACKUP_EXPORT_DIR = str(directory)
     return directory
+
+
+def obstruct(export_dir: Path, where: str | Path = report.REPORTS_DIRECTORY) -> Path:
+    """Put a file where a directory has to go, so the write's `mkdir` fails (spec §7).
+
+    `where` defaults to the drop directory itself; the caller may name a stage above it
+    (`reports/accounting`) to prove the parents-included walk fails the same way. The file is
+    never created through the export directory itself — that one is the operator's to fix.
+    """
+    obstruction = export_dir / where
+    obstruction.parent.mkdir(parents=True, exist_ok=True)
+    obstruction.write_text("a file where a directory should be\n")
+    return obstruction
 
 
 def legacy_record(number: int = 13, *, cogs: Decimal | None = None) -> CloseRecord:
@@ -351,19 +368,6 @@ def test_a_second_write_from_the_same_record_is_the_same_bytes(export_dir):
     assert CloseReportFile.objects.filter(record=record).count() == 1
 
 
-def test_a_missing_export_directory_is_a_failed_row_too(export_dir):
-    """`reports/` is created if missing; the export directory above it is the operator's to fix."""
-    record = closed_record()
-
-    export_dir.rmdir()  # the destination in force no longer exists
-    row = report.write(record)
-
-    assert row.status == CloseReportStatus.FAILED
-    assert row.error is not None and "No such file or directory" in row.error
-    assert str(export_dir / REPORT_PATH) in row.error
-    assert not export_dir.exists()  # nothing was invented under the configured path
-
-
 def test_the_reports_directory_is_not_a_restorable_dump(export_dir):
     """Decision K9: `reports/` sits inside the export directory without appearing in its listing."""
     record = closed_record()
@@ -380,8 +384,7 @@ def test_a_reports_path_that_cannot_be_a_directory_leaves_the_close_committed(
     export_dir, django_capture_on_commit_callbacks
 ):
     """Spec §7 "Accountant's file failure": the close stands, the row says why."""
-    obstruction = export_dir / report.REPORTS_DIRECTORY
-    obstruction.write_text("a file where a directory should be\n")
+    obstruction = obstruct(export_dir)
 
     with django_capture_on_commit_callbacks(execute=True):
         record = closed_record()
@@ -442,7 +445,7 @@ def test_the_failure_rides_every_record_read_and_a_written_file_clears_it(export
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_the_commit_response_carries_the_failure_of_its_own_write(export_dir):
     """Spec §4 step 9 before the screen reads it: the closed state renders the commit's own body."""
-    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+    obstruct(export_dir, "reports/accounting")  # a file where the drop directory's parent goes
     session = open_session()
     add_cash_sale(session, "50.00")
     api = signed_in(make_user("CASHIER"))
@@ -455,9 +458,79 @@ def test_the_commit_response_carries_the_failure_of_its_own_write(export_dir):
     assert response.status_code == 201
     body = response.json()["record"]
     assert body["report_file_error"].startswith("could not write the accountant's file ")
-    assert str(export_dir / report.REPORTS_DIRECTORY) in body["report_file_error"]
     record = CloseRecord.objects.get(session_id=session.pk)
-    assert CloseReportFile.objects.get(record=record).status == CloseReportStatus.FAILED
+    row = CloseReportFile.objects.get(record=record)
+    assert row.status == CloseReportStatus.FAILED
+    # The sentence names the record's own file in the new drop directory, not the old siting.
+    assert str(export_dir / report.REPORTS_DIRECTORY / row.filename) in body["report_file_error"]
+
+
+# ------------------------------------------------------------------------ the drop directory
+
+
+def test_the_write_creates_the_drop_directory_and_no_other_stage(export_dir):
+    """Spec §7 "Drop directory": `01-raw` is made, parents included; the later stages are not.
+
+    ADR 0038 / K17: the app writes only its own stage of the accountant's pipeline. An export
+    directory holding nothing at all must end up holding this one directory and the file.
+    """
+    record = closed_record()
+
+    row = report.write(record)
+
+    assert row.status == CloseReportStatus.WRITTEN
+    drop = export_dir / report.REPORTS_DIRECTORY
+    assert (drop / "close-S-000012.json").is_file()
+    assert drop.parent.parent == export_dir / "reports"  # both parents were created here
+    assert [entry.name for entry in drop.parent.iterdir()] == ["01-raw"]
+    for stage in ("02-cleaned", "03-categorized", "04-reconciliations", "05-reports"):
+        assert not (drop.parent / stage).exists()
+
+
+def test_a_missing_export_directory_fails_and_is_never_created(export_dir):
+    """Spec §7 "Drop directory": the drop directory is made, the export directory never is."""
+    record = closed_record()
+
+    export_dir.rmdir()  # the destination in force no longer exists
+    row = report.write(record)
+
+    assert row.status == CloseReportStatus.FAILED
+    assert row.error is not None and "No such file or directory" in row.error
+    assert str(export_dir / REPORT_PATH) in row.error
+    assert not export_dir.exists()  # nothing was invented under the configured path
+    assert not (export_dir / "reports").exists()
+
+
+@pytest.mark.parametrize("where", [report.REPORTS_DIRECTORY, "reports/accounting"])
+def test_a_file_where_the_drop_directory_belongs_is_a_failed_row(where, export_dir):
+    """Spec §7 "Accountant's file failure": the sentence names the full path it could not reach.
+
+    The obstruction may be the drop directory itself or a stage above it — creating the new
+    directory walks its parents either way, so both fail and both say the same path.
+    """
+    obstruction = obstruct(export_dir, where)
+    record = closed_record()
+
+    row = report.write(record)
+
+    assert row.status == CloseReportStatus.FAILED
+    assert row.error is not None and str(export_dir / REPORT_PATH) in row.error
+    assert obstruction.is_file()  # the operator's obstruction is left exactly as it was
+    assert not (export_dir / report.REPORTS_DIRECTORY / "close-S-000012.json").exists()
+
+
+def test_the_retry_writes_into_the_drop_directory(export_dir):
+    """Spec §7 "Drop directory" and "Accountant's file retry": the command writes the new path."""
+    record = closed_record()
+
+    call_command("export_close_report", str(record.session_id), stdout=StringIO())
+
+    row = CloseReportFile.objects.get(record=record)
+    assert (row.status, row.filename) == (CloseReportStatus.WRITTEN, "close-S-000012.json")
+    assert (export_dir / REPORT_PATH).is_file()
+    # The retry never falls back to the pre-ADR-0038 siting or invents a later stage.
+    assert not (export_dir / "reports" / "close-S-000012.json").exists()
+    assert [entry.name for entry in (export_dir / "reports" / "accounting").iterdir()] == ["01-raw"]
 
 
 # -------------------------------------------------------------- the accountant's file is retried
@@ -465,8 +538,7 @@ def test_the_commit_response_carries_the_failure_of_its_own_write(export_dir):
 
 def test_export_close_report_writes_a_failed_records_file_and_clears_the_notice(export_dir):
     """Spec §7 "Accountant's file retry", first clause — the documented remedy."""
-    obstruction = export_dir / report.REPORTS_DIRECTORY
-    obstruction.write_text("a file where a directory should be\n")
+    obstruction = obstruct(export_dir)
     record = closed_record()
     assert report.write(record).status == CloseReportStatus.FAILED
     assert ledger.record_row(record).report_file_error is not None
@@ -491,8 +563,7 @@ def test_export_close_report_all_covers_records_without_a_written_file(export_di
         record=written, status=CloseReportStatus.WRITTEN, filename="close-S-000010.json"
     )
 
-    obstruction = export_dir / report.REPORTS_DIRECTORY
-    obstruction.write_text("a file where a directory should be\n")
+    obstruction = obstruct(export_dir)
     failed = closed_record(number=12)
     assert report.write(failed).status == CloseReportStatus.FAILED
     untouched = closed_record(number=11)  # committed without the callback: no row at all
@@ -505,7 +576,7 @@ def test_export_close_report_all_covers_records_without_a_written_file(export_di
     for record in (failed, untouched):
         row = CloseReportFile.objects.get(record=record)
         assert (row.status, row.error) == (CloseReportStatus.WRITTEN, None)
-    assert (export_dir / "reports" / "close-S-000011.json").is_file()
+    assert (export_dir / report.REPORTS_DIRECTORY / "close-S-000011.json").is_file()
     # A record already WRITTEN is not in scope: `--all` covers what has no written file.
     assert "close-S-000010.json" not in out.getvalue()
     assert row_for(untouched).report_file_error is None
@@ -519,7 +590,7 @@ def test_export_close_report_refuses_a_record_that_predates_the_costs(export_dir
     assert row.status == CloseReportStatus.FAILED
     assert row.error is not None and "before the costs section existed" in row.error
     assert "close-S-000013.json" in row.filename
-    assert not (export_dir / "reports" / "close-S-000013.json").exists()
+    assert not (export_dir / report.REPORTS_DIRECTORY / "close-S-000013.json").exists()
     assert row_for(record).report_file_error == row.error
 
     # `--all` reaches it too (it has no WRITTEN row) and says so instead of writing a short file.
@@ -543,7 +614,7 @@ def test_export_close_report_needs_a_session_id_or_all(export_dir):
 
 def failed_file(export_dir: Path) -> CloseRecord:
     """A closed record whose file's first write failed, the way the screen reads it (K8)."""
-    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+    obstruct(export_dir)
     record = closed_record()
     assert report.write(record).status == CloseReportStatus.FAILED
     return record
@@ -585,8 +656,8 @@ def test_a_second_failed_write_again_answers_the_new_sentence(export_dir):
     export_dir.rmdir()  # the destination in force is gone: the first failure says "No such file"
     first = report.write(record)
     assert first is not None and first.status == CloseReportStatus.FAILED
-    export_dir.mkdir()  # the operator restores it, and puts a file where `reports/` belongs
-    (export_dir / report.REPORTS_DIRECTORY).write_text("a file where a directory should be\n")
+    export_dir.mkdir()  # the operator restores it, and puts a file where the drop directory goes
+    obstruct(export_dir)
 
     response = signed_in(make_user("MANAGER")).post(f"/api/close/{record.session_id}/report-file")
 

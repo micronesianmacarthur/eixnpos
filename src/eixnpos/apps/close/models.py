@@ -481,7 +481,10 @@ class CloseReportFile(models.Model):
     )
     filename = models.CharField(
         max_length=255,
-        help_text="`close-S-000012.json` — the name inside the export directory's `reports/`.",
+        help_text=(
+            "`close-S-000012.json` — the name inside the export directory's "
+            "`reports/accounting/01-raw/`."
+        ),
     )
     error = models.TextField(  # noqa: DJ001 - "no error" is not the empty string
         null=True, blank=True, help_text="Why the write failed, as text; null when written."
