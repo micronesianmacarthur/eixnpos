@@ -86,7 +86,7 @@ local convention. PRDs link to this file instead of redefining terms.
 | **Gross profit** | Net revenue minus cost of goods sold, from the close record. Not profit in the accounting sense — rent, wages and every other cost lie outside the record. |
 | **Gross margin** | Gross profit as a percentage of net revenue, one decimal place (`0.0%` on zero net revenue), from the close record. |
 | **Category summary** | Page 2 of the close report: one row per product category — units, net sales (excluding tax), share of net sales, cost of goods sold, gross profit and margin — net of voids and returns, uncategorised products under `Uncategorised`, frozen on the close record with the category names in force at close. |
-| **Accountant's file** | The JSON document written at every committed close into `reports/` under the export directory, carrying the report's accounting figures trimmed to what the accountant's agent uses — contract version 3. The PDF stays the human copy, produced on demand. |
+| **Accountant's file** | The JSON document written at every committed close into `reports/accounting/01-raw/` under the export directory (the raw drop of the accountant's pipeline), carrying the report's accounting figures trimmed to what the accountant's agent uses — contract version 3. The PDF stays the human copy, produced on demand. |
 
 ## Sales and reversals
 

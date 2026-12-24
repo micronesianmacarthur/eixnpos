@@ -1,6 +1,6 @@
 # ADR 0035 — The close report is also written as JSON for the accountant's agent, and freezes its costs
 
-- **Status:** Accepted; clause 1's gross-profit definition amended by [ADR 0037](0037-close-report-combined-document-and-category-summary.md) (gross profit is net revenue less cost of goods sold, with tax split out); clause 4 amended by [ADR 0036](0036-close-report-carries-no-denomination-sheet.md) (the JSON carries no `denominations` array, `version` 2) and [ADR 0037](0037-close-report-combined-document-and-category-summary.md) (`version` 3, trimmed to the accountant's figures)
+- **Status:** Accepted; clause 1's gross-profit definition amended by [ADR 0037](0037-close-report-combined-document-and-category-summary.md) (gross profit is net revenue less cost of goods sold, with tax split out); clause 4 amended by [ADR 0036](0036-close-report-carries-no-denomination-sheet.md) (the JSON carries no `denominations` array, `version` 2) and [ADR 0037](0037-close-report-combined-document-and-category-summary.md) (`version` 3, trimmed to the accountant's figures); clause 7 amended by [ADR 0038](0038-accountant-file-lands-in-reports-accounting-01-raw.md) (the file lands in `reports/accounting/01-raw/`)
 - **Date:** 2026-12-22
 - **Deciders:** Product owner, Engineering
 - **Related:** [`0008-close-report-pdf.md`](0008-close-report-pdf.md), [`../prd/close.md`](../prd/close.md) §6, [`../spec/close.md`](../spec/close.md) §4–§5, [`0027-plain-http-on-shop-lan.md`](0027-plain-http-on-shop-lan.md)
