@@ -1,9 +1,9 @@
 """Write the accountant's JSON file for a closed session again (close spec §4 step 9, §5.2).
 
 The retry the failure sentence points at. A committed close already tried to write
-`<export directory>/reports/close-S-000012.json`; when that attempt failed — an unwritable or
-missing directory, a full disk — the session is still closed and its record still written, and
-this command is how the file arrives without touching either.
+`<export directory>/reports/accounting/01-raw/close-S-000012.json`; when that attempt failed — an
+unwritable or missing directory, a full disk — the session is still closed and its record still
+written, and this command is how the file arrives without touching either.
 
 What it does, per record:
 

@@ -26,10 +26,10 @@ a `500 pdf_render_failed`; an empty or non-PDF buffer is treated the same way, s
 never receive a blank document.
 
 **The accountant's file (§5.2)** is the one document this app writes: `write()` puts
-`close-S-000012.json` under the export directory's `reports/` after the close transaction has
-committed, through a temporary file and `os.replace`, and records the outcome on the record's
-`CloseReportFile` row — `WRITTEN`, or `FAILED` with the sentence. It never raises, because a file
-that could not be written must not fail a close that already posted (ADR 0035 §6).
+`close-S-000012.json` under the export directory's `reports/accounting/01-raw/` after the close
+transaction has committed, through a temporary file and `os.replace`, and records the outcome on
+the record's `CloseReportFile` row — `WRITTEN`, or `FAILED` with the sentence. It never raises,
+because a file that could not be written must not fail a close that already posted (ADR 0035 §6).
 """
 
 from __future__ import annotations
@@ -58,9 +58,12 @@ logger = logging.getLogger(__name__)
 #: The one template both the PDF and the summary's print view read (spec §5).
 TEMPLATE = "close/report.html"
 
-#: The subdirectory of the export directory the accountant's files live in (spec §5.2, K9). It is
-#: inside the volume the owner already copies off the machine, with no setting of its own.
-REPORTS_DIRECTORY = "reports"
+#: The drop directory the accountant's files land in, relative to the export directory (spec §5.2,
+#: K9, K17): the till's `01-raw` stage of the agent's pipeline under `reports/accounting/`. It is
+#: inside the volume the owner already copies off the machine, with no setting of its own, and the
+#: stages after it — `02-cleaned` … `05-reports` — are the accountant's agent's: this app never
+#: creates, reads or cleans them (ADR 0038).
+REPORTS_DIRECTORY = "reports/accounting/01-raw"
 
 #: The document's contract (§5.2): `report` names the shape, `version` its generation. A change to
 #: a key or its meaning bumps the version, because the accountant's agent reads neither our docs.
@@ -502,7 +505,8 @@ def encode(document: dict[str, Any]) -> bytes:
 
 
 def report_file(record: CloseRecord) -> str:
-    """`close-S-000012.json` — the file's name inside the export directory's `reports/` (§5.2)."""
+    """`close-S-000012.json` — the file's name inside the export directory's
+    `reports/accounting/01-raw/` (§5.2)."""
     return f"close-{_session_reference(record)}.json"
 
 
@@ -512,9 +516,10 @@ def write(record: CloseRecord) -> CloseReportFile | None:
     The caller is `transaction.on_commit`, so the close has already committed: a failure here
     changes nothing about it (ADR 0035 §6). The file goes under the export directory **in force**
     — `backups.export_directory()`, the stored destination or the deployment's setting — into
-    `reports/`, created if missing, through a temporary file and `os.replace` so a reader never
-    sees a partial document. The outcome lands on the record's one `CloseReportFile` row: `WRITTEN`
-    with the file's name, or `FAILED` with the sentence, which is what the screen shows.
+    `reports/accounting/01-raw/`, created if missing, parents included, through a temporary file
+    and `os.replace` so a reader never sees a partial document. The outcome lands on the record's
+    one `CloseReportFile` row: `WRITTEN` with the file's name, or `FAILED` with the sentence, which
+    is what the screen shows.
 
     A record with no frozen `cogs` (written before the costs section existed) has no complete
     document to write, so its row is `FAILED` with that sentence rather than a file missing three
@@ -535,7 +540,8 @@ def write(record: CloseRecord) -> CloseReportFile | None:
 
 
 def _reports_directory() -> Path:
-    """`<export directory>/reports` — read per call, so a moved destination is honoured (§5.2).
+    """`<export directory>/reports/accounting/01-raw` — read per call, so a moved destination is
+    honoured (§5.2).
 
     Imported inside the function for the same reason every cross-module call is: this module loads
     no other app's modules, and `close.services` loads this one before `backups`.
@@ -546,18 +552,20 @@ def _reports_directory() -> Path:
 
 
 def _replace(target: Path, payload: bytes) -> None:
-    """Put `payload` at `target` atomically, creating `reports/` when it is missing (§5.2).
+    """Put `payload` at `target` atomically, creating `reports/accounting/01-raw/` if missing.
 
     The temporary file lives in the same directory as the target, because `os.replace` is only
     atomic within one filesystem, and it is made 0644 before the bytes go in: the accountant's
     agent reads this directory from the host, and a file the shop's own login account cannot read
     is not delivered (deployment.md §3 — a dump lands 0644 for the same reason).
 
-    Only `reports/` is created, never the export directory above it: a missing export directory is
-    the operator's fact to fix — the dump refuses it with its own sentence (spec §6) — so the write
-    fails here and says which path it could not reach.
+    Only the drop directory is created, parents included, never the export directory above it: a
+    missing export directory is the operator's fact to fix — the dump refuses it with its own
+    sentence (spec §6) — so the write fails here and says which path it could not reach. Nothing
+    else under `reports/` is created: `02-cleaned` … `05-reports` are the accountant's agent's
+    stages (K17).
     """
-    target.parent.mkdir(exist_ok=True)
+    _make_drop_directory(target.parent)
     descriptor, temporary = tempfile.mkstemp(
         dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
     )
@@ -571,6 +579,23 @@ def _replace(target: Path, payload: bytes) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def _make_drop_directory(directory: Path) -> None:
+    """Create `directory` and its missing parents below the export directory — never the root.
+
+    `mkdir(parents=True)` would invent the export directory too when it is gone, and that one is
+    the operator's to fix: the dump refuses it with its own sentence (spec §6). So the walk starts
+    at the export directory and creates only the stages under it — `reports/`,
+    `reports/accounting/` and `01-raw/` — so a missing export directory fails on the first step,
+    exactly as it did when the drop directory was one level deep.
+    """
+    from .backups import export_directory
+
+    root = export_directory()
+    for part in directory.relative_to(root).parts:
+        root = root / part
+        root.mkdir(exist_ok=True)
 
 
 def _record(
