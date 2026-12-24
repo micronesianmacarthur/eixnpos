@@ -260,6 +260,12 @@ class CloseRecord(ImmutableCloseRecord):
     revenue, cost and gross profit all come from this row. It is `NULL` on a record written
     before the column existed — the PDF then prints no costs section — and `0.00` on a closed
     session that sold nothing; the two read differently on purpose (close spec §1, §5.1).
+
+    The ADR 0037 block is frozen beside it: the activity counts (`sales_count`, `void_count`,
+    `return_count`), `tax_included`, `discount_total` and the `categories` summary, so the
+    report's activity strip, costs section and category page are all the record's own figures.
+    Every one of them is `NULL` on a record written before the decision, and the report then omits
+    what it cannot draw (§5.1, §5.2).
     """
 
     session = models.OneToOneField(
@@ -349,6 +355,57 @@ class CloseRecord(ImmutableCloseRecord):
         help_text=(
             "Money, 2dp: the session's cost of goods sold, frozen at commit (ADR 0035 §1); "
             "null on a record written before the costs section existed (close spec §5.1)."
+        ),
+    )
+    sales_count = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=(
+            "How many sales the session rung up, frozen at commit (ADR 0037); null on a record "
+            "written before it."
+        ),
+    )
+    void_count = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="How many of them were voided, frozen at commit (ADR 0037); null before it.",
+    )
+    return_count = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text=(
+            "How many returns were posted into the session, frozen at commit (ADR 0037); null "
+            "before it."
+        ),
+    )
+    tax_included = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=(
+            "Money, 2dp: the sales tax included in the session's net takings, frozen at commit "
+            "(ADR 0037); null on a record written before it."
+        ),
+    )
+    discount_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text=(
+            "Money, 2dp: the discounts the session extended on its non-voided sales, frozen at "
+            "commit (ADR 0037); null on a record written before it."
+        ),
+    )
+    categories = models.JSONField(
+        null=True,
+        blank=True,
+        default=None,
+        help_text=(
+            "The category summary at close, as an ordered list of "
+            '`{"name", "units", "net_sales", "cogs", "gross_profit"}` with money as 2dp strings '
+            "and units as a 3dp string (ADR 0037); null on a record written before it."
         ),
     )
 

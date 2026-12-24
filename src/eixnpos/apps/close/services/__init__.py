@@ -48,7 +48,7 @@ from eixnpos.core import idempotency
 from eixnpos.core.errors import BusinessRule
 from eixnpos.core.events import session_posted
 from eixnpos.core.idempotency import guard as idempotency_guard
-from eixnpos.core.money import quantize_money
+from eixnpos.core.money import quantize_money, quantize_quantity
 
 from .. import errors
 from ..models import (
@@ -641,9 +641,12 @@ def commit(
     `app_settings` freezes localisation in this same transaction; delete the attempt; audit the
     commit and return the record. The takings-by-method table is snapshotted with the rest —
     the report prints it from the record and never re-runs the aggregate (PRD §5, decision K3) —
-    and so is the session's cost of goods sold, read here through `session_cogs` and stored as
-    the record's `cogs` (spec §4 step 5), so the report's revenue, cost and gross profit all come
-    from the record alone.
+    and so is the session's cost of goods sold and its ADR 0037 block: `session_cogs` answers
+    the record's `cogs` (the sum of the rounded category figures, decision K13) and
+    `session_breakdown` answers the activity counts, the sales tax included, the discounts
+    extended and the per-category rows, frozen as money-2dp and units-3dp strings in the read's
+    order (spec §4 step 5), so the report's activity strip, costs section and category page all
+    come from the record alone.
 
     Anything raising after the record insert rolls the whole thing back — the session stays
     `OPEN`, no record exists and the attempt is intact — because every write shares one
@@ -699,8 +702,11 @@ def _commit(session: Any, actor: Any, reason: str | None) -> CloseRecord:
 
         parts = expected_cash(session, now)
         totals = sales_services.reporting.session_totals(_session_id(session))
-        # Spec §4 step 5: the costs are read inside this transaction and frozen with the record,
-        # so the report prints what the session cost rather than what a later read would say.
+        # Spec §4 step 5: the costs and the ADR 0037 block are read inside this transaction and
+        # frozen with the record, so the report prints what the session did rather than what a
+        # later read would say (decision K3). `session_cogs` is the sum of the rounded category
+        # figures, so the printed category rows add up to the printed total (decision K13).
+        breakdown = sales_services.reporting.session_breakdown(_session_id(session))
         cogs = sales_services.reporting.session_cogs(_session_id(session))
         difference = quantize_money(counted_total - parts.expected)
         direction = _direction(difference)
@@ -733,6 +739,12 @@ def _commit(session: Any, actor: Any, reason: str | None) -> CloseRecord:
             takings=_takings_snapshot(totals),
             denomination_set_version=version,
             cogs=cogs,
+            sales_count=breakdown.sales_count,
+            void_count=breakdown.void_count,
+            return_count=breakdown.return_count,
+            tax_included=breakdown.tax_included,
+            discount_total=breakdown.discount_total,
+            categories=_category_snapshot(breakdown),
         )
         record.save()
         CloseRecordLine.objects.bulk_create(
@@ -1104,6 +1116,27 @@ def _normalise_reason(reason: Any) -> str | None:
         raise _field_error("reason", "Enter the reason as text.")
     text = reason.strip()
     return text or None
+
+
+def _category_snapshot(breakdown: Any) -> list[dict[str, str]]:
+    """The category summary frozen onto the record at posting (ADR 0037 §2, close §1).
+
+    `session_breakdown` is the sales app's read and is taken here for the last time: the report
+    later prints these rows and never queries a sale (decision K3). The order is the read's own —
+    net sales descending, then name — and the names are the categories in force at this moment, so
+    a later rename cannot reach the record. Money is stored as its 2dp string and units as a 3dp
+    string, so JSON cannot turn an exact amount into a float.
+    """
+    return [
+        {
+            "name": row.name,
+            "units": str(quantize_quantity(row.units)),
+            "net_sales": str(quantize_money(row.net_sales)),
+            "cogs": str(quantize_money(row.cogs)),
+            "gross_profit": str(quantize_money(row.gross_profit)),
+        }
+        for row in breakdown.categories
+    ]
 
 
 def _takings_snapshot(totals: Any) -> list[dict[str, Any]]:

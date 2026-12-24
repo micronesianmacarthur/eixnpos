@@ -26,7 +26,7 @@ from django.contrib.auth import get_user_model
 
 from eixnpos.apps.app_settings.models import TaxCategory
 from eixnpos.apps.app_settings.services import shop_day_bounds
-from eixnpos.apps.inventory.models import Product
+from eixnpos.apps.inventory.models import Category, Product
 from eixnpos.apps.sales import reporting
 from eixnpos.apps.sales.models import (
     RefundLine,
@@ -83,15 +83,16 @@ def open_session() -> TradingSession:
     )
 
 
-def make_product(name: str) -> Product:
+def make_product(name: str, *, category: Category | None = None) -> Product:
     """A stocked catalogue product; only the line's snapshots matter to the aggregates."""
     n = next(_seq)
-    category = TaxCategory.objects.create(name=f"REPORT {n}")
+    tax_category = TaxCategory.objects.create(name=f"REPORT {n}")
     return Product.objects.create(
         sku=f"rep-{n:04d}",
         name=name,
         kind=Product.Kind.STOCKED,
-        tax_category=category,
+        tax_category=tax_category,
+        category=category,
         cost_price=Decimal("4.00"),
         retail_price=Decimal("10.00"),
     )
@@ -442,14 +443,42 @@ def test_a_session_that_sold_nothing_costs_nothing():
     assert reporting.session_cogs(session) == Decimal("0.00")
 
 
-def test_the_cost_sum_is_rounded_once_at_the_money_boundary_not_per_line():
-    """close §7 "COGS rounding": three 0.005 lines are 0.02 exact, not 0.03 line by line."""
+def test_each_category_is_the_rounding_boundary_and_the_rows_sum_to_the_total():
+    """close §7 "COGS rounding", K13: two categories of exactly 0.005 round to 0.02 + 0.01 = 0.03.
+
+    One whole-session rounding would quantize the exact 0.020 to 0.02 and leave the printed rows
+    a cent short of the printed total; rounding per line would drift within a category. The
+    category is the boundary: 0.015 becomes 0.02 there, 0.005 becomes 0.01 there, and the record's
+    `cogs` is the sum of those figures.
+    """
     session = open_session()
-    product = make_product("HALF CENT")
+    drinks = Category.objects.create(name="ROUNDING DRINKS")
+    snacks = Category.objects.create(name="ROUNDING SNACKS")
     at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
 
     for _ in range(3):
-        sell(product, "0.500", at, session=session, price="0.01", unit_cost="0.01")
+        # Each line is exactly 0.005; rounding each to money first would sum to 0.03 in the row.
+        sell(
+            make_product("HALF CENT", category=drinks),
+            "0.500",
+            at,
+            session=session,
+            price="0.01",
+            unit_cost="0.01",
+        )
+    sell(
+        make_product("ONE HALF CENT", category=snacks),
+        "0.500",
+        at,
+        session=session,
+        price="0.01",
+        unit_cost="0.01",
+    )
 
-    # Each line is exactly 0.005; rounding each to money first would sum to 0.03.
-    assert reporting.session_cogs(session) == Decimal("0.02")
+    rows = {row.name: row.cogs for row in reporting.session_breakdown(session).categories}
+    assert rows == {
+        "ROUNDING DRINKS": Decimal("0.02"),
+        "ROUNDING SNACKS": Decimal("0.01"),
+    }
+    assert reporting.session_cogs(session) == Decimal("0.03")
+    assert sum(rows.values(), ZERO) == reporting.session_cogs(session)

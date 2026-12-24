@@ -1,5 +1,5 @@
-"""The sales figures other apps read: session totals, cost of goods sold, the drawer's cash flow,
-and calendar (§2.1).
+"""The sales figures other apps read: session totals, the close record's breakdown, cost of goods
+sold, the drawer's cash flow, and calendar (§2.1).
 
 `close` and `dashboard` never query a sales table; they call one of the functions here and
 receive a DTO (README §2.1 rule 2, "Aggregates are owned by the data owner"). The grouping lives
@@ -30,9 +30,17 @@ the drawer look short by the value of every void in the batch.
 
 **Costs** are a third question, answered by the same rule: `session_cogs` is the exact
 `qty x unit_cost` of the session's sale lines less the same over its reversal lines, rounded once
-at the money boundary (decision K7, ADR 0035 §1). `unit_cost` is what the sale captured, so the
-cost a void or a return gives back is the cost the sale took — never a re-read of inventory's
-layers (decision K6).
+per **category** at the money boundary — the category is the rounding boundary since ADR 0037
+(decision K13), and `session_cogs` is the sum of those rounded figures so the printed category
+rows add up to the printed total. `unit_cost` is what the sale captured, so the cost a void or a
+return gives back is the cost the sale took — never a re-read of inventory's layers (decision
+K6).
+
+**The close record's block** is `session_breakdown`: the session's activity counts, the sales
+tax included in its tax-inclusive takings, the discounts it extended and its per-category totals,
+net of voids and returns (ADR 0037, close spec §4 step 5). It answers one `SessionBreakdown`
+DTO so the register freezes the figures and never reads a sale again (decision K3); the category
+labels come through `inventory.services.category_names`, a declared edge (README §2.1).
 """
 
 from __future__ import annotations
@@ -46,7 +54,8 @@ from django.db.models import Count, DecimalField, ExpressionWrapper, F, Max, Sum
 from django.db.models.functions import Coalesce
 
 from eixnpos.apps.app_settings.services import shop_tz
-from eixnpos.core.money import quantize_money
+from eixnpos.apps.inventory.services import category_names
+from eixnpos.core.money import quantize_money, quantize_quantity, round_half_up
 
 from .errors import session_reference
 from .models import (
@@ -73,13 +82,6 @@ MONEY = DecimalField(max_digits=12, decimal_places=2)
 
 #: The output field every quantity `SUM` is coerced to (README §3).
 QUANTITY = DecimalField(max_digits=10, decimal_places=3)
-
-#: The output field a line's cost and its `SUM` are carried at: quantity 3dp x unit cost 2dp is
-#: exact at 5dp, and the sum is rounded to money once, by the caller (decision K7).
-COST = DecimalField(max_digits=24, decimal_places=5)
-
-#: Zero at the cost boundary, so a sum over no rows keeps the exact scale, not 2dp.
-NO_COST = Decimal("0.00000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +136,56 @@ class SessionTotals:
         """One method's net takings; a method the session never used is zero, not a KeyError."""
         row = self.takings.get(method)
         return row.net if row is not None else ZERO
+
+
+#: The label an unlabelled line is filed under: the product carries no category (ADR 0037 §4).
+UNCATEGORISED = "Uncategorised"
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryTotal:
+    """One row of the close report's category summary (ADR 0037 §4, close spec §5.1).
+
+    `units` is what the category left the shop with, 3dp; `net_sales` is tax-exclusive money after
+    discount, exact at 2dp; `cogs` is the category's exact `qty x unit_cost` sum quantized **once**
+    at 2dp — the category is the rounding boundary (decision K13), so page 2's rows add up to
+    page 1's total. `gross_profit` is derived, never stored here.
+    """
+
+    name: str
+    units: Decimal
+    net_sales: Decimal
+    cogs: Decimal
+
+    @property
+    def gross_profit(self) -> Decimal:
+        """`net_sales - cogs`, 2dp — what the category earned after tax and cost (K16)."""
+        return quantize_money(self.net_sales - self.cogs)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionBreakdown:
+    """A session's activity, sales tax, discounts and category totals (ADR 0037, close §4 step 5).
+
+    One DTO per session, so the close register freezes every figure onto its immutable record and
+    the report never reads a sale again (decision K3):
+
+    - `sales_count`/`void_count`/`return_count` are the session's activity counts, the same three
+      `session_totals` reports — a sale voided later was still rung up;
+    - `tax_included` is the tax the tax-inclusive takings carry, 2dp: the tax on the session's
+      sale lines less the tax on its reversal lines' returned values, so a void nets to zero;
+    - `discount_total` is the discounts extended, summed over the **non-voided** sales only (a
+      voided sale's discount was given back with the sale);
+    - `categories` are the per-category rows, net of voids and returns, sorted by `net_sales`
+      descending then name.
+    """
+
+    sales_count: int
+    void_count: int
+    return_count: int
+    tax_included: Decimal
+    discount_total: Decimal
+    categories: tuple[CategoryTotal, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,29 +287,122 @@ def cash_flow_in_session(session: Any) -> dict[str, Decimal]:
     return {"tendered": tendered, "refunded": refunded}
 
 
+def session_breakdown(session: Any) -> SessionBreakdown:
+    """A session's activity, sales tax, discounts and category totals (close spec §4 step 5).
+
+    The whole arithmetic is over the immutable rows, so the answer is exact and regenerable:
+
+    - each sale line's tax is `round_half_up(line_total x rate / (100 + rate))` at the rate the
+      line stored, and `tax_included` subtracts the same figure over each reversal line's
+      **returned value** — a void repeats its line's whole quantity and the two cancel;
+    - a reversal line carries no money (decision S13): its returned value is the difference of its
+      sale line's pro-rata values at the cumulative quantity before and after it (decision S9),
+      read from the sale line's reversal lines **ordered by reversal id** — including reversals
+      posted into earlier sessions, so an instalment telescopes against the whole history;
+    - a line's category is the category its product carries today, through
+      `inventory.services.category_names` (README §2.1); a product with none is `Uncategorised`;
+    - per category, `units` and `net_sales` are exact at their boundaries and `cogs` is the exact
+      `qty x unit_cost` sum quantized half-up **once** (decision K13), so the rows add up to
+      `session_cogs` and their `net_sales` to `revenue - tax_included`.
+
+    Every category any sale or reversal line touched gets a row, even when a void nets it to
+    zero: the lines were filed there and the row says so. A session with no lines at all answers
+    no rows, and `close` freezes `[]`.
+    """
+    entity = _session_row(session)
+    pk = entity.pk
+    sales = Sale.objects.filter(session_id=pk)
+    reversals = Reversal.objects.filter(session_id=pk)
+
+    sold_lines = list(
+        SaleLine.objects.filter(sale__session_id=pk).values(
+            "id", "product_id", "qty", "line_total", "tax_rate_applied", "unit_cost"
+        )
+    )
+    taken_lines = list(
+        ReversalLine.objects.filter(reversal__session_id=pk).values(
+            "id", "sale_line_id", "qty", "unit_cost"
+        )
+    )
+
+    # A return takes back a line an earlier session sold, so the sale lines behind this session's
+    # reversal lines are looked up too — the session's own lines are already in hand.
+    lines_by_id = {row["id"]: row for row in sold_lines}
+    missing = {row["sale_line_id"] for row in taken_lines} - lines_by_id.keys()
+    if missing:
+        for row in SaleLine.objects.filter(pk__in=missing).values(
+            "id", "product_id", "qty", "line_total", "tax_rate_applied"
+        ):
+            lines_by_id[row["id"]] = row
+
+    returned_values = _returned_values(lines_by_id, taken_lines)
+
+    labels = category_names({row["product_id"] for row in lines_by_id.values()})
+    units: dict[str, Decimal] = {}
+    net_sales: dict[str, Decimal] = {}
+    costs: dict[str, Decimal] = {}
+    tax_included = ZERO
+
+    for line in sold_lines:
+        tax = _tax_in_line(line["line_total"], line["tax_rate_applied"])
+        tax_included += tax
+        name = labels.get(line["product_id"], UNCATEGORISED)
+        units[name] = units.get(name, NO_QUANTITY) + line["qty"]
+        net_sales[name] = net_sales.get(name, ZERO) + line["line_total"] - tax
+        costs[name] = costs.get(name, ZERO) + line["qty"] * line["unit_cost"]
+
+    for row in taken_lines:
+        value = returned_values[row["id"]]
+        line = lines_by_id[row["sale_line_id"]]
+        tax = _tax_in_line(value, line["tax_rate_applied"])
+        tax_included -= tax
+        name = labels.get(line["product_id"], UNCATEGORISED)
+        units[name] = units.get(name, NO_QUANTITY) - row["qty"]
+        net_sales[name] = net_sales.get(name, ZERO) - value + tax
+        costs[name] = costs.get(name, ZERO) - row["qty"] * row["unit_cost"]
+
+    categories = tuple(
+        sorted(
+            (
+                CategoryTotal(
+                    name=name,
+                    units=quantize_quantity(units[name]),
+                    net_sales=quantize_money(net_sales[name]),
+                    cogs=quantize_money(costs[name]),
+                )
+                for name in units
+            ),
+            key=lambda row: (-row.net_sales, row.name),
+        )
+    )
+
+    return SessionBreakdown(
+        sales_count=sales.count(),
+        void_count=sales.filter(state=SaleState.VOIDED).count(),
+        return_count=reversals.filter(kind=ReversalKind.RETURN).count(),
+        tax_included=quantize_money(tax_included),
+        discount_total=_money(_total(sales.exclude(state=SaleState.VOIDED), "discount_total")),
+        categories=categories,
+    )
+
+
 def session_cogs(session: Any) -> Decimal:
     """The session's cost of goods sold — what the goods it sold had cost (close spec §4 step 5).
 
-    The exact sum of `qty x unit_cost` over the session's **sale lines**, less the same over its
-    **reversal lines**: a void reverses its line's whole quantity at the cost the sale captured,
-    so a voided sale nets to zero, and a return takes back its own quantity's cost. Revenue and
-    costs therefore move together when goods come back, which is what makes the gross profit the
-    close report prints mean anything (ADR 0035 §1).
-
-    Rounded once at the money boundary, not per line: the multiplication is exact at 5dp, both
-    sums are exact at 5dp, and the difference is quantized **once**, half-up, to 2dp. Rounding
-    each line first would drift by up to half a cent a line, and the report prints totals only
-    (decision K7).
+    The sum of the **rounded** per-category `cogs` figures `session_breakdown` answers, so the
+    record's total equals the printed category rows to the cent (decision K13). Each category's
+    figure is its exact `qty x unit_cost` over the sale lines less the same over its reversal
+    lines — a void gives its sale back at exactly its cost, a return takes back its own quantity —
+    quantized once, half-up, at 2dp; rounding per line would drift by up to half a cent a line.
 
     `unit_cost` is the cost the sale froze onto the line, never a re-read of inventory's layers:
     what a reversal restores is what the sale consumed, and the layer ledger stays inventory's to
-    explain (decision K6). Reads only this app's tables and answers money, so `close` can freeze
-    the figure into its immutable record (README §2.1).
+    explain (decision K6). Reads only this app's tables (and the category labels through the
+    declared edge) and answers money, so `close` can freeze the figure into its immutable record
+    (README §2.1).
     """
-    pk = _session_row(session).pk
-    sold = _cost_sum(SaleLine.objects.filter(sale__session_id=pk))
-    taken_back = _cost_sum(ReversalLine.objects.filter(reversal__session_id=pk))
-    return quantize_money(sold - taken_back)
+    breakdown = session_breakdown(session)
+    return quantize_money(sum((row.cogs for row in breakdown.categories), ZERO))
 
 
 def ledger_figures() -> LedgerFigures:
@@ -426,6 +571,59 @@ def _bucket_day(bucket_start: datetime) -> date:
     return bucket_start.astimezone(shop_tz()).date()
 
 
+def _returned_values(
+    lines_by_id: dict[int, dict[str, Any]], taken_lines: list[dict[str, Any]]
+) -> dict[int, Decimal]:
+    """`{reversal_line_id: returned value}`, the S9 telescoping rule over the whole history.
+
+    Each reversal line carries no money (decision S13), so its value is recomputed from the sale
+    line it takes back: the difference of `round_half_up(line_total x q / sold)` at the cumulative
+    quantity **before** and **after** it, half-up at 2dp (decision S9). The cumulative quantity is
+    read from the sale line's reversal lines ordered by reversal id — every document, whichever
+    session posted it — so the third instalment of a 10.00 line refunds what the first two left,
+    and a fully returned line totals exactly its `line_total` across the documents.
+
+    Only this session's reversal lines are answered, but the walk runs over the history of the
+    sale lines they touch, because a return posted today prices against what came back before.
+    """
+    sale_line_ids = {row["sale_line_id"] for row in taken_lines}
+    if not sale_line_ids:
+        return {}
+
+    wanted = {row["id"] for row in taken_lines}
+    cumulative: dict[int, Decimal] = {}
+    values: dict[int, Decimal] = {}
+    for row in (
+        ReversalLine.objects.filter(sale_line_id__in=sale_line_ids)
+        .order_by("reversal_id", "id")
+        .values("id", "sale_line_id", "qty")
+    ):
+        line = lines_by_id[row["sale_line_id"]]
+        before = cumulative.get(row["sale_line_id"], NO_QUANTITY)
+        after = before + row["qty"]
+        cumulative[row["sale_line_id"]] = after
+        if row["id"] in wanted:
+            values[row["id"]] = _pro_rata_part(line, after) - _pro_rata_part(line, before)
+    return values
+
+
+def _pro_rata_part(line: dict[str, Any], qty: Decimal) -> Decimal:
+    """The line's value up to `qty` of its quantity, 2dp half-up — the S9 valuation (§5)."""
+    return round_half_up(line["line_total"] * qty / line["qty"])
+
+
+def _tax_in_line(amount: Decimal, rate: Decimal) -> Decimal:
+    """The tax a tax-inclusive amount carries at `rate`, 2dp half-up (spec §3, §1).
+
+    `round_half_up(amount x rate / (100 + rate))` is the sale's own per-line extraction, so
+    recomputing it on a reversal line's returned value gives back exactly the tax the sale took.
+    A zero rate carries no tax, which is also what keeps the division away from a zero-rate line.
+    """
+    if not rate:
+        return ZERO
+    return round_half_up(amount * rate / (Decimal(100) + rate))
+
+
 def _session_row(session: Any) -> TradingSession:
     """The session a caller named by row or by id; a missing id is a programming error."""
     if isinstance(session, TradingSession):
@@ -466,19 +664,6 @@ def _refund_totals(session_pk: int, *, kind: str | None) -> dict[str, Decimal]:
         .order_by()
     )
     return {row["method"]: _money(row["total"]) for row in rows}
-
-
-def _cost_sum(queryset: Any) -> Decimal:
-    """The exact `SUM(qty x unit_cost)` over a line queryset, still at the cost's 5dp (K7)."""
-    total = queryset.aggregate(
-        total=Coalesce(Sum(_line_cost()), Value(NO_COST), output_field=COST)
-    )["total"]
-    return NO_COST if total is None else Decimal(total)
-
-
-def _line_cost() -> Any:
-    """One line's cost, `qty x unit_cost` — the captured FIFO cost, not a layer read (K6)."""
-    return ExpressionWrapper(F("qty") * F("unit_cost"), output_field=COST)
 
 
 def _total(queryset: Any, column: str) -> Any:

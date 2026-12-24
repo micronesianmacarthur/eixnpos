@@ -381,6 +381,48 @@ def test_the_cogs_column_holds_the_figure_the_commit_froze():
     assert make_record(cogs=Decimal("12.34")).cogs == Decimal("12.34")
 
 
+def test_the_adr_0037_columns_are_nullable_and_stay_null_on_an_older_record():
+    """close §1, ADR 0037 §2: a record written before the decision carries `NULL` in all six."""
+    for name in ("sales_count", "void_count", "return_count", "categories"):
+        assert CloseRecord._meta.get_field(name).null is True
+    for name in ("tax_included", "discount_total"):
+        field = CloseRecord._meta.get_field(name)
+        assert (field.max_digits, field.decimal_places, field.null) == (12, 2, True)
+
+    record = make_record()
+
+    assert (record.sales_count, record.void_count, record.return_count) == (None, None, None)
+    assert (record.tax_included, record.discount_total) == (None, None)
+    assert record.categories is None
+
+
+def test_the_adr_0037_columns_hold_the_figures_the_commit_froze():
+    """close §1: the counts, the money and the ordered category list as the record stores them."""
+    categories = [
+        {
+            "name": "BEVERAGES",
+            "units": "2.000",
+            "net_sales": "20.00",
+            "cogs": "6.00",
+            "gross_profit": "14.00",
+        }
+    ]
+
+    record = make_record(
+        sales_count=3,
+        void_count=1,
+        return_count=0,
+        tax_included=Decimal("2.86"),
+        discount_total=Decimal("1.50"),
+        categories=categories,
+    )
+
+    stored = CloseRecord.objects.get(pk=record.pk)
+    assert (stored.sales_count, stored.void_count, stored.return_count) == (3, 1, 0)
+    assert (stored.tax_included, stored.discount_total) == (Decimal("2.86"), Decimal("1.50"))
+    assert stored.categories == categories
+
+
 def test_the_close_tables_are_the_ones_the_spec_names():
     """§1 plus the audit table this branch records: one row per close, no stray columns."""
     assert field_names(Denomination) == {

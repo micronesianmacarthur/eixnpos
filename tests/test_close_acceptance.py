@@ -53,9 +53,28 @@ row is proved — verified against the named files, not assumed.
   (`test_a_closed_session_that_sold_nothing_carries_zero_not_null` — services), and a row
   written before the column prints no costs section
   (`test_a_record_written_before_the_column_prints_no_costs_section` — report).
-- **COGS rounding** — `test_the_cost_sum_is_rounded_once_at_the_money_boundary_not_per_line`
-  (tests/test_sales_reporting.py): three lines of exactly 0.005 sum to 0.02, where rounding each
-  line first would make 0.03.
+- **COGS rounding** — `test_each_category_is_the_rounding_boundary_and_the_rows_sum_to_the_total`
+  (tests/test_sales_reporting.py): two categories of exactly 0.005 answer 0.02 and 0.01, and
+  `session_cogs` is their sum — one whole-session rounding would answer 0.02 and leave the rows a
+  cent short; the frozen record repeats it in
+  `test_the_records_cogs_is_the_sum_of_its_frozen_category_figures` (services).
+- **Activity and tax figures** — the record freezes them in
+  `test_the_commit_freezes_the_activity_tax_and_category_block` (counts, `tax_included` netting a
+  void to zero, `discount_total` on non-voided sales) and
+  `test_the_commit_freezes_the_return_count_and_the_tax_a_return_took_back` (services); the read
+  itself is `test_the_breakdown_answers_the_counts_the_tax_and_the_discounts`,
+  `test_a_void_nets_its_sale_to_zero_in_the_tax_and_in_its_category` and
+  `test_a_return_reduces_the_tax_by_the_tax_on_its_returned_value`
+  (tests/test_sales_breakdown.py). The activity strip the report prints is the rendering card's
+  (t_71fabe6c).
+- **Category summary** — the block test above freezes the ordered rows, and the read proves them:
+  `test_an_unlabelled_product_is_filed_under_uncategorised`,
+  `test_rows_sort_by_net_sales_descending_then_name`,
+  `test_the_rows_tie_to_net_revenue_and_to_session_cogs` and
+  `test_a_lines_documents_telescope_from_every_earlier_reversal` (tests/test_sales_breakdown.py);
+  `test_a_category_renamed_after_the_sale_changes_the_read_not_the_arithmetic` shows the label is
+  the catalogue's, which is why the record snapshots it. The category page and "a rename leaves
+  the record alone" are the rendering card's (t_71fabe6c).
 - **Costs on the report** — `test_the_report_prints_revenue_costs_and_gross_profit_in_that_order`
   (report) prints the three figures in that order from the record, and
   `test_the_costs_come_from_the_record_alone` regenerates them unchanged after a live sale;

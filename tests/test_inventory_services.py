@@ -724,3 +724,17 @@ def test_category_archive_is_the_only_retirement_and_is_rejected_twice():
     )
     error = refused(lambda: stocked_product(make_actor(), category=category.pk))
     assert error.code == errors.CATEGORY_ARCHIVED
+
+
+def test_category_names_answers_the_label_per_product_and_omits_the_unlabelled():
+    """ADR 0037 §4, README §2.1: the one read `session_breakdown` makes to file its rows."""
+    drinks = make_category("BEVERAGES")
+    labelled = make_product(category=drinks)
+    unlabelled = make_product()
+
+    assert services.category_names([labelled.pk, unlabelled.pk]) == {labelled.pk: "BEVERAGES"}
+    # No ids, or ids the catalogue does not hold, answer an empty map rather than raising: a
+    # sale line's product can be gone from a restored catalogue and the line still has to file.
+    assert services.category_names([]) == {}
+    assert services.category_names([unlabelled.pk]) == {}
+    assert services.category_names([10**9]) == {}
