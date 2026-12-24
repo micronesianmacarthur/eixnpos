@@ -33,7 +33,7 @@ from eixnpos.apps.close.models import (
     Direction,
 )
 from eixnpos.apps.customers.models import Customer, CustomerPayment, PaymentMethod
-from eixnpos.apps.inventory.models import Product
+from eixnpos.apps.inventory.models import Category, Product
 from eixnpos.apps.sales import services as sales_services
 from eixnpos.apps.sales.models import (
     RefundLine,
@@ -98,16 +98,24 @@ def counting(quantities: dict[str, int]) -> dict[int, int]:
     return {denomination(label).pk: qty for label, qty in quantities.items()}
 
 
-def make_sale(session: TradingSession, total: str, *, state: str = SaleState.COMPLETED) -> Sale:
+def make_sale(
+    session: TradingSession,
+    total: str,
+    *,
+    state: str = SaleState.COMPLETED,
+    tax_total: str = "0.00",
+    discount_total: str = "0.00",
+) -> Sale:
     amount = Decimal(total)
+    tax = Decimal(tax_total)
     return Sale.objects.create(
         number=next_id(),
         session=session,
         cashier=make_actor(),
         state=state,
-        subtotal=amount,
-        discount_total=Decimal("0.00"),
-        tax_total=Decimal("0.00"),
+        subtotal=amount - tax,
+        discount_total=Decimal(discount_total),
+        tax_total=tax,
         total=amount,
     )
 
@@ -143,20 +151,35 @@ def add_reversal(
     return reversal
 
 
-def add_line(sale: Sale, qty: str, unit_cost: str, *, price: str = "10.00") -> SaleLine:
-    """One sale line at a chosen captured cost — the only input `session_cogs` reads."""
+def add_line(
+    sale: Sale,
+    qty: str,
+    unit_cost: str,
+    *,
+    price: str = "10.00",
+    discount: str = "0.00",
+    tax_rate: str = "0.00",
+    category: Category | None = None,
+) -> SaleLine:
+    """One sale line at a chosen captured cost — the input `session_cogs` reads.
+
+    `category` files the line's product in the close record's category summary; `tax_rate` is the
+    rate the line snapshotted, which is the other input `session_breakdown` recomputes tax from.
+    """
     number = next_id()
-    category = TaxCategory.objects.create(name=f"CLOSE LINE {number}")
+    tax_category = TaxCategory.objects.create(name=f"CLOSE LINE {number}")
     product = Product.objects.create(
         sku=f"close-{number}",
         name=f"CLOSE PRODUCT {number}",
         kind=Product.Kind.STOCKED,
-        tax_category=category,
+        tax_category=tax_category,
+        category=category,
         cost_price=Decimal(unit_cost),
         retail_price=Decimal("10.00"),
     )
     quantity = Decimal(qty)
     unit_price = Decimal(price)
+    discount_amount = Decimal(discount)
     return SaleLine.objects.create(
         sale=sale,
         product=product,
@@ -164,10 +187,10 @@ def add_line(sale: Sale, qty: str, unit_cost: str, *, price: str = "10.00") -> S
         name_snapshot=product.name,
         qty=quantity,
         unit_price=unit_price,
-        discount_amount=Decimal("0.00"),
-        line_total=quantity * unit_price,
-        tax_category_id=category.pk,
-        tax_rate_applied=Decimal("0.00"),
+        discount_amount=discount_amount,
+        line_total=quantity * unit_price - discount_amount,
+        tax_category_id=tax_category.pk,
+        tax_rate_applied=Decimal(tax_rate),
         unit_cost=Decimal(unit_cost),
     )
 
@@ -702,6 +725,137 @@ def test_the_frozen_cogs_is_net_of_a_return_posted_in_the_session():
 
     assert record.direction == Direction.BALANCED
     assert record.cogs == Decimal("5.00")  # one unit at 5.00 stays with the customer
+
+
+def test_the_commit_freezes_the_activity_tax_and_category_block():
+    """close §7 "Activity and tax figures" + "Category summary": the record's ADR 0037 block."""
+    actor = make_actor("MANAGER")
+    session = make_session("200.00")
+    beverages = Category.objects.create(name="BEVERAGES")
+    food = Category.objects.create(name="FOOD")
+
+    kept = make_sale(session, "22.00", tax_total="2.00")
+    add_tender(kept, TenderMethod.CASH, "22.00", change="0.00")
+    add_line(
+        kept, "2.000", "3.00", price="11.00", tax_rate="10.00", category=beverages
+    )  # 22.00, 2.00 of it tax, 6.00 of cost
+    voided = make_sale(
+        session, "9.00", state=SaleState.VOIDED, tax_total="0.82", discount_total="2.00"
+    )
+    voided_line = add_line(
+        voided,
+        "1.000",
+        "5.00",
+        price="11.00",
+        discount="2.00",
+        tax_rate="10.00",
+        category=beverages,
+    )  # 9.00, 0.82 of it tax — then voided
+    reversal = add_reversal(session, voided, ReversalKind.VOID, "9.00", {TenderMethod.CASH: "9.00"})
+    ReversalLine.objects.create(
+        reversal=reversal,
+        sale_line=voided_line,
+        qty=Decimal("1.000"),
+        unit_cost=Decimal("5.00"),
+        restock=True,
+    )
+    other = make_sale(session, "9.50", tax_total="0.86", discount_total="1.50")
+    add_tender(other, TenderMethod.CASH, "9.50", change="0.00")
+    add_line(
+        other,
+        "1.000",
+        "4.00",
+        price="11.00",
+        discount="1.50",
+        tax_rate="10.00",
+        category=food,
+    )  # 9.50, 0.86 of it tax, 4.00 of cost
+    counted_and_kept(session, actor, {"$100": 2}, "100.00")
+
+    record = services.commit(dto(session), actor, reason="Fixture count.")
+
+    assert (record.sales_count, record.void_count, record.return_count) == (3, 1, 0)
+    # 2.00 on the kept sale plus 0.86 on the last; the void's 0.82 in and out cancel.
+    assert record.tax_included == Decimal("2.86")
+    # 1.50 on the surviving sale; the voided sale's 2.00 was given back with it.
+    assert record.discount_total == Decimal("1.50")
+    assert record.categories == [
+        {
+            "name": "BEVERAGES",
+            "units": "2.000",
+            "net_sales": "20.00",
+            "cogs": "6.00",
+            "gross_profit": "14.00",
+        },
+        {
+            "name": "FOOD",
+            "units": "1.000",
+            "net_sales": "8.64",
+            "cogs": "4.00",
+            "gross_profit": "4.64",
+        },
+    ]
+    # The total is the sum of the frozen rows, so page 1 and page 2 agree to the cent (K13).
+    assert record.cogs == Decimal("10.00")
+    assert sum(Decimal(row["cogs"]) for row in record.categories) == record.cogs
+
+
+def test_the_commit_freezes_the_return_count_and_the_tax_a_return_took_back():
+    """close §7 "Activity and tax figures": a return is counted and its tax leaves the session."""
+    actor = make_actor("MANAGER")
+    session = make_session("200.00")
+    beverages = Category.objects.create(name="BEVERAGES")
+    sale = make_sale(session, "22.00", tax_total="2.00")
+    line = add_line(sale, "2.000", "3.00", price="11.00", tax_rate="10.00", category=beverages)
+    reversal = add_reversal(
+        session, sale, ReversalKind.RETURN, "11.00", {TenderMethod.CASH: "11.00"}
+    )
+    ReversalLine.objects.create(
+        reversal=reversal,
+        sale_line=line,
+        qty=Decimal("1.000"),
+        unit_cost=Decimal("3.00"),
+        restock=True,
+    )
+    counted_and_kept(session, actor, {"$100": 2}, "100.00")
+
+    record = services.commit(dto(session), actor, reason="Fixture count.")
+
+    assert (record.sales_count, record.void_count, record.return_count) == (1, 0, 1)
+    # Half the line comes back: 11.00 of the 22.00 carries 1.00 of tax at 10%.
+    assert record.tax_included == Decimal("1.00")
+    assert record.categories == [
+        {
+            "name": "BEVERAGES",
+            "units": "1.000",
+            "net_sales": "10.00",
+            "cogs": "3.00",
+            "gross_profit": "7.00",
+        }
+    ]
+    assert record.cogs == Decimal("3.00")
+
+
+def test_the_records_cogs_is_the_sum_of_its_frozen_category_figures():
+    """close §7 "COGS rounding", K13: each category rounds once and the record adds the rows up."""
+    actor = make_actor("MANAGER")
+    session = make_session("200.00")
+    beverages = Category.objects.create(name="BEVERAGES")
+    snacks = Category.objects.create(name="SNACKS")
+    sale = make_sale(session, "0.04")
+    for _ in range(3):
+        # Every line costs exactly 0.005; the category's 0.015 rounds once to 0.02.
+        add_line(sale, "0.500", "0.01", price="0.02", category=beverages)
+    add_line(sale, "0.500", "0.01", price="0.02", category=snacks)  # 0.005 rounds to 0.01
+    counted_and_kept(session, actor, {"$100": 2}, "100.00")
+
+    record = services.commit(dto(session), actor, reason="Fixture count.")
+
+    rows = {row["name"]: row["cogs"] for row in record.categories}
+    assert rows == {"BEVERAGES": "0.02", "SNACKS": "0.01"}
+    # One whole-session rounding would answer 0.02 and leave the rows a cent short.
+    assert record.cogs == Decimal("0.03")
+    assert sum(Decimal(value) for value in rows.values()) == record.cogs
 
 
 @pytest.mark.parametrize(
