@@ -48,11 +48,12 @@ The app is a **modular monolith with declared edges**, not a set of independent 
 | --- | --- | --- |
 | sales → inventory | `consume_fifo`, `restore_stock`, `assert_stockable` | service call, inside the sale transaction |
 | sales → inventory | `search_products` | read (the till's capped product search, sales.md §6) |
+| sales → inventory | `category_names` — the product category labels the close record's category totals snapshot | read (ADR 0037) |
 | sales → customers | `charge_account`, `release_credit` | service call, inside the sale transaction |
 | sales → customers | `get` | read (the ledger's customer existence check and purchase history) |
 | sales → app_settings | `tax_rate_for`, `shop_tz` | read |
 | sales → users | `verify_approver` | service call, inside the sale transaction |
-| close → sales | session read (`current_session`, `session_dto`), session lock and post, `session_totals`, `cash_flow_in_session`, `ledger_figures` — the two figures a restore verifies (ADR 0033 §6), `session_cogs` — the cost of goods sold the record freezes (ADR 0035) | service call + event emission |
+| close → sales | session read (`current_session`, `session_dto`), session lock and post, `session_totals`, `cash_flow_in_session`, `ledger_figures` — the two figures a restore verifies (ADR 0033 §6), `session_cogs` — the cost of goods sold the record freezes (ADR 0035), `session_breakdown` — the counts, sales tax, discounts and category totals the record freezes (ADR 0037) | service call + event emission |
 | close → customers | `cash_payments_in_session` | read (aggregate function) |
 | close → app_settings | business name, logo, currency, shop timezone — the report header | read |
 | close → users | `verify_approver` — the backup download's approval | service call |
@@ -70,7 +71,7 @@ Rules, in order of how often they are broken:
 
 1. **No cross-app model imports.** `import sales.services` must not import `inventory.models`. Enforced by one test per app (§9).
 2. **No cross-app SQL.** A feature never joins another app's tables; it calls that app's service function and receives a DTO. The dashboard and the close register are the two places this keeps tempting, and both are now written against `sales.services.reporting.*` and `customers.services.*`.
-3. **Aggregates are owned by the data owner.** `sales.services.reporting` returns session totals, top products and a daily revenue series; if those later outgrow the ORM, SQLAlchemy Core changes *inside* that module and no caller notices (`base.md` escape hatch).
+3. **Aggregates are owned by the data owner.** `sales.services.reporting` returns session totals, the session breakdown and category totals, cost of goods sold, top products and a daily revenue series; if those later outgrow the ORM, SQLAlchemy Core changes *inside* that module and no caller notices (`base.md` escape hatch).
 4. **Events, not calls, for after-the-fact facts.** "Session posted" is emitted by the transition and consumed by whoever cares (today: `app_settings` freezing localisation). Signals fire inside the emitting transaction, so the freeze stays atomic.
 5. **Transactions may span apps; they may not span boundaries that require compensation.** A sale consuming stock and charging credit is one transaction because the alternative is a saga, and a shop's drawer cannot reconcile against eventual consistency.
 6. **Two-way edges are named, not accidental.** Only `inventory ↔ customers` exists, and only because the owner's contribution and the owner's credit balance are one business fact split across two owners. Writers take the inventory row lock before the customer row; both directions are audited.
