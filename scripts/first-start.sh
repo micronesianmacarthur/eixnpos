@@ -113,6 +113,13 @@ if [ "$state" != "healthy" ]; then
   exit 1
 fi
 
+# The published port is whatever compose resolved — 8080 unless APP_PORT was exported in this shell
+# (deployment.md §4). Ask compose rather than assuming, and fall back when it cannot answer.
+PORT="$(docker compose port app 8000 </dev/null 2>/dev/null | sed 's/.*://' | head -n 1 || true)"
+case "$PORT" in
+  '' | *[!0-9]*) PORT=8080 ;;
+esac
+
 echo
-echo "First start complete. Open http://<host>:8089, sign in, and complete Business info."
+echo "First start complete. Open http://<host>:$PORT, sign in, and complete Business info."
 echo "Next: categories and the opening-stock CSV are cutover.md's Phase 1."

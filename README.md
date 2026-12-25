@@ -1,5 +1,7 @@
 # eixnPOS
 
+Installing the shop's till: [INSTALL.md](INSTALL.md).
+
 A web point-of-sale for a single micro-retail shop: the browser-based till, plus the back office a shop needs to run day to day — stock, suppliers, customers, staff, and end-of-day reconciliation.
 
 It replaces the shop's previous Django till. Nothing is carried over from it: the new install starts with a clean ledger and stock enters through Opening Stock ([ADR 0015](docs/adr/0015-fresh-ledger.md)).
