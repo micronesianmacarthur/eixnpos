@@ -588,7 +588,7 @@ describe("the accountant's file", () => {
       report_file_error: CLOSE_REPORT_FILE_ERROR,
     });
     const next =
-      "could not write the accountant's file /export/reports/close-S-000012.json: [Errno 13] Permission denied";
+      "could not write the accountant's file /export/reports/accounting/01-raw/close-S-000012.json: [Errno 13] Permission denied";
     server.use(
       http.post(apiUrl("/close/22/report-file"), () =>
         HttpResponse.json({ ...CLOSE_COMMIT_RECORD, report_file_error: next }),

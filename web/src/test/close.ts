@@ -75,7 +75,7 @@ export const CLOSE_RECORD: RecordRow = {
  * and the closed-session row show, and the one thing a successful write never shows.
  */
 export const CLOSE_REPORT_FILE_ERROR =
-  "could not write the accountant's file /export/reports/close-S-000012.json: [Errno 28] No space left on device";
+  "could not write the accountant's file /export/reports/accounting/01-raw/close-S-000012.json: [Errno 28] No space left on device";
 
 export const CLOSE_REGISTER: CloseRegister = {
   open: OPEN_SESSION,

@@ -35,8 +35,9 @@ ROOT="$(cd -- "$(dirname -- "$SELF")/.." && pwd)"
 # The app can run straight from the host, where there is no MySQL client on PATH and no
 # /export on the filesystem: a backup there fails with "could not run 'mysqldump'".
 # When docker is present the wrappers in scripts/ run the pinned image's own client
-# (ADR 0026 §4) and dumps land in .tmp/export, so backups work the way the shop's do.
-# A value the caller exported wins; nothing here overwrites one.
+# (ADR 0026 §4) and backups use the existing BACKUP_EXPORT_DIR (from the caller's
+# environment or .env), defaulting to ./export when unset. Nothing here overwrites
+# a value that is already set.
 configure_backups() {
   local note=""
   if ! command -v mysqldump >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -47,8 +48,27 @@ configure_backups() {
     MYSQL_RESTORE_BIN="${MYSQL_RESTORE_BIN:-$ROOT/scripts/mysql-dev.sh}"
     export MYSQLDUMP_BIN MYSQL_RESTORE_BIN
   fi
+  if [[ -z "${BACKUP_EXPORT_DIR:-}" && -f "$ROOT/.env" ]]; then
+    local env_export_dir
+    env_export_dir="$(grep -E '^BACKUP_EXPORT_DIR=' "$ROOT/.env" | tail -n1 | cut -d= -f2- || true)"
+    if [[ "$env_export_dir" == \"*\" ]]; then
+      env_export_dir="${env_export_dir#\"}"
+      env_export_dir="${env_export_dir%\"}"
+    elif [[ "$env_export_dir" == \'*\' ]]; then
+      env_export_dir="${env_export_dir#\'}"
+      env_export_dir="${env_export_dir%\'}"
+    else
+      env_export_dir="${env_export_dir%%[[:space:]]#*}"
+      env_export_dir="${env_export_dir%"${env_export_dir##*[![:space:]]}"}"
+      env_export_dir="${env_export_dir#"${env_export_dir%%[![:space:]]*}"}"
+    fi
+    if [[ -n "$env_export_dir" ]]; then
+      BACKUP_EXPORT_DIR="$env_export_dir"
+      export BACKUP_EXPORT_DIR
+    fi
+  fi
   if [[ -z "${BACKUP_EXPORT_DIR:-}" ]]; then
-    BACKUP_EXPORT_DIR="$ROOT/.tmp/export"
+    BACKUP_EXPORT_DIR="$ROOT/export"
     export BACKUP_EXPORT_DIR
     mkdir -p "$BACKUP_EXPORT_DIR"
   fi
