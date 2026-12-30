@@ -16,9 +16,9 @@ No second web server, no reverse proxy, no CDN. Phones and tablets are read clie
 ## 2. Host requirements
 
 - **Any machine that runs Docker** — Windows 10/11 or macOS with Docker Desktop, or Linux with Docker Engine and the Compose plugin. The shop's workstation or a small always-on machine on the shop LAN.
-- **The host OS does not enter the application.** The images are Linux images and Docker supplies their runtime, so the app behaves identically on every host. No host path is baked into the image, the database and export directories are mounted volumes, and every command in these runbooks works in `cmd`, PowerShell and a POSIX shell alike.
-- A fixed IP, or a DHCP reservation — every client's bookmark points at `http://<host>:8080`, and an IP that moves is a support call.
-- Two volumes of disk: the MySQL data path, and the backup export directory.
+- **The host OS does not enter the application.** The images are Linux images and Docker supplies their runtime, so the app behaves identically on every host. No host path is baked into the image, the database, export and media directories are mounted volumes, and every command in these runbooks works in `cmd`, PowerShell and a POSIX shell alike.
+- A fixed IP, or a DHCP reservation — every client's bookmark points at `http://<host>:8089`, and an IP that moves is a support call.
+- Three volumes of disk: the MySQL data path, the backup export directory, and the media directory (the business logo and any product photos).
 - WPA2 Wi-Fi with no guest or open SSID on the same segment ([ADR 0027](../adr/0027-plain-http-on-shop-lan.md)).
 - Outbound internet is needed **only** to pull images. At runtime nothing external is contacted.
 
@@ -28,11 +28,12 @@ No second web server, no reverse proxy, no CDN. Phones and tablets are read clie
 <deployment-dir>/compose.yaml    # services, volume paths, image tags, no secrets
 <deployment-dir>/.env            # readable by the shop's login account only (ADR 0028)
 <deployment-dir>/data/mysql/     # the database volume's host path
+<deployment-dir>/data/media/     # uploaded media (the business logo, future product photos)
 <deployment-dir>/export/                           # backup export directory (the app writes dumps here)
 <deployment-dir>/export/reports/accounting/01-raw/ # the accountant's file per closed session (close-S-000012.json)
 ```
 
-`<deployment-dir>` is any directory the shop's login account owns — `/srv/eixnpos` on Linux or macOS, `C:\eixnpos` on Windows. Inside the containers these are always POSIX paths (the export directory appears as `/export`, per [`../prd/app-settings.md`](../prd/app-settings.md) §6.3); the app never sees a Windows path, and nothing in the image depends on the host's layout. `export/reports/accounting/01-raw/` is where every committed close writes the accountant's JSON file ([ADR 0035](../adr/0035-close-report-written-as-json-for-the-accountant.md), [ADR 0038](../adr/0038-accountant-file-lands-in-reports-accounting-01-raw.md)) — one file per closed session, inside the export directory so the copy the owner already takes off the machine carries dumps and reports alike. It is the `01-raw` stage of the accountant's pipeline: the app creates that drop directory when it is missing and never creates, reads or cleans the later stages (`02-cleaned` … `05-reports`), which belong to the accountant's agent.
+`<deployment-dir>` is any directory the shop's login account owns — `/srv/eixnpos` on Linux or macOS, `C:\eixnpos` on Windows. Inside the containers these are always POSIX paths (the export directory appears as `/export`, per [`../prd/app-settings.md`](../prd/app-settings.md) §6.3, and the media directory as `/app/media`); the app never sees a Windows path, and nothing in the image depends on the host's layout. Media persists on the host across rebuilds and container replacements: the business logo today and product photos when they arrive live in `data/media/`, never in the image or a container's writable layer. `export/reports/accounting/01-raw/` is where every committed close writes the accountant's JSON file ([ADR 0035](../adr/0035-close-report-written-as-json-for-the-accountant.md), [ADR 0038](../adr/0038-accountant-file-lands-in-reports-accounting-01-raw.md)) — one file per closed session, inside the export directory so the copy the owner already takes off the machine carries dumps and reports alike. It is the `01-raw` stage of the accountant's pipeline: the app creates that drop directory when it is missing and never creates, reads or cleans the later stages (`02-cleaned` … `05-reports`), which belong to the accountant's agent.
 
 `.env` carries `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=0`, `DJANGO_ALLOWED_HOSTS=<host-ip>,localhost`. The app refuses to start without the secret key or the database password; the image carries no default for either.
 
@@ -40,7 +41,7 @@ The backup path reads two more deployment facts from the same environment: `BACK
 
 ## 4. Network
 
-- The app publishes **host port 8080** by default (`compose.yaml` publishes `${APP_PORT:-8080}:8000`); staff open `http://<host>:8080`. A host where 8080 is already taken exports `APP_PORT` (e.g. `export APP_PORT=8089`) in the shell that runs compose, and every URL in these runbooks takes that port instead.
+- The app publishes **host port 8089** by default (`compose.yaml` publishes `${APP_PORT:-8089}:8000`); staff open `http://<host>:8089`. A host where 8089 is already taken exports `APP_PORT` (e.g. `export APP_PORT=8090`) in the shell that runs compose, and every URL in these runbooks takes that port instead.
 - MySQL publishes **no host port** and is reachable only from `app` over the compose network.
 - HTTP only. The cookie is `HttpOnly`, `SameSite=Lax`, **not** `Secure`; if TLS ever arrives, those two settings move together (cookie flag and origin) and [ADR 0027](../adr/0027-plain-http-on-shop-lan.md) is superseded.
 - The app is never port-forwarded, tunnelled or given a public name.
@@ -108,7 +109,7 @@ docker compose exec app python manage.py migrate
 docker compose exec app python manage.py bootstrap-admin   # interactive, first admin only
 ```
 
-Then open `http://<host>:8080`, sign in, and complete the first-run Business Info card.
+Then open `http://<host>:8089`, sign in, and complete the first-run Business Info card.
 
 ## 7. Migrations
 
@@ -161,7 +162,7 @@ docker compose exec app python manage.py migrate
 docker compose exec app python manage.py bootstrap-admin      # interactive: ADMIN account
 
 # 2. the checks — from any machine that can reach it; needs only Python 3, no packages
-python3 scripts/smoke-test.py --url http://<host>:8080 --user owner
+python3 scripts/smoke-test.py --url http://<host>:8089 --user owner
 
 # 3. throw it away, so the real install starts clean
 docker compose down
@@ -197,7 +198,7 @@ What it costs: one `SMOKE`-prefixed category and product, one backup and its res
 
 **`down -v` does not empty a bind-mounted database.** `compose.yaml` mounts `./data/mysql` (deployment §3), and `-v` only removes *named* volumes, so the second `up` finds the first install's data — and its files are owned by the container's `mysql` user, so your login may not be able to delete them either. To start genuinely clean: `docker compose down`, then empty the directory from inside a container that runs as root (the `docker run` line above, or `docker compose run --rm --user 0 app sh -c 'rm -rf /var/lib/mysql/*'`), then `up`. A fresh deployment directory is simpler still and is what a second install should use. **Do not run it against a database with real history**: the restore step replaces whatever is in it with the dump it just took. A restore is also refused while a session is open, which is why the drill runs before the day's first sale.
 
-On Windows the command is `py scripts\smoke-test.py --url http://<host>:8080 --user owner`.
+On Windows the command is `py scripts\smoke-test.py --url http://<host>:8089 --user owner`.
 
 ## 13. What v1 does not do
 

@@ -6,7 +6,7 @@ Three things are worth proving without a Docker daemon:
   explicit step of a first start, a deploy and an upgrade (deployment.md §7) — and stops when a
   step fails, so it never serves without its static files;
 - `compose.yaml` says what docs/ops/deployment.md §3-§4 says: no published database port, pinned
-  tags, the two host paths, `.env` consumed and no secret written into the file;
+  tags, the host paths, `.env` consumed and no secret written into the file;
 - `/healthz` says whether the till is usable, which is a question about the schema and not only
   about the connection (deployment.md §8): a pending migration reads `503`.
 
@@ -151,7 +151,7 @@ def _compose_config(tmp_path: Path) -> dict:
 
 @needs_compose
 def test_the_compose_file_describes_the_documented_install(tmp_path):
-    """deployment.md §3-§4: two services, one published port, two host paths, pinned tags."""
+    """deployment.md §3-§4: two services, one published port, three host paths, pinned tags."""
     config = _compose_config(tmp_path)
     app, db = config["services"]["app"], config["services"]["db"]
 
@@ -160,10 +160,10 @@ def test_the_compose_file_describes_the_documented_install(tmp_path):
         "db": {"condition": "service_healthy", "required": True}
     }
 
-    # `app` publishes 8080 and serves on 8000 behind it; `db` publishes nothing at all, because it
+    # `app` publishes 8089 and serves on 8000 behind it; `db` publishes nothing at all, because it
     # is reachable only from `app` over the compose network (ADR 0026 §3).
     assert [(port["published"], port["target"], port["protocol"]) for port in app["ports"]] == [
-        ("8080", 8000, "tcp")
+        ("8089", 8000, "tcp")
     ]
     assert not db.get("ports")
 
@@ -173,12 +173,14 @@ def test_the_compose_file_describes_the_documented_install(tmp_path):
         tag = service["image"].rsplit(":", 1)[-1]
         assert re.fullmatch(r"\d+\.\d+(\.\d+)?", tag), service["image"]
 
-    # The two host paths of deployment.md §3, mounted where the app expects them, as bind mounts:
-    # the owner finds the dump in `<deployment-dir>/export` without a second command.
-    assert {volume["target"] for volume in app["volumes"]} == {"/export"}
+    # The three host paths of deployment.md §3, mounted where the app expects them, as bind
+    # mounts: the owner finds the dump in `<deployment-dir>/export` without a second command,
+    # and uploaded media lives under `<deployment-dir>/data/media` rather than in the container.
+    assert {volume["target"] for volume in app["volumes"]} == {"/export", "/app/media"}
     assert {volume["target"] for volume in db["volumes"]} == {"/var/lib/mysql"}
     assert {volume["type"] for volume in app["volumes"] + db["volumes"]} == {"bind"}
     assert "./export:/export" in COMPOSE.read_text(encoding="utf-8")
+    assert "./data/media:/app/media" in COMPOSE.read_text(encoding="utf-8")
     assert "./data/mysql:/var/lib/mysql" in COMPOSE.read_text(encoding="utf-8")
 
     # Deployment facts, not secrets, come from this file: the service name and its own port.

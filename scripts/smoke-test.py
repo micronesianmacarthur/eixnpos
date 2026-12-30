@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke-test a fresh install of the till, end to end, in about a minute.
 
-    python3 scripts/smoke-test.py --url http://127.0.0.1:8080 --user owner
+    python3 scripts/smoke-test.py --url http://127.0.0.1:8089 --user owner
 
 Run it against a **throwaway** install — the one you just brought up to prove the image — not
 against the shop's own database. It creates the rows a shop day creates (category, product,
@@ -111,7 +111,7 @@ def latest_run(till: Till, seconds: int = 120) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smoke-test a fresh install of the till.")
-    parser.add_argument("--url", default="http://127.0.0.1:8080", help="the install's base URL")
+    parser.add_argument("--url", default="http://127.0.0.1:8089", help="the install's base URL")
     parser.add_argument("--user", default="owner", help="an ADMIN account (bootstrap-admin's)")
     args = parser.parse_args()
 

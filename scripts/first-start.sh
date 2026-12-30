@@ -113,11 +113,11 @@ if [ "$state" != "healthy" ]; then
   exit 1
 fi
 
-# The published port is whatever compose resolved — 8080 unless APP_PORT was exported in this shell
+# The published port is whatever compose resolved — 8089 unless APP_PORT was exported in this shell
 # (deployment.md §4). Ask compose rather than assuming, and fall back when it cannot answer.
 PORT="$(docker compose port app 8000 </dev/null 2>/dev/null | sed 's/.*://' | head -n 1 || true)"
 case "$PORT" in
-  '' | *[!0-9]*) PORT=8080 ;;
+  '' | *[!0-9]*) PORT=8089 ;;
 esac
 
 echo

@@ -73,15 +73,19 @@ services:
       # ADR 0034: three sync workers. Raise it only for a shop host with more cores.
       GUNICORN_WORKERS: "3"
     ports:
-      # The one published port: staff open http://<host>:8080 by default (deployment.md §4). A
-      # host where 8080 is already taken overrides it — `export APP_PORT=8089` in the shell that
+      # The one published port: staff open http://<host>:8089 by default (deployment.md §4). A
+      # host where 8089 is already taken overrides it — `export APP_PORT=8090` in the shell that
       # runs compose — and every URL in the runbooks takes that port. The override is a shell
       # environment variable, not a seventh `.env` key (ADR 0028).
-      - "${APP_PORT:-8080}:8000"
+      - "${APP_PORT:-8089}:8000"
     volumes:
       # The backup export directory, host side (deployment.md §3 — `/export` in the container).
       # The dump lands here, so the owner copies files off the machine without a second command.
       - ./export:/export
+      # Uploaded media — the business logo today and product photos when they arrive — host side
+      # (deployment.md §3 — `/app/media` in the container). The image holds no uploads, so a
+      # rebuilt or replaced container keeps them.
+      - ./data/media:/app/media
     healthcheck:
       # `GET /healthz` answers `{"status":"ok","db":true,"schema":true}`, or 503 when the database
       # does not or its migrations are pending (deployment.md §8). `docker compose ps` is

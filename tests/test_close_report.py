@@ -60,6 +60,34 @@ PNG = base64.b64decode(
 )
 
 
+def tall_logo_png() -> bytes:
+    """A valid grayscale PNG tall enough to reach the masthead's 20mm logo ceiling.
+
+    The 1x1 fixture above never grows the masthead; a logo with real height is what can push
+    the stamps off page 1 onto a near-blank page 2 (close §5.1).
+    """
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + kind
+            + payload
+            + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+        )
+
+    width, height = 1, 80
+    raw = b"".join(b"\x00\x00" for _ in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
 def next_id() -> int:
     return next(_seq)
 
@@ -674,6 +702,30 @@ def test_the_report_renders_in_at_most_three_pages():
         lines={TenderMethod.CASH: ("2", "15.00")},
     )
     assert 2 <= pages(overrun) <= 3
+
+
+def test_a_full_height_logo_keeps_the_management_page_on_one_page(tmp_path, settings):
+    """ADR 0037 K12 / close §5.1: page 1 runs masthead through stamps; page 2 is the summary.
+
+    The masthead's 20mm logo ceiling is enough to push the stamps onto a near-blank second
+    page. The document is not capped at two pages — a long reason may still take a third —
+    but routine records with a logo must not grow a blank page before the category summary.
+    """
+    media = tmp_path / "media"
+    (media / "logos").mkdir(parents=True)
+    (media / "logos" / "logo.png").write_bytes(tall_logo_png())
+    settings.MEDIA_ROOT = media
+    store = StoreSettings.objects.get(pk=1)
+    store.logo.name = "logos/logo.png"
+    store.save(update_fields=["logo"])
+    category = Category.objects.create(name="DIGITAL KEY")
+    record = closed_record(
+        lines={TenderMethod.CASH: ("2", "10.00")},
+        categories={TenderMethod.CASH: category},
+    )
+
+    assert record.categories
+    assert pages(record) == 2
 
 
 def test_a_rename_of_the_category_after_the_close_changes_no_figure():

@@ -24,9 +24,9 @@ Two placeholders are used throughout:
   `uv sync` and pulls the base images ([`deployment.md`](docs/ops/deployment.md) §5). After that
   the till needs no uplink; it is built to work with the internet down.
 - **A fixed IP, or a DHCP reservation** for the host. Every client's bookmark points at
-  `http://<host>:8080`, and an address that moves is a support call.
-- **Host port 8080 free.** If something else on the host already uses it, export `APP_PORT` in the
-  shell that runs compose — `export APP_PORT=8089` — and use that port everywhere below
+  `http://<host>:8089`, and an address that moves is a support call.
+- **Host port 8089 free.** If something else on the host already uses it, export `APP_PORT` in the
+  shell that runs compose — `export APP_PORT=8090` — and use that port everywhere below
   ([`deployment.md`](docs/ops/deployment.md) §4). It is a shell variable, not a `.env` key.
 - **A deployment directory** the shop's login account owns, with room for the database and the
   dumps ([`deployment.md`](docs/ops/deployment.md) §2, §3).
@@ -98,7 +98,7 @@ docker compose up -d                    # starts db, waits for it, then app
 docker compose exec app python manage.py migrate
 docker compose exec app python manage.py bootstrap-admin
 docker compose ps                       # app should be (healthy)
-curl http://<host>:8080/healthz         # {"status":"ok","db":true,"schema":true}
+curl http://<host>:8089/healthz         # {"status":"ok","db":true,"schema":true}
 ```
 
 `bootstrap-admin` is interactive: it asks for a username, a display name, the password twice and a
@@ -127,7 +127,7 @@ uplink. The full sequence, including the sha256 line to carry with the file, is
 
 ## 5. Open the till and complete Business info
 
-Browse to `http://<host>:8080` — or the `APP_PORT` you exported — and sign in with the admin account
+Browse to `http://<host>:8089` — or the `APP_PORT` you exported — and sign in with the admin account
 `bootstrap-admin` created.
 
 A first sign-in by a manager or admin shows a single **Business info** card: business name
@@ -160,6 +160,7 @@ Where to go next is in the runbooks, not in this page:
 - [`deployment.md`](docs/ops/deployment.md) §12 — the **smoke test**: a sale, a backup, that dump
   loaded back and a close. Run it on a throwaway stack first, then on the real one before trading.
 - [`deployment.md`](docs/ops/deployment.md) §3 — where the files are:
-  `<deployment-dir>/data/mysql/` is the database, `<deployment-dir>/export/` holds the dumps and
+  `<deployment-dir>/data/mysql/` is the database, `<deployment-dir>/data/media/` holds uploaded
+  media (the business logo and future product photos), `<deployment-dir>/export/` holds the dumps and
   `export/reports/accounting/01-raw/` the accountant's JSON for each closed session, and `.env` is
   the secrets — never committed, and kept off the host in a sealed copy.
